@@ -1,0 +1,23 @@
+:root {
+  --bg: #000;
+  --bg-raised: #050505;
+  --accent: #00ff9c;
+  --accent-dim: rgba(0, 255, 156, 0.07);
+  --accent-mid: rgba(0, 255, 156, 0.35);
+  --thumb: #0a7cff;
+  --fg: #e8e8e8;
+  --fg-dim: #8a8a8a;
+  --fg-faint: #4a4a4a;
+  --line: #1c1c1c;
+  --line-strong: #2e2e2e;
+  --warn: #ff9c3a;
+  --danger: #ff4a4a;
+  --font: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
+  --label-size: 12px;
+  --label-track: 0.14em;
+  --body-size: 14px;
+  --topbar-h: 56px;
+  --transport-h: 64px;
+  --left-w: 260px;
+  --right-w: 320px;
+}
