@@ -131,14 +131,14 @@ Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everyt
 - **Check:** audition each mode; coalesce produces a library object.
 
 ## Phase 6: Compose: Build (stage 4). Matches screen 4
-- [x] First slice done (untested): three-column builder with mood-steered suggestions, swap, suggest again; markers on the waveform with pan / depth / filter / reverb; pan × depth field; distance as level + air absorption + reverb balance + Doppler; audition, save as OBJ, send to Export. Still open: width, channel swap, binaural, orbit/drawn path, rotating loudspeaker, per-grain reverb placement, pairings feeding suggestions (Phase 7), playhead on the marker waveform.
+- [x] First slice done (untested): three-column builder with mood-steered suggestions, swap, suggest again; markers on the waveform with pan / depth / filter / reverb; pan × depth field; distance as level + air absorption + reverb balance + Doppler; audition, save as OBJ, send to Export. Leftovers now done (untested): width, channel swap, binaural, orbit, rotating loudspeaker, playhead, pairings feeding suggestions. Still open: freehand drawn path, per-grain reverb placement.
 - Object builder: attack / continuation / ending columns with suggestions drawn from tagged library sounds, swap, SUGGEST AGAIN.
 - Gesture and path: markers on the waveform, pan/depth/filter/reverb per marker, curves, pan x depth field, depth as distance (level, air absorption, direct/reverb ratio, Doppler).
 - SEND to EXPORT.
 - **Check:** build an object, hear the path moving.
 
 ## Phase 7: Compose: Sketch. Matches screen 5
-- [x] First slice done (untested): free node field fed by dragging from the library; tools Layer (stack), Chain (gap/overlap, join), Interact (duck, loudness drives filter, convolve, ring-mod), Wander (random walk); ▶ per node and MIDI keys trigger a node with what it sets off; Play sketch; Rec → library (OBJ); Export stems (one WAV per object, aligned); rated pairings with notes copied to the diary; works/no ratings steer Build suggestions. Still open: cue points in stems, Interact by cross-synthesis, MIDI key learn, a live playhead on the field.
+- [x] First slice done (untested): free node field fed by dragging from the library; tools Layer (stack), Chain (gap/overlap, join), Interact (duck, loudness drives filter, convolve, ring-mod), Wander (random walk); ▶ per node and MIDI keys trigger a node with what it sets off; Play sketch; Rec → library (OBJ); Export stems (one WAV per object, aligned); rated pairings with notes copied to the diary; works/no ratings steer Build suggestions. Leftovers done: cue points in stems, MIDI key learn. Still open: Interact by cross-synthesis, a live playhead on the field.
 - Free node field: Layer (stack), Chain (arrow, gap/overlap, join), Interact (ducking, envelope to filter, convolution), Wander (random walk).
 - Trigger nodes by click or MIDI key; PLAY SKETCH; REC to library; rated pairings (works / maybe / no) with notes to the diary; pairings feed Compose suggestions.
 - **Check:** rate pairings, record a sketch.

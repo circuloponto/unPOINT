@@ -63,6 +63,17 @@ export function Build({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const [dragM, setDragM] = useState<string | null>(null);
   const fieldRef = useRef<SVGSVGElement>(null);
   const [dragP, setDragP] = useState<string | null>(null);
+  const [head, setHead] = useState<number | undefined>(undefined);
+  const auditionLen = useRef(0);
+
+  // a moving line on the waveform while the audition plays
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      if (deck.isPlaying() && auditionLen.current > 0 && deck.duration() > 0) setHead(Math.min(1, deck.position() / deck.duration()));
+      else setHead((h) => (h === undefined ? h : undefined));
+    }, 60);
+    return () => window.clearInterval(t);
+  }, []);
 
   const byId = useMemo(() => new Map(sounds.map((s) => [s.id, s])), [sounds]);
 
@@ -169,6 +180,7 @@ export function Build({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       deck.load(buf);
       deck.seek(0);
       deck.play();
+      auditionLen.current = a.ch[0].length / a.sr;
       setMessage({ text: `auditioning ${(a.ch[0].length / a.sr).toFixed(1)} s with ${build.markers.length} marker${build.markers.length === 1 ? '' : 's'}` });
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : 'render failed', error: true });
@@ -302,7 +314,7 @@ export function Build({ modeSwitch }: { modeSwitch: React.ReactNode }) {
           onPointerUp={() => setDragM(null)}
           onPointerLeave={() => setDragM(null)}
         >
-          <Waveform peaks={assembled?.peaks} height={150} bright />
+          <Waveform peaks={assembled?.peaks} height={150} bright playhead={head} />
           {sorted.map((m) => (
             <div
               key={m.id}
@@ -412,10 +424,39 @@ export function Build({ modeSwitch }: { modeSwitch: React.ReactNode }) {
         <Slider label="Continuation length (0 = as recorded)" min={0} max={30} step={0.5} value={build.contSeconds} format={(v) => (v === 0 ? 'as recorded' : `${v} s`)} onChange={(v) => setBuild({ contSeconds: v })} />
         <Slider label="How far is far" min={2} max={300} step={1} value={build.farMetres} format={(v) => `${v} m`} onChange={(v) => setBuild({ farMetres: v })} />
         <Slider label="Reverb length" min={0.3} max={8} step={0.1} value={build.reverbSeconds} format={(v) => `${v.toFixed(1)} s`} onChange={(v) => setBuild({ reverbSeconds: v })} />
+        <Slider label="Width" min={0} max={2} step={0.01} value={build.width} format={(v) => (v === 1 ? 'as made' : v === 0 ? 'mono' : `${Math.round(v * 100)}%`)} onChange={(v) => setBuild({ width: v })} />
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input type="checkbox" checked={build.swap} onChange={(e) => setBuild({ swap: e.target.checked })} />
+          <span className="label">swap left and right</span>
+        </label>
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input type="checkbox" checked={build.binaural} onChange={(e) => setBuild({ binaural: e.target.checked })} />
+          <span className="label">binaural pan (head delay and shadow; best on headphones)</span>
+        </label>
         <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <input type="checkbox" checked={build.doppler} onChange={(e) => setBuild({ doppler: e.target.checked })} />
           <span className="label">Doppler (pitch follows distance changes)</span>
         </label>
+      </Panel>
+      <Panel title="Moving the sound">
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input type="checkbox" checked={build.orbit.on} onChange={(e) => setBuild({ orbit: { ...build.orbit, on: e.target.checked } })} />
+          <span className="label">orbit: circle around the listener</span>
+        </label>
+        {build.orbit.on && (
+          <>
+            <Slider label="Orbit rate" min={0.02} max={4} step={0.01} value={build.orbit.rate} format={(v) => `${v.toFixed(2)} turns/s`} onChange={(v) => setBuild({ orbit: { ...build.orbit, rate: v } })} />
+            <Slider label="Orbit size" min={0} max={1} step={0.01} value={build.orbit.radius} format={pct} onChange={(v) => setBuild({ orbit: { ...build.orbit, radius: v } })} />
+          </>
+        )}
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input type="checkbox" checked={build.rotary.on} onChange={(e) => setBuild({ rotary: { ...build.rotary, on: e.target.checked } })} />
+          <span className="label">rotating loudspeaker (pan sweep and Doppler wobble)</span>
+        </label>
+        {build.rotary.on && <Slider label="Rotation speed" min={0.1} max={12} step={0.1} value={build.rotary.rate} format={(v) => `${v.toFixed(1)} Hz`} onChange={(v) => setBuild({ rotary: { ...build.rotary, rate: v } })} />}
+        <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
+          Orbit and the rotating loudspeaker add to the path you drew with markers. A free drawn path is just more markers: drop several and place them in the field.
+        </span>
       </Panel>
     </>
   );

@@ -51,7 +51,7 @@ export const ACT_LABEL: Record<SketchLink['act'], string> = { duck: 'ducks', fil
 
 export interface SketchResult {
   audio: Audio;
-  stems: { name: string; ch: Float32Array[] }[];
+  stems: { name: string; ch: Float32Array[]; start: number }[];
   parents: string[];
   description: string;
 }
@@ -285,7 +285,7 @@ function finish(placements: Placement[], arrays: Float32Array[][], sr: number, d
   if (g !== 1) for (let i = 0; i < total; i++) (L[i] *= g, (R[i] *= g));
   return {
     audio: { ch: [L, R], sr },
-    stems: placements.map((pl, i) => ({ name: pl.name, ch: arrays[i].map((c) => (g !== 1 ? c.map((v) => v * g) : c)) })),
+    stems: placements.map((pl, i) => ({ name: pl.name, start: pl.start, ch: arrays[i].map((c) => (g !== 1 ? c.map((v) => v * g) : c)) })),
     parents: [...new Set(placements.map((pl) => pl.node.soundId))],
     description,
   };

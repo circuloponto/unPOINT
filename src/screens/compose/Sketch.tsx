@@ -37,10 +37,11 @@ export function Sketch({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [playing, setPlaying] = useState('');
+  const [learn, setLearn] = useState<string | null>(null);
   const fieldRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: string; dx: number; dy: number; sx: number; sy: number; moved: boolean } | null>(null);
-  const latest = useRef({ sketch, tool });
-  latest.current = { sketch, tool };
+  const latest = useRef<{ sketch: typeof sketch; tool: Tool; learn: string | null }>({ sketch, tool, learn: null });
+  latest.current = { sketch, tool, learn };
 
   const soundOf = (id: string) => sounds.find((s) => s.id === id);
   const node = (id: string) => sketch.nodes.find((n) => n.id === id);
@@ -173,14 +174,14 @@ export function Sketch({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       const r = await renderSketch(sketch, getAudio);
       r.stems.forEach((st, i) => {
         const nm = soundOf(node(st.name)?.soundId ?? '')?.name ?? st.name;
-        const url = URL.createObjectURL(encodeWav(st.ch, r.audio.sr));
+        const url = URL.createObjectURL(encodeWav(st.ch, r.audio.sr, [{ frame: st.start }]));
         const a = document.createElement('a');
         a.href = url;
         a.download = `${sketch.name}_stem${String(i + 1).padStart(2, '0')}_${nm}.wav`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 5000);
       });
-      setMessage({ text: `${r.stems.length} stems downloaded; every stem starts at 0, so they line up in a DAW` });
+      setMessage({ text: `${r.stems.length} stems downloaded; every stem starts at 0 so they line up in a DAW, with a cue point where its sound begins` });
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : 'render failed', error: true });
     }
@@ -198,6 +199,13 @@ export function Sketch({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       const handler = (e: MIDIMessageEvent) => {
         const d = e.data;
         if (!d || d.length < 3 || (d[0] & 0xf0) !== 0x90 || d[2] === 0) return;
+        const lr = latest.current.learn;
+        if (lr) {
+          const s0 = latest.current.sketch;
+          setSketch({ nodes: s0.nodes.map((m) => (m.id === lr ? { ...m, key: d[1] } : m.key === d[1] ? { ...m, key: null } : m)) });
+          setLearn(null);
+          return;
+        }
         const n = latest.current.sketch.nodes.find((m) => m.key === d[1]);
         if (n) void run({ from: n.id }, noteName(d[1]));
       };
@@ -404,6 +412,7 @@ export function Sketch({ modeSwitch }: { modeSwitch: React.ReactNode }) {
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <span className="label">MIDI key</span>
             <Select value={selNode.key === null ? '' : String(selNode.key)} options={keyOptions} onChange={(v) => patchNode(selNode.id, { key: v === '' ? null : Number(v) })} />
+            <Button small active={learn === selNode.id} disabled={!midi} title={midi ? '' : 'no MIDI device'} onClick={() => setLearn(learn === selNode.id ? null : selNode.id)}>{learn === selNode.id ? 'press a key…' : 'Learn'}</Button>
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
             <Button small onClick={() => trigger(selNode.id)}>▶ Trigger</Button>
