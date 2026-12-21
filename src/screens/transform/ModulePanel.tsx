@@ -1,13 +1,13 @@
 import { moduleById } from '../../dsp/modules';
 import { rampPreview } from '../../dsp/time';
-import { Button, Panel, Select } from '../../components/ui';
+import { Button, Panel, Select, Slider } from '../../components/ui';
 import { CurveEditor } from '../../components/CurveEditor';
 import { useApp } from '../../state/store';
 import { ModParam } from './ModEditor';
 import { TABS } from './Palette';
 
 export function ModulePanel() {
-  const { chain, selectedModule, setModuleParam, setModuleEnabled, sounds, selectedId } = useApp();
+  const { chain, selectedModule, setModuleParam, setModuleEnabled, setModuleGain, sounds, selectedId } = useApp();
   const inst = chain.find((m) => m.uid === selectedModule);
   const def = inst ? moduleById(inst.moduleId) : undefined;
 
@@ -72,6 +72,20 @@ export function ModulePanel() {
             </label>
           );
         })}
+        {inst.moduleId !== 'varispeed' && inst.moduleId !== 'loop-region' && (
+          <div style={{ borderTop: '1px solid var(--line)', paddingTop: 8 }}>
+            <Slider
+              label="Output gain"
+              min={-24}
+              max={12}
+              step={0.5}
+              value={inst.gain ?? 0}
+              format={(v) => (v === 0 ? '0 dB' : `${v > 0 ? '+' : ''}${v} dB`)}
+              onChange={(v) => setModuleGain(inst.uid, v)}
+            />
+            {(inst.gain ?? 0) !== 0 && <Button small onClick={() => setModuleGain(inst.uid, 0)}>Reset to 0 dB</Button>}
+          </div>
+        )}
       </Panel>
       {hasWarmth && (
         <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>

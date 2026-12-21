@@ -76,6 +76,7 @@ export function Chain({ sourceName, sourceInfo, onAdd }: { sourceName: string; s
                 <span style={{ color: sel ? 'var(--accent)' : 'var(--fg)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                   {def.name}
                 </span>
+                {(m.gain ?? 0) !== 0 && <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>out {m.gain! > 0 ? '+' : ''}{m.gain} dB</span>}
                 {def.summary(m.params).map((l, k) => (
                   <span key={k} className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{l}</span>
                 ))}

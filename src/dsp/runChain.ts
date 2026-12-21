@@ -32,6 +32,11 @@ export async function runChain(
       steps[i].mods && Object.keys(steps[i].mods!).length
         ? await processModulated(def, steps[i], audio, env)
         : await def.process(audio, steps[i].params, env);
+    const g = steps[i].gain ?? 0;
+    if (Math.abs(g) > 0.01) {
+      const k = Math.pow(10, g / 20);
+      audio = { ...audio, ch: audio.ch.map((c) => c.map((v) => v * k)) };
+    }
     notes.push(`${def.name} ${before.toFixed(1)}→${(audio.ch[0].length / audio.sr).toFixed(1)} s`);
     if (audio.ch[0].length / audio.sr > MAX_SECONDS) {
       throw new Error(`${def.name}: result is longer than ${MAX_SECONDS / 60} minutes`);

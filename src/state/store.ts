@@ -59,6 +59,8 @@ interface State extends SessionData {
   setModuleEnabled: (uid: string, on: boolean) => void;
   setModuleMod: (uid: string, paramId: string, spec: ModSpec | null) => void;
   setModuleSteps: (uid: string, steps: number) => void;
+  /** output gain of one processor, in dB */
+  setModuleGain: (uid: string, db: number) => void;
   /** the chain before the last Mutate, so it can be discarded */
   mutateUndo: ModuleInstance[] | null;
   setChain: (chain: ModuleInstance[], undo?: ModuleInstance[] | null) => void;
@@ -265,6 +267,9 @@ export const useApp = create<State>((set, get) => ({
   },
   setModuleEnabled(id, on) {
     set((s) => ({ chain: s.chain.map((m) => (m.uid === id ? { ...m, enabled: on } : m)) }));
+  },
+  setModuleGain(id, db) {
+    set((s) => ({ chain: s.chain.map((m) => (m.uid === id ? { ...m, gain: db } : m)) }));
   },
   selectModule: (selectedModule) => set({ selectedModule }),
 

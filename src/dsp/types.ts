@@ -101,4 +101,6 @@ export interface ModuleInstance {
   mods?: Record<string, ModSpec>;
   /** renders spread over a modulated parameter's travel (more = smoother, slower) */
   modSteps?: number;
+  /** output gain after the processor, in dB (missing = 0) */
+  gain?: number;
 }

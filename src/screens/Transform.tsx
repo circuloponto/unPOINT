@@ -90,7 +90,7 @@ export function Transform() {
     }
     return { head: active.slice(0, end), rate: r, liveLoop: loop };
   }, [active]);
-  const chainKey = useMemo(() => JSON.stringify(head.map((m) => [m.moduleId, m.params, m.mods, m.modSteps])), [head]);
+  const chainKey = useMemo(() => JSON.stringify(head.map((m) => [m.moduleId, m.params, m.mods, m.modSteps, m.gain])), [head]);
 
   useEffect(() => {
     deck.setRate(live ? rate : 1);
@@ -240,7 +240,7 @@ export function Transform() {
 
   const renderAbort = useRef<AbortController | null>(null);
   /** the full chain (including live varispeed/loop) this sound would be committed with */
-  const fullKey = `${sound?.id}:${JSON.stringify(active.map((m) => [m.moduleId, m.params, m.mods, m.modSteps]))}:${warmth}`;
+  const fullKey = `${sound?.id}:${JSON.stringify(active.map((m) => [m.moduleId, m.params, m.mods, m.modSteps, m.gain]))}:${warmth}`;
 
   const doRender = async () => {
     if (!sound) return;

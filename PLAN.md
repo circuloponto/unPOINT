@@ -63,6 +63,7 @@ Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everyt
 - [x] Move rendering into a Web Worker so long renders never block the UI; cancel button.
 - [x] Module registry supports second sources and drawn-curve parameters. (Multi-output modules: not needed so far.)
 - [x] STFT / phase-vocoder framework (Tier B): `stft.ts` (true-frequency analysis, remap, resynthesis).
+- [x] Output gain slider (-24 to +12 dB) on every processor in the chain (not on live Varispeed / Loop). Untested.
 - [ ] Emscripten build pipeline for CDP code (Tier C), with one trivial process ported as proof.
 - [x] LFO on any number parameter (sine, triangle, square, saw, ramp, sample-and-hold, fluctuating, quantised, drawn; Hz or cycles across the sound; stored seeds) with a modulation matrix. Implemented by cross-fading renders at several values (max two parameters per module).
 - [x] Mutate: random chains from chosen families, keep or discard.
