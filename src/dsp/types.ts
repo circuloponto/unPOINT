@@ -51,6 +51,7 @@ export type PaletteTab =
   | 'filter'
   | 'space'
   | 'distort'
+  | 'granular'
   | 'dynamics'
   | 'mod'
   | 'modules';

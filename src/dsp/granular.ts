@@ -85,10 +85,10 @@ const optsFrom = (v: Values, weights: number[]): GrainOpts => ({
 
 const brassage: ModuleDef = {
   id: 'brassage',
-  tab: 'time',
+  tab: 'granular',
   name: 'Brassage',
   blurb: 'rebuild the sound from overlapping grains',
-  about: 'Cuts the sound into tiny grains and lays them back down overlapped, so you can stretch or shrink time, transpose, scatter positions and pitches, and reverse a share of the grains, all at once. Small grains (10–30 ms) give a buzzing texture; larger ones (100–400 ms) keep recognisable fragments. Stretch above 1 slows the sound down without changing pitch.',
+  about: 'Reconstructs ONE sound as a stream of overlapping grains. (The Particle engine\'s granulator, under Instruments, instead generates a new stream of grains from a recording.) Cuts the sound into tiny grains and lays them back down overlapped, so you can stretch or shrink time, transpose, scatter positions and pitches, and reverse a share of the grains, all at once. Small grains (10–30 ms) give a buzzing texture; larger ones (100–400 ms) keep recognisable fragments. Stretch above 1 slows the sound down without changing pitch.',
   params: grainParams,
   summary: (v) => [`×${num(v, 'stretch')} · ${ms(num(v, 'grain'))}`, `overlap ×${num(v, 'overlap')}`],
   process(a, v) {
@@ -101,10 +101,10 @@ const other = (id: string, label: string): SoundParam => ({ kind: 'sound', id, l
 
 const sausage: ModuleDef = {
   id: 'sausage',
-  tab: 'time',
+  tab: 'granular',
   name: 'Sausage',
   blurb: 'brassage across several sounds',
-  about: 'Brassage where each grain is taken from a randomly chosen sound: this one, plus up to two others from the library. The sources interleave grain by grain into a single hybrid texture. "Share" sets how much comes from the other sounds.',
+  about: 'Differs from Brassage by using several sources. Brassage where each grain is taken from a randomly chosen sound: this one, plus up to two others from the library. The sources interleave grain by grain into a single hybrid texture. "Share" sets how much comes from the other sounds.',
   params: [other('b', 'Second sound'), other('c', 'Third sound (optional)'), P('share', 'Share from the others', 0, 100, 1, 60, pct), ...grainParams],
   summary: (v) => [`${pct(num(v, 'share'))} from others`, `×${num(v, 'stretch')}`],
   async process(a, v, env: Env) {
@@ -137,10 +137,10 @@ const sausage: ModuleDef = {
 
 const recursive: ModuleDef = {
   id: 'recursive-granulation',
-  tab: 'time',
+  tab: 'granular',
   name: 'Recursive granulation',
   blurb: 'granulate the result again, and again',
-  about: 'Runs brassage on the sound, then on the result, then on that result, for several generations. Each generation lowers the grain size by the Shrink factor, so recognisable material dissolves toward finer and finer dust while keeping the overall shape.',
+  about: 'Differs from Brassage by repeating it: successive generations. Runs brassage on the sound, then on the result, then on that result, for several generations. Each generation lowers the grain size by the Shrink factor, so recognisable material dissolves toward finer and finer dust while keeping the overall shape.',
   params: [P('gens', 'Generations', 1, 6, 1, 3), P('shrink', 'Grain shrink per generation', 0.3, 1, 0.01, 0.6, (v) => `×${v.toFixed(2)}`), ...grainParams.filter((p) => p.id !== 'stretch'), P('stretch', 'Stretch per generation', 0.5, 3, 0.05, 1, (v) => `×${v.toFixed(2)}`)],
   summary: (v) => [`${num(v, 'gens')} generations`, `grain ×${num(v, 'shrink')}`],
   process(a, v) {
@@ -189,10 +189,10 @@ function findGrains(d: Float32Array, sr: number, sens: number, minGapMs: number)
 
 const grainEdit: ModuleDef = {
   id: 'grain-edit',
-  tab: 'time',
+  tab: 'granular',
   name: 'Grain edit',
   blurb: 'rearrange the grains of a rattle or trill',
-  about: 'For sounds made of repeated little events (rolls, rattles, trills, speech consonants, rain). Finds each grain, then reverses, omits, duplicates, shuffles, repitches or re-times them. "Sensitivity" is how soft a grain may be and still be found; Min spacing stops one grain being counted twice. Rerhythm squeezes, stretches or swings the spacing without changing the grains themselves.',
+  about: 'Differs from the others by not re-cutting the sound: it finds events that are already there. For sounds made of repeated little events (rolls, rattles, trills, speech consonants, rain). Finds each grain, then reverses, omits, duplicates, shuffles, repitches or re-times them. "Sensitivity" is how soft a grain may be and still be found; Min spacing stops one grain being counted twice. Rerhythm squeezes, stretches or swings the spacing without changing the grains themselves.',
   params: [
     SEL('mode', 'Operation', 'shuffle', [['shuffle', 'shuffle the grains'], ['reverse', 'reverse each grain'], ['omit', 'omit some'], ['dup', 'duplicate some'], ['repitch', 'repitch each grain'], ['rhythm', 'rerhythm (change spacing)']]),
     P('sens', 'Sensitivity (grain threshold)', 2, 80, 1, 18, pct),

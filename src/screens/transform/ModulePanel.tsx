@@ -4,6 +4,7 @@ import { Button, Panel, Select } from '../../components/ui';
 import { CurveEditor } from '../../components/CurveEditor';
 import { useApp } from '../../state/store';
 import { ModParam } from './ModEditor';
+import { TABS } from './Palette';
 
 export function ModulePanel() {
   const { chain, selectedModule, setModuleParam, setModuleEnabled, sounds, selectedId } = useApp();
@@ -32,6 +33,9 @@ export function ModulePanel() {
           </Button>
         }
       >
+        <span className="label" style={{ color: 'var(--accent)' }}>
+          processor {chain.findIndex((m) => m.uid === inst.uid) + 1} of {chain.length} · {TABS.find((t) => t.id === def.tab)?.label ?? def.tab} · offline · {def.params.some((p) => p.id === 'mix') ? 'has wet/dry' : 'no wet/dry'}
+        </span>
         <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>{def.about}</span>
         {inst.moduleId === 'speed-ramp' && source && <RampGraph params={inst.params} duration={source.duration} />}
         {def.params.map((p) => {

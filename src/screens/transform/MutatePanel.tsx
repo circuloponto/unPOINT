@@ -7,7 +7,7 @@ import { uid } from '../../lib/format';
 import { useApp } from '../../state/store';
 
 const FAMILIES: { id: string; label: string }[] = [
-  { id: 'time', label: 'Time' }, { id: 'pitch', label: 'Pitch' }, { id: 'spectral', label: 'Spectral' }, { id: 'filter', label: 'Filter' },
+  { id: 'time', label: 'Time' }, { id: 'granular', label: 'Granular' }, { id: 'pitch', label: 'Pitch' }, { id: 'spectral', label: 'Spectral' }, { id: 'filter', label: 'Filter' },
   { id: 'space', label: 'Space' }, { id: 'distort', label: 'Distort' }, { id: 'dynamics', label: 'Dynamics' }, { id: 'mod', label: 'Mod' },
 ];
 

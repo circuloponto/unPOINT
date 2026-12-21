@@ -1,14 +1,15 @@
 import { forwardRef, useState } from 'react';
 import { MODULES } from '../../dsp/modules';
 import type { PaletteTab } from '../../dsp/types';
-import { Panel, Tab } from '../../components/ui';
+import { Button, Panel, Tab } from '../../components/ui';
 import { useApp } from '../../state/store';
 
 /** What each family is, in one line. Instruments make sound; every other family holds processors that transform a sound you already have. */
-const TABS: { id: PaletteTab; label: string; about: string }[] = [
+export const TABS: { id: PaletteTab; label: string; about: string }[] = [
   { id: 'generate', label: 'Instruments', about: 'Instruments make sound from nothing, or from a recording used as raw material. Their results are saved as new sound objects.' },
   { id: 'tradition', label: 'Tape & Concrete', about: 'Processors from the tape studio and musique concrète: speed, reversal, cutting, splicing, looping.' },
   { id: 'time', label: 'Time', about: 'Processors that rearrange or stretch time: cutting, scrambling, granular reconstruction.' },
+  { id: 'granular', label: 'Granular', about: 'Four different operations on grains. Brassage rebuilds one sound from grains; Sausage mixes grains from several sounds; Recursive granulation repeats the process; Grain edit rearranges grains already in the sound. To generate a new grain stream from a recording, use the Particle engine\'s granulator under Instruments.' },
   { id: 'pitch', label: 'Pitch', about: 'Processors that move pitch: shifting, harmonising, glides.' },
   { id: 'spectral', label: 'Spectral', about: 'Processors that work on the sound\'s spectrum: freezing, blurring, morphing, cross-synthesis.' },
   { id: 'filter', label: 'Filter & Resonance', about: 'Processors that remove or ring parts of the spectrum: filters, combs, resonators, formants.' },
@@ -37,6 +38,9 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
           ))}
         </div>
         <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>{info.about}</span>
+        {tab === 'granular' && (
+          <Button small onClick={() => setView('particle')} title="the granulator mode lives in the Particle engine">Generate a grain stream → Particle engine (Granulator mode)</Button>
+        )}
         {tab === 'generate' && (
           <button
             className="btn primary"

@@ -72,7 +72,7 @@ export function Chain({ sourceName, sourceInfo, onAdd }: { sourceName: string; s
                   background: sel ? 'var(--accent-dim)' : 'transparent',
                 }}
               >
-                <span className="label">Processor{m.enabled ? '' : ' · off'}</span>
+                <span className="label">Processor {i + 1} of {chain.length}{m.enabled ? '' : ' · bypassed'}</span>
                 <span style={{ color: sel ? 'var(--accent)' : 'var(--fg)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                   {def.name}
                 </span>
