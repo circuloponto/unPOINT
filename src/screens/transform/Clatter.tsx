@@ -1,207 +1,169 @@
 /**
- * Clatter: a stereo port of the BEAST Clatter multi-sample gesture generator (BEASTtools v1.0, GPL-3.0-or-later,
- * modified version: see NOTICE.md). Two banks of library sounds (P and Q), a scrub field that triggers sounds as the
- * pointer moves (random / drunk / counter / tiles), a metronome, buffer range, transposition range, and a Copycat
- * that records the gesture (which sounds, in what rhythm) and plays it back alone or together with new gestures.
+ * Clatter: after the BEAST Clatter multi-sample gesture generator (BEASTtools v1.0, GPL-3.0-or-later, modified
+ * version: see NOTICE.md). Two banks, each filled by uploading a folder of sound files. Sounds are triggered at
+ * random (automatically, or by moving over the field), and every trigger gets its own random transposition, its own
+ * panoramic trajectory across the stereo field, and its own random amount of reverb.
  */
 import { useEffect, useRef, useState } from 'react';
-import { getBuffer } from '../../audio/buffers';
+import { decodeBlob } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
 import { TapRecorder } from '../../audio/tapRecorder';
-import { Button, Panel, Select, Slider } from '../../components/ui';
+import { Button, Panel, Slider } from '../../components/ui';
 import { addRendered } from '../../lib/ingest';
 import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
 
-type Mode = 'random' | 'drunk' | 'counter' | 'tiles' | 'off';
-type Copy = 'idle' | 'read' | 'readplay' | 'play';
-interface Ev { dt: number; bank: 'P' | 'Q'; i: number; rate: number; pan: number; gain: number }
+type Traj = 'LR' | 'RL' | 'swing' | 'circle' | 'walk' | 'fixed';
+const TRAJ: [Traj, string][] = [['LR', 'left → right'], ['RL', 'right → left'], ['swing', 'swing back and forth'], ['circle', 'circling (2 turns)'], ['walk', 'random walk'], ['fixed', 'fixed random position']];
+interface Item { name: string; buf: AudioBuffer }
+const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
+
+function trajectory(kind: Traj, n: number): Float32Array {
+  const o = new Float32Array(n);
+  const r = Math.random;
+  const ph = r() * Math.PI * 2;
+  const fixed = r() * 2 - 1;
+  let w = r() * 2 - 1;
+  for (let i = 0; i < n; i++) {
+    const u = i / (n - 1);
+    o[i] =
+      kind === 'LR' ? -1 + 2 * u
+      : kind === 'RL' ? 1 - 2 * u
+      : kind === 'swing' ? Math.sin(ph + u * Math.PI * (1 + Math.floor(r() * 0)) * 2)
+      : kind === 'circle' ? Math.sin(ph + u * Math.PI * 4)
+      : kind === 'fixed' ? fixed
+      : (w = Math.max(-1, Math.min(1, w + (r() * 2 - 1) * 0.25)));
+  }
+  return o;
+}
 
 export function ClatterView() {
   const setView = useApp((s) => s.setView);
-  const sounds = useApp((s) => s.sounds);
-  const selected = useApp((s) => s.sounds.find((x) => x.id === s.selectedId));
-  const [bankP, setBankP] = useState<string[]>([]);
-  const [bankQ, setBankQ] = useState<string[]>([]);
-  const [bank, setBank] = useState<'P' | 'Q'>('P');
-  const [mode, setMode] = useState<Mode>('random');
-  const [rangeSize, setRangeSize] = useState(100);
-  const [rangeCentre, setRangeCentre] = useState(50);
-  const [jump, setJump] = useState(3);
-  const [step, setStep] = useState(24);
-  const [octaves, setOctaves] = useState(0);
-  const [spread, setSpread] = useState(80);
-  const [metro, setMetro] = useState(false);
-  const [bpm, setBpm] = useState(120);
-  const [div, setDiv] = useState(2);
-  const [copy, setCopy] = useState<Copy>('idle');
+  const [banks, setBanks] = useState<{ P: Item[]; Q: Item[] }>({ P: [], Q: [] });
+  const [loading, setLoading] = useState<string | null>(null);
+  const [mix, setMix] = useState(50); // share of triggers drawn from Q when both banks hold sounds
+  const [rate, setRate] = useState(4);
+  const [loose, setLoose] = useState(60);
+  const [maxVoices, setMaxVoices] = useState(24);
+  const [pitch, setPitch] = useState(12);
+  const [pitchOn, setPitchOn] = useState(true);
+  const [trajOn, setTrajOn] = useState<Record<Traj, boolean>>({ LR: true, RL: true, swing: true, circle: true, walk: true, fixed: true });
+  const [width, setWidth] = useState(100);
+  const [revMin, setRevMin] = useState(0);
+  const [revMax, setRevMax] = useState(70);
+  const [revTime, setRevTime] = useState(3);
+  const [running, setRunning] = useState(false);
   const [recording, setRecording] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
-  const [lit, setLit] = useState(-1);
-  const bufs = useRef(new Map<string, AudioBuffer>());
-  const tape = useRef<Ev[]>([]);
-  const lastT = useRef(0);
-  const pos = useRef(0);
+  const [last, setLast] = useState('');
+  const rec = useRef<TapRecorder | null>(null);
+  const voices = useRef(0);
+  const reverb = useRef<{ conv: ConvolverNode; time: number } | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const rec = useRef<TapRecorder | null>(null);
-  const L = useRef({ bankP, bankQ, bank, mode, rangeSize, rangeCentre, jump, step, octaves, spread, copy });
-  L.current = { bankP, bankQ, bank, mode, rangeSize, rangeCentre, jump, step, octaves, spread, copy };
+  const L = useRef({ banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
+  L.current = { banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
 
-  const nameOf = (id: string) => sounds.find((s) => s.id === id)?.name ?? id;
-  const bankIds = (b: 'P' | 'Q') => (b === 'P' ? L.current.bankP : L.current.bankQ);
-
-  useEffect(() => {
-    let dead = false;
-    for (const id of [...bankP, ...bankQ]) if (!bufs.current.has(id)) void getBuffer(id).then((b) => { if (!dead && b) bufs.current.set(id, b); });
-    return () => { dead = true; };
-  }, [bankP, bankQ]);
-
-  const play = async (b: 'P' | 'Q', i: number, rate: number, pan: number, gain: number, record = true) => {
-    const ids = bankIds(b);
-    const id = ids[i];
-    const buf = id ? bufs.current.get(id) : undefined;
-    if (!buf) return;
-    const ctx = await engine.ensure();
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = rate;
-    const g = ctx.createGain();
-    const p = ctx.createStereoPanner();
-    p.pan.value = pan;
-    const t = ctx.currentTime + 0.003;
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(gain, t + 0.004);
-    src.connect(g).connect(p).connect(engine.input ?? ctx.destination);
-    src.start(t);
-    src.onended = () => { src.disconnect(); g.disconnect(); p.disconnect(); };
-    if (record && (L.current.copy === 'read' || L.current.copy === 'readplay')) {
-      const now = performance.now();
-      tape.current.push({ dt: tape.current.length ? now - lastT.current : 0, bank: b, i, rate, pan, gain });
-      lastT.current = now;
+  const load = async (bank: 'P' | 'Q', files: FileList | null) => {
+    if (!files || !files.length) return;
+    const list = [...files].filter((f) => AUDIO.test(f.name) || f.type.startsWith('audio/')).sort((a, b) => a.name.localeCompare(b.name));
+    if (!list.length) { setMsg({ text: 'no audio files found in that folder', error: true }); return; }
+    const out: Item[] = [];
+    let bad = 0;
+    for (let i = 0; i < list.length; i++) {
+      setLoading(`bank ${bank}: decoding ${i + 1} / ${list.length}`);
+      try { out.push({ name: list[i].name, buf: await decodeBlob(list[i]) }); } catch { bad++; }
     }
+    setLoading(null);
+    setBanks((b) => ({ ...b, [bank]: [...b[bank], ...out] }));
+    setMsg({ text: `bank ${bank}: loaded ${out.length} sounds${bad ? `, ${bad} could not be decoded` : ''}` });
   };
 
-  /** the range of the bank the random / drunk / counter modes may use */
-  const rangeOf = (n: number) => {
-    const size = Math.max(1, Math.round((L.current.rangeSize / 100) * n));
-    const lo = Math.max(0, Math.min(n - size, Math.round((L.current.rangeCentre / 100) * n - size / 2)));
-    return [lo, lo + size - 1] as const;
+  const getReverb = (ctx: AudioContext) => {
+    const t = L.current.revTime;
+    if (reverb.current && reverb.current.time === t) return reverb.current.conv;
+    reverb.current?.conv.disconnect();
+    const n = Math.floor(ctx.sampleRate * t);
+    const ir = ctx.createBuffer(2, n, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const d = ir.getChannelData(c);
+      for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
+    }
+    const conv = ctx.createConvolver();
+    conv.buffer = ir;
+    conv.connect(engine.input ?? ctx.destination);
+    reverb.current = { conv, time: t };
+    return conv;
   };
 
-  const trigger = (x: number, y: number, tiles?: number) => {
+  const trigger = async (y = Math.random()) => {
     const l = L.current;
-    const ids = bankIds(l.bank);
-    const n = ids.length;
-    if (!n) return;
-    let i: number;
-    if (l.mode === 'tiles' && tiles !== undefined) i = tiles;
-    else {
-      const [lo, hi] = rangeOf(n);
-      if (l.mode === 'random') i = lo + Math.floor(Math.random() * (hi - lo + 1));
-      else if (l.mode === 'drunk') { pos.current = Math.max(lo, Math.min(hi, (pos.current || lo) + Math.round((Math.random() * 2 - 1) * l.jump))); i = pos.current; }
-      else { pos.current = pos.current + 1 > hi || pos.current + 1 < lo ? lo : pos.current + 1; i = pos.current; }
-    }
-    const rate = Math.pow(2, (Math.random() * 2 - 1) * l.octaves);
-    const pan = Math.max(-1, Math.min(1, (x * 2 - 1) * (l.spread / 100)));
-    void play(l.bank, i, rate, pan, 0.4 + 0.6 * (1 - y));
-    setLit(i);
-    window.setTimeout(() => setLit(-1), 90);
+    const hasP = l.banks.P.length > 0;
+    const hasQ = l.banks.Q.length > 0;
+    if (!hasP && !hasQ) return;
+    if (voices.current >= l.maxVoices) return;
+    const pickQ = hasQ && (!hasP || Math.random() * 100 < l.mix);
+    const bank = pickQ ? l.banks.Q : l.banks.P;
+    const item = bank[Math.floor(Math.random() * bank.length)];
+    const ctx = await engine.ensure();
+    const semis = l.pitchOn ? (Math.random() * 2 - 1) * l.pitch : 0;
+    const rateX = Math.pow(2, semis / 12);
+    const dur = item.buf.duration / rateX;
+    const kinds = TRAJ.map((t) => t[0]).filter((k) => l.trajOn[k]);
+    const kind = kinds.length ? kinds[Math.floor(Math.random() * kinds.length)] : 'fixed';
+    const curve = trajectory(kind, 128);
+    for (let i = 0; i < curve.length; i++) curve[i] *= l.width / 100;
+    const wet = (l.revMin + Math.random() * Math.max(0, l.revMax - l.revMin)) / 100;
+    const src = ctx.createBufferSource();
+    src.buffer = item.buf;
+    src.playbackRate.value = rateX;
+    const g = ctx.createGain();
+    g.gain.value = 0.45 + 0.55 * (1 - y);
+    const pan = ctx.createStereoPanner();
+    const t0 = ctx.currentTime + 0.004;
+    pan.pan.setValueAtTime(curve[0], t0);
+    pan.pan.setValueCurveAtTime(curve, t0, Math.max(0.02, dur));
+    const dry = ctx.createGain();
+    dry.gain.value = 1 - wet * 0.5;
+    const send = ctx.createGain();
+    send.gain.value = wet;
+    src.connect(g).connect(pan);
+    pan.connect(dry).connect(engine.input ?? ctx.destination);
+    pan.connect(send).connect(getReverb(ctx));
+    src.start(t0);
+    voices.current++;
+    src.onended = () => {
+      voices.current--;
+      [src, g, pan, dry, send].forEach((n) => n.disconnect());
+    };
+    setLast(`${item.name} · ${semis >= 0 ? '+' : ''}${semis.toFixed(1)} st · ${TRAJ.find((t) => t[0] === kind)?.[1]} · reverb ${Math.round(wet * 100)}%`);
   };
 
-  const field = useRef<HTMLDivElement>(null);
+  // automatic random clattering
+  useEffect(() => {
+    if (!running) return;
+    let alive = true;
+    let timer = 0;
+    const tick = () => {
+      if (!alive) return;
+      void trigger();
+      const per = 1000 / rate;
+      const j = 1 + ((Math.random() * 2 - 1) * loose) / 100 * 0.95;
+      timer = window.setTimeout(tick, Math.max(8, per * j));
+    };
+    tick();
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [running, rate, loose]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => () => { reverb.current?.conv.disconnect(); }, []);
+
   const move = (e: React.PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width;
-    const y = (e.clientY - r.top) / r.height;
-    const l = L.current;
-    if (l.mode === 'off' || l.mode === 'tiles') return;
     const prev = lastPt.current;
     lastPt.current = { x: e.clientX, y: e.clientY };
     if (!prev) return;
     acc.current += Math.hypot(e.clientX - prev.x, e.clientY - prev.y);
-    if (acc.current >= l.step) { acc.current = 0; trigger(x, y); }
-  };
-  const tileDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    const l = L.current;
-    if (l.mode !== 'tiles') return;
-    const n = bankIds(l.bank).length;
-    if (!n) return;
-    const r = e.currentTarget.getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width;
-    const y = (e.clientY - r.top) / r.height;
-    const cols = Math.ceil(Math.sqrt(n));
-    const rows = Math.ceil(n / cols);
-    const i = Math.floor(y * rows) * cols + Math.floor(x * cols);
-    if (i < n) trigger(x, y, i);
-  };
-  const tileMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const l = L.current;
-    if (l.mode !== 'tiles') return move(e);
-    const n = bankIds(l.bank).length;
-    if (!n) return;
-    const r = e.currentTarget.getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width;
-    const y = (e.clientY - r.top) / r.height;
-    const cols = Math.ceil(Math.sqrt(n));
-    const rows = Math.ceil(n / cols);
-    const i = Math.floor(y * rows) * cols + Math.floor(x * cols);
-    if (i < n && i !== lit && x >= 0 && x <= 1 && y >= 0 && y <= 1) trigger(x, y, i);
-  };
-
-  // metronome
-  useEffect(() => {
-    if (!metro) return;
-    const per = 60000 / bpm / div;
-    const id = window.setInterval(() => { if (L.current.mode !== 'tiles' && L.current.mode !== 'off') trigger(Math.random(), Math.random()); }, per);
-    return () => window.clearInterval(id);
-  }, [metro, bpm, div]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // copycat playback
-  useEffect(() => {
-    if (copy !== 'readplay' && copy !== 'play') return;
-    let dead = false;
-    let timer = 0;
-    let k = 0;
-    const next = () => {
-      if (dead || !tape.current.length) return;
-      const ev = tape.current[k % tape.current.length];
-      void play(ev.bank, ev.i, ev.rate, ev.pan, ev.gain, false);
-      k++;
-      const dt = tape.current[k % tape.current.length].dt || 120;
-      timer = window.setTimeout(next, Math.max(5, k % tape.current.length === 0 ? 400 : dt));
-    };
-    timer = window.setTimeout(next, 50);
-    return () => { dead = true; window.clearTimeout(timer); };
-  }, [copy]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // the BEAST key commands: u i o p = mode, , . = bank, a s d f q = copycat
-  useEffect(() => {
-    const kd = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT') return;
-      const k = e.key.toLowerCase();
-      if (k === 'u') setMode('random');
-      else if (k === 'i') setMode('drunk');
-      else if (k === 'o') setMode('counter');
-      else if (k === 'p') setMode('tiles');
-      else if (k === ',') setBank('P');
-      else if (k === '.') setBank('Q');
-      else if (k === 'a') setCopy('read');
-      else if (k === 's') setCopy('readplay');
-      else if (k === 'd') setCopy('play');
-      else if (k === 'f') setCopy('idle');
-      else if (k === 'q') { tape.current = []; setCopy('idle'); }
-    };
-    window.addEventListener('keydown', kd);
-    return () => window.removeEventListener('keydown', kd);
-  }, []);
-
-  const addSel = (to: 'P' | 'Q') => { if (selected) (to === 'P' ? setBankP : setBankQ)((b) => (b.includes(selected.id) ? b : [...b, selected.id])); };
-  const addAll = (to: 'P' | 'Q') => {
-    const ids = sounds.filter((s) => !selected || s.kind === selected.kind).slice(0, 400).map((s) => s.id);
-    (to === 'P' ? setBankP : setBankQ)((b) => [...new Set([...b, ...ids])]);
+    if (acc.current >= 30) { acc.current = 0; void trigger((e.clientY - r.top) / r.height); }
   };
 
   const toggleRec = async () => {
@@ -217,79 +179,79 @@ export function ClatterView() {
     rec.current = null;
     setRecording(false);
     if (!take) { setMsg({ text: 'nothing was recorded', error: true }); return; }
-    const first = sounds.find((s) => s.id === (bankP[0] ?? bankQ[0]));
-    const s = await addRendered({ channels: take.channels, sampleRate: take.sampleRate, name: `${first?.name ?? 'clatter'}_clatter`, parents: [...bankP, ...bankQ].slice(0, 8), tags: first ? [...first.tags] : [], recipe: [{ module: 'Clatter (played)', params: { mode, octaves, bpm, div } }] });
+    const s = await addRendered({ channels: take.channels, sampleRate: take.sampleRate, name: 'clatter', parents: [], tags: [], recipe: [{ module: 'Clatter (played)', params: { rate, pitch, revMax, banks: `${banks.P.length}+${banks.Q.length}` } }] });
     useApp.getState().setLibraryTab('TRANSF');
     setMsg({ text: `saved ${s.name} to the library` });
   };
 
-  const ids = bank === 'P' ? bankP : bankQ;
-  const cols = Math.ceil(Math.sqrt(Math.max(1, ids.length)));
-  const rows = Math.ceil(Math.max(1, ids.length) / cols);
+  const bankPanel = (b: 'P' | 'Q') => (
+    <Panel title={`Bank ${b} · ${banks[b].length} sounds`} aside={<Button small onClick={() => setBanks((x) => ({ ...x, [b]: [] }))}>Clear</Button>}>
+      <label style={{ display: 'inline-block' }}>
+        <input
+          type="file"
+          multiple
+          // @ts-expect-error non-standard attribute that lets the browser pick a whole folder
+          webkitdirectory=""
+          style={{ display: 'none' }}
+          onChange={(e) => { void load(b, e.target.files); e.target.value = ''; }}
+        />
+        <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>Upload a folder into bank {b}</span>
+      </label>
+      <label style={{ display: 'inline-block', marginLeft: 8 }}>
+        <input type="file" multiple accept="audio/*" style={{ display: 'none' }} onChange={(e) => { void load(b, e.target.files); e.target.value = ''; }} />
+        <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>or add files</span>
+      </label>
+      <div style={{ maxHeight: 90, overflow: 'auto', fontSize: 12, lineHeight: 1.5, marginTop: 6 }}>{banks[b].map((i) => i.name).join(' · ') || 'empty'}</div>
+    </Panel>
+  );
+
   return (
     <ScreenFrame
       title="Clatter"
-      subtitle="BEAST · multi-sample gesture generator"
+      subtitle="BEAST · random multi-sample gesture generator"
       main={
         <>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <Button onClick={() => setView('chain')}>← Chain</Button>
-            <Button active={bank === 'P'} onClick={() => setBank('P')}>Bank P ( , )</Button>
-            <Button active={bank === 'Q'} onClick={() => setBank('Q')}>Bank Q ( . )</Button>
+            <Button active={running} onClick={() => setRunning(!running)}>{running ? '■ Stop clattering' : '▶ Start clattering'}</Button>
             <Button active={recording} onClick={toggleRec}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>
           </div>
+          {loading && <div style={{ fontSize: 13 }}>{loading}</div>}
           {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
           <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
-            Fill a bank with sounds from the library, then move the pointer over the field: sounds are triggered as you move. Modes: u random, i drunk (wanders by a few sounds), o counter (in load order), p tiles (each sound has a tile that sounds when the pointer enters it). Left to right in the field pans the sound, top to bottom lowers its loudness. Copycat records what you do and plays it back: a records quietly, s records while playing, d plays the recording, f stops, q forgets it.
+            Upload a folder of sounds into bank P and/or bank Q. Start clattering: sounds are picked at random, and each one gets a random transposition, its own panoramic trajectory (sweeps, swings, circles, random walks) and a random amount of reverb. You can also trigger by moving the pointer over the field below.
           </span>
+          <div style={{ fontSize: 12, minHeight: 18 }}>{last && `last: ${last}`}</div>
           <div
-            ref={field}
-            onPointerMove={tileMove}
-            onPointerDown={tileDown}
+            onPointerMove={move}
             onPointerLeave={() => { lastPt.current = null; }}
-            style={{ position: 'relative', height: 300, border: '1px solid var(--line-strong)', background: '#0a0a0a', display: 'grid', gridTemplateColumns: mode === 'tiles' ? `repeat(${cols}, 1fr)` : '1fr', gridTemplateRows: mode === 'tiles' ? `repeat(${rows}, 1fr)` : '1fr', touchAction: 'none', cursor: mode === 'off' ? 'default' : 'crosshair' }}
+            style={{ height: 160, border: '1px solid var(--line-strong)', background: '#0a0a0a', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#777', touchAction: 'none', cursor: 'crosshair' }}
           >
-            {mode === 'tiles' ? (
-              ids.map((id, i) => (
-                <div key={id} style={{ border: '1px solid #222', background: lit === i ? 'var(--accent)' : 'transparent', color: lit === i ? '#000' : 'var(--text)', fontSize: 10, overflow: 'hidden', padding: 3, pointerEvents: 'none' }}>{nameOf(id)}</div>
-              ))
-            ) : (
-              <div style={{ alignSelf: 'center', justifySelf: 'center', color: 'var(--muted, #777)', pointerEvents: 'none' }}>{mode === 'off' ? 'scrub field off' : `scrub field · ${mode}${lit >= 0 ? ` · ${nameOf(ids[lit] ?? '')}` : ''}`}</div>
-            )}
+            move here to trigger by hand (top of the field is louder)
           </div>
-          <Panel title={`Bank ${bank} · ${ids.length} sounds`} aside={<span className="label">{bankP.length} in P · {bankQ.length} in Q</span>}>
+          {bankPanel('P')}
+          {bankPanel('Q')}
+          <Panel title="Triggering">
+            <Slider label="Triggers per second" value={rate} min={0.2} max={40} step={0.1} format={(v) => `${v}/s`} onChange={setRate} />
+            <Slider label="Timing looseness" value={loose} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setLoose} />
+            <Slider label="Share drawn from bank Q (when both are loaded)" value={mix} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setMix} />
+            <Slider label="Maximum overlapping sounds" value={maxVoices} min={1} max={64} step={1} onChange={setMaxVoices} />
+          </Panel>
+          <Panel title="Random transposition" aside={<Button small active={pitchOn} onClick={() => setPitchOn(!pitchOn)}>{pitchOn ? 'on' : 'off'}</Button>}>
+            <Slider label="Range (each trigger draws within ±)" value={pitch} min={0} max={36} step={0.5} format={(v) => `±${v} st`} onChange={setPitch} />
+          </Panel>
+          <Panel title="Panoramic trajectories (one chosen at random per sound)">
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <Button small onClick={() => addSel(bank)} title="adds the sound selected in the library to the shown bank">+ selected sound</Button>
-              <Button small onClick={() => addAll(bank)} title="adds the sounds of the selected sound's kind (up to 400)">+ all of the same kind</Button>
-              <Button small onClick={() => (bank === 'P' ? setBankP([]) : setBankQ([]))}>Clear bank</Button>
+              {TRAJ.map(([k, label]) => (
+                <Button key={k} small active={trajOn[k]} onClick={() => setTrajOn((t) => ({ ...t, [k]: !t[k] }))}>{label}</Button>
+              ))}
             </div>
-            <div style={{ maxHeight: 110, overflow: 'auto', fontSize: 12, lineHeight: 1.5 }}>{ids.map((id) => nameOf(id)).join(' · ') || 'empty: select a sound in the library and press "+ selected sound"'}</div>
+            <Slider label="Stereo width" value={width} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setWidth} />
           </Panel>
-          <Panel title="Scrubscreen">
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <span className="label">Mode</span>
-              <Select value={mode} onChange={(v) => setMode(v as Mode)} options={[{ value: 'random', label: 'random (u)' }, { value: 'drunk', label: 'drunk (i)' }, { value: 'counter', label: 'counter (o)' }, { value: 'tiles', label: 'tiles (p)' }, { value: 'off', label: 'off' }]} />
-            </div>
-            <Slider label="Pointer distance per trigger" value={step} min={4} max={200} step={1} format={(v) => `${v} px`} onChange={setStep} />
-            <Slider label="Buffer range: size" value={rangeSize} min={1} max={100} step={1} format={(v) => `${v}% of the bank`} onChange={setRangeSize} />
-            <Slider label="Buffer range: centre" value={rangeCentre} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setRangeCentre} />
-            <Slider label="Drunk jump size" value={jump} min={1} max={50} step={1} format={(v) => `±${v}`} onChange={setJump} />
-            <Slider label="Transposition range" value={octaves} min={0} max={2} step={0.05} format={(v) => `±${v} oct`} onChange={setOctaves} />
-            <Slider label="Pan spread" value={spread} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setSpread} />
-          </Panel>
-          <Panel title="Metronome">
-            <Button active={metro} onClick={() => setMetro(!metro)}>{metro ? 'Metronome on' : 'Metronome off'}</Button>
-            <Slider label="Tempo" value={bpm} min={20} max={240} step={1} format={(v) => `${v} bpm`} onChange={setBpm} />
-            <Slider label="Beat division" value={div} min={1} max={4} step={1} format={(v) => `×${v}`} onChange={setDiv} />
-          </Panel>
-          <Panel title="Copycat" aside={<span className="label">{copy} · {tape.current.length} events</span>}>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <Button small active={copy === 'read'} onClick={() => setCopy('read')}>a · read only</Button>
-              <Button small active={copy === 'readplay'} onClick={() => setCopy('readplay')}>s · read and play back</Button>
-              <Button small active={copy === 'play'} onClick={() => setCopy('play')}>d · play back</Button>
-              <Button small onClick={() => setCopy('idle')}>f · off</Button>
-              <Button small onClick={() => { tape.current = []; setCopy('idle'); }}>q · forget</Button>
-            </div>
+          <Panel title="Random reverb">
+            <Slider label="Reverb amount: minimum" value={revMin} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => { setRevMin(v); if (v > revMax) setRevMax(v); }} />
+            <Slider label="Reverb amount: maximum" value={revMax} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => { setRevMax(v); if (v < revMin) setRevMin(v); }} />
+            <Slider label="Reverb time" value={revTime} min={0.3} max={10} step={0.1} format={(v) => `${v} s`} onChange={setRevTime} />
           </Panel>
         </>
       }
