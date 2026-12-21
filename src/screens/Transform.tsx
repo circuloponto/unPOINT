@@ -12,6 +12,7 @@ import { addRendered } from '../lib/ingest';
 import { useApp } from '../state/store';
 import { MicromontageView, PhonogeneView, WavesetView } from './transform/Instruments';
 import { MorphView } from './transform/Morph';
+import { LpgView } from './transform/LowPassGate';
 import { Chain } from './transform/Chain';
 import { Deck } from './transform/Deck';
 import { ModulePanel } from './transform/ModulePanel';
@@ -311,6 +312,7 @@ export function Transform() {
   if (view === 'micro') return <MicromontageView />;
   if (view === 'waveset') return <WavesetView />;
   if (view === 'morph') return <MorphView />;
+  if (view === 'lpg') return <LpgView />;
 
   if (!sound) {
     return (

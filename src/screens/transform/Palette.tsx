@@ -66,6 +66,7 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
         {tab === 'generate' && (
           <>
             <Button small onClick={() => setView('morph')} title="a reel, splices and genes, after the Morphagene">Instrument · Reel &amp; Genes (Morphagene-style) →</Button>
+            <Button small onClick={() => setView('lpg')} title="strike pads that open a filter and volume together: struck, organic envelopes">Instrument · Low pass gate (strike pads) →</Button>
             <Button small onClick={() => setView('phono')} title="play the selected sound from a keyboard, at pitch">Instrument · Phonogène keyboard →</Button>
             <Button small onClick={() => setView('micro')} title="a step grid of tiny pieces of the selected sound">Instrument · Micromontage →</Button>
           </>
