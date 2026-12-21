@@ -10,6 +10,7 @@ import type { Audio } from '../dsp/types';
 import { secs } from '../lib/format';
 import { addRendered } from '../lib/ingest';
 import { useApp } from '../state/store';
+import { MicromontageView, PhonogeneView, WavesetView } from './transform/Instruments';
 import { Chain } from './transform/Chain';
 import { Deck } from './transform/Deck';
 import { ModulePanel } from './transform/ModulePanel';
@@ -274,6 +275,9 @@ export function Transform() {
 
   if (view === 'texture') return <TextureEngine />;
   if (view === 'particle') return <ParticleEngine />;
+  if (view === 'phono') return <PhonogeneView />;
+  if (view === 'micro') return <MicromontageView />;
+  if (view === 'waveset') return <WavesetView />;
 
   if (!sound) {
     return (

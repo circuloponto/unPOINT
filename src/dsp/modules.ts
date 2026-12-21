@@ -14,6 +14,9 @@ import { GENERATOR_MODULES } from './generators';
 import { EXTRA_MODULES } from './extras';
 import { SPECTRAL2_MODULES } from './spectral2';
 import { MORE_MODULES } from './more';
+import { PITCH_MODULES } from './pitchmods';
+import { CDP_MODULES } from './cdp';
+import { PITCH_MODULES } from './pitchmods';
 import {
   clamp,
   cubic,
@@ -402,6 +405,7 @@ export const MODULES: ModuleDef[] = [
   ...MOD_MODULES,
   ...DISTORT_MODULES,
   ...PITCH_MODULES,
+  ...CDP_MODULES,
   ...SEGMENT_MODULES,
   ...SPECTRAL_MODULES,
   ...GRANULAR_MODULES,
@@ -410,6 +414,8 @@ export const MODULES: ModuleDef[] = [
   ...EXTRA_MODULES,
   ...SPECTRAL2_MODULES,
   ...MORE_MODULES,
+  ...PITCH_MODULES,
+  ...PITCH_MODULES,
 ];
 
 export const moduleById = (id: string) => MODULES.find((m) => m.id === id);

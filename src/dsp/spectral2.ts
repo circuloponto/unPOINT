@@ -503,7 +503,7 @@ const specRandomise = mk(
 const sonogramImage = mk(
   'spec-image', 'spectral', 'Sonogram image', 'treat the spectrogram as a picture',
   'Edits the time × frequency image directly. Blur smooths it in both directions; Emboss keeps only edges (onsets and partial boundaries); Contrast makes loud things louder and quiet things quieter; Echo repeats the picture later, fading; Pulse chops it into rhythmic slices; Ripple wobbles frequencies in a wave across the picture.',
-  [SEL('op', 'Operation', 'blur', [['blur', 'blur'], ['emboss', 'emboss (edges)'], ['contrast', 'contrast'], ['echo', 'graphical echo'], ['pulse', 'pulse'], ['ripple', 'ripple (displacement)']]), P('amount', 'Amount', 0, 100, 1, 50, pct), P('time', 'Time scale', 20, 2000, 5, 250, (x) => `${x} ms`), P('rate', 'Rate (pulse / ripple)', 0.2, 30, 0.1, 4, (x) => `${x} Hz`), SIZE],
+  [SEL('op', 'Operation', 'blur', [['blur', 'blur'], ['emboss', 'emboss (edges)'], ['contrast', 'contrast'], ['echo', 'graphical echo'], ['pulse', 'pulse'], ['ripple', 'ripple (displacement)'], ['rotate', 'rotate the picture'], ['flipt', 'flip in time (reverse)'], ['flipf', 'flip in frequency (upside down)']]), P('angle', 'Rotate: angle', -180, 180, 1, 30, (x) => `${x}°`), P('amount', 'Amount', 0, 100, 1, 50, pct), P('time', 'Time scale', 20, 2000, 5, 250, (x) => `${x} ms`), P('rate', 'Rate (pulse / ripple)', 0.2, 30, 0.1, 4, (x) => `${x} Hz`), SIZE],
   (v) => [str(v, 'op'), pct(num(v, 'amount'))],
   (a, v) => run(a, v, (pv) => {
     const T = pv.mag.length;
@@ -550,6 +550,31 @@ const sonogramImage = mk(
         const g = 1 - am * (1 - Math.pow(u, 2));
         return m.map((x) => x * g);
       });
+    } else if (op === 'flipt') {
+      mag = pv.mag.map((_, t) => pv.mag[T - 1 - t].slice());
+      fr = pv.fr.map((_, t) => pv.fr[T - 1 - t].slice());
+    } else if (op === 'flipf') {
+      mag = pv.mag.map((m) => Float32Array.from(m, (_, k) => m[K - 1 - k]));
+      fr = pv.mag.map(() => Float32Array.from({ length: K }, (_, k) => k));
+    } else if (op === 'rotate') {
+      // rotate about the centre of the picture, measured in real time and frequency so it is not skewed
+      const ang = (num(v, 'angle') * Math.PI) / 180;
+      const cs = Math.cos(ang);
+      const sn = Math.sin(ang);
+      const secsAll = (T * pv.hop) / pv.sr;
+      const span = Math.max(secsAll, 1) / 2; // picture is scaled so 1 s of time ~ the full band
+      mag = pv.mag.map(() => new Float32Array(K));
+      fr = pv.mag.map(() => Float32Array.from({ length: K }, (_, k) => k));
+      for (let t = 0; t < T; t++) for (let k = 0; k < K; k++) {
+        const x = ((t - T / 2) / T) * 2 * span; // time axis, centred
+        const y = ((k - K / 2) / K) * 2 * span; // frequency axis, same scale
+        const sx = cs * x + sn * y;
+        const sy = -sn * x + cs * y;
+        const st = Math.round((sx / (2 * span)) * T + T / 2);
+        const sk = Math.round((sy / (2 * span)) * K + K / 2);
+        if (st < 0 || st >= T || sk < 0 || sk >= K) continue;
+        mag[t][k] = pv.mag[st][sk];
+      }
     } else {
       const moved = remap(pv, (f, k, t) => f + am * 10 * Math.sin((2 * Math.PI * (k / 40 + (num(v, 'rate') * t * pv.hop) / pv.sr))));
       mag = moved.mag;
@@ -562,8 +587,8 @@ const sonogramImage = mk(
 const atoms = mk(
   'spec-atoms', 'spectral', 'Atoms', 'delete time-frequency atoms by length or loudness',
   'Finds the separate blobs ("atoms") in the spectrogram, regions of connected energy, and deletes those that are long, short, loud or soft. Deleting short atoms removes clicks and grit and leaves sustained partials; deleting long ones leaves only the transient scatter; loud or soft does the same by level. Threshold decides what counts as energy at all.',
-  [P('thr', 'Energy threshold', -80, -10, 1, -45, dbFmt), SEL('kind', 'Delete atoms that are', 'short', [['short', 'shorter than the limit'], ['long', 'longer than the limit'], ['loud', 'louder than the limit'], ['soft', 'softer than the limit']]), P('time', 'Length limit', 10, 3000, 5, 150, (x) => `${x} ms`), P('level', 'Level limit', -80, 0, 1, -30, dbFmt), SIZE],
-  (v) => [`delete ${str(v, 'kind')}`],
+  [P('thr', 'Energy threshold', -80, -10, 1, -45, dbFmt), SEL('action', 'Do this to the chosen atoms', 'delete', [['delete', 'delete'], ['filter', 'filter (turn down by the amount)'], ['move', 'move in pitch'], ['scrub', 'scrub (displace in time)']]), SEL('kind', 'Chosen atoms are', 'short', [['short', 'shorter than the limit'], ['long', 'longer than the limit'], ['loud', 'louder than the limit'], ['soft', 'softer than the limit']]), P('time', 'Length limit', 10, 3000, 5, 150, (x) => `${x} ms`), P('level', 'Level limit', -80, 0, 1, -30, dbFmt), P('gainDb', 'Filter: turn down by', 0, 60, 1, 24, (x) => `${x} dB`), P('semi', 'Move: by', -24, 24, 0.5, 7, (x) => `${x > 0 ? '+' : ''}${x} st`), P('scrub', 'Scrub: up to', 0, 2000, 10, 400, (x) => `${x} ms`), SIZE],
+  (v) => [`${str(v, 'action')} ${str(v, 'kind')}`],
   (a, v) => run(a, v, (pv) => {
     const T = pv.mag.length;
     const K = pv.N / 2 + 1;
@@ -598,8 +623,30 @@ const atoms = mk(
     const lvl = pk * Math.pow(10, num(v, 'level') / 20);
     const kind = str(v, 'kind');
     const del = sizeT.map((len, i) => (kind === 'short' ? len < lim : kind === 'long' ? len > lim : kind === 'loud' ? peak[i] > lvl : peak[i] < lvl));
-    const mag = pv.mag.map((m, t) => m.map((x, k) => (label[t * K + k] >= 0 && del[label[t * K + k]] ? 0 : x)));
-    return withFrames(pv, mag, pv.fr);
+    const chosen = (t: number, k: number) => label[t * K + k] >= 0 && del[label[t * K + k]];
+    const action = str(v, 'action');
+    if (action === 'delete') return withFrames(pv, pv.mag.map((m, t) => m.map((x, k) => (chosen(t, k) ? 0 : x))), pv.fr);
+    if (action === 'filter') {
+      const g = Math.pow(10, -num(v, 'gainDb') / 20);
+      return withFrames(pv, pv.mag.map((m, t) => m.map((x, k) => (chosen(t, k) ? x * g : x))), pv.fr);
+    }
+    // move / scrub: chosen atoms are lifted out of the picture and put back somewhere else
+    const mag = pv.mag.map((m, t) => m.map((x, k) => (chosen(t, k) ? 0 : x)));
+    const fr = pv.fr.map((f) => f.slice());
+    const ratio = Math.pow(2, num(v, 'semi') / 12);
+    const rand = rng(77);
+    const shift = Array.from({ length: n }, () => Math.round((rand() * 2 - 1) * ((num(v, 'scrub') / 1000) * pv.sr) / pv.hop));
+    for (let t = 0; t < T; t++) for (let k = 0; k < K; k++) {
+      if (!chosen(t, k)) continue;
+      const x = pv.mag[t][k];
+      let t2 = t;
+      let f2 = pv.fr[t][k];
+      let k2 = k;
+      if (action === 'move') { f2 = f2 * ratio; k2 = Math.round(f2); } else t2 = t + shift[label[t * K + k]];
+      if (t2 < 0 || t2 >= T || k2 < 0 || k2 >= K) continue;
+      if (x > mag[t2][k2]) { mag[t2][k2] = x; fr[t2][k2] = f2; }
+    }
+    return withFrames(pv, mag, fr);
   }),
 );
 

@@ -68,8 +68,8 @@ interface State extends SessionData {
   selectModule: (uid: string | null) => void;
 
   /** Transform shows the effect chain or the texture engine */
-  view: 'chain' | 'texture' | 'particle';
-  setView: (v: 'chain' | 'texture' | 'particle') => void;
+  view: 'chain' | 'texture' | 'particle' | 'phono' | 'micro' | 'waveset';
+  setView: (v: 'chain' | 'texture' | 'particle' | 'phono' | 'micro' | 'waveset') => void;
   particle: ParticleProject;
   setParticle: (patch: Partial<ParticleProject>) => void;
   texture: TextureProject;

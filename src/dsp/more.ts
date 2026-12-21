@@ -563,11 +563,11 @@ const waveguideReverb: ModuleDef = {
 const grainFilter: ModuleDef = {
   id: 'grain-filter',
   tab: 'granular',
-  name: 'Grain filter',
-  blurb: 'a different band-pass or band-reject on every grain',
-  about: 'Chops the sound into short overlapping grains and gives each its own random filter: a band-pass (keeps a narrow band) or a band-reject (removes one), at a random frequency inside the range you set. The Q is constant in the sense that bands are equally narrow musically at any frequency. The result is a sparkling, shifting colour that never settles.',
-  params: [P('grain', 'Grain length', 5, 400, 1, 60, ms), SEL('kind', 'Filter', 'mixed', [['bp', 'band-pass'], ['br', 'band-reject'], ['mixed', 'a random mix of both']]), P('q', 'Q (narrowness)', 0.7, 40, 0.1, 8), P('low', 'Lowest centre', 60, 4000, 5, 200, hzF), P('high', 'Highest centre', 200, 16000, 10, 6000, hzF), seedP],
-  summary: (v) => [str(v, 'kind'), `Q ${num(v, 'q')}`],
+  name: 'Grain filter (Constant-Q)',
+  blurb: 'a different band-pass or band-reject bank on every grain',
+  about: 'Chops the sound into short overlapping grains and gives each its own random filter: a band-pass (keeps narrow bands) or a band-reject (removes them), centred at a random frequency inside the range you set. It is a constant-Q bank: every band has the same musical width, so the bands are equally sharp in the bass and the treble and are spaced in semitones. With several bands per grain the grain keeps a chord of frequencies (or loses one). The result is a sparkling, shifting colour that never settles.',
+  params: [P('grain', 'Grain length', 5, 400, 1, 60, ms), SEL('kind', 'Filter', 'mixed', [['bp', 'band-pass'], ['br', 'band-reject'], ['mixed', 'a random mix of both']]), P('q', 'Q (narrowness)', 0.7, 40, 0.1, 8), P('bands', 'Bands per grain', 1, 8, 1, 1), P('spacing', 'Band spacing', 1, 24, 0.5, 7, (x) => `${x} st`), P('low', 'Lowest centre', 60, 4000, 5, 200, hzF), P('high', 'Highest centre', 200, 16000, 10, 6000, hzF), seedP],
+  summary: (v) => [str(v, 'kind'), `Q ${num(v, 'q')} × ${num(v, 'bands')}`],
   process(a, v) {
     const rand = rng(num(v, 'seed') * 313);
     const G = Math.max(64, Math.round((num(v, 'grain') / 1000) * a.sr));
@@ -577,27 +577,40 @@ const grainFilter: ModuleDef = {
     const out: Channels = a.ch.map(() => new Float32Array(n + G));
     const lo = Math.log(num(v, 'low'));
     const hi = Math.log(Math.max(num(v, 'high'), num(v, 'low') + 1));
+    const B = num(v, 'bands');
     for (let s = -hop; s < n; s += hop) {
-      const fc = Math.exp(lo + rand() * (hi - lo));
+      const fc0 = Math.exp(lo + rand() * (hi - lo));
       const notch = str(v, 'kind') === 'br' || (str(v, 'kind') === 'mixed' && rand() < 0.5);
-      const w0 = (2 * Math.PI * Math.min(fc, a.sr * 0.45)) / a.sr;
-      const al = Math.sin(w0) / (2 * num(v, 'q'));
-      const cs = Math.cos(w0);
-      const b0 = notch ? 1 : al;
-      const b1 = notch ? -2 * cs : 0;
-      const b2 = notch ? 1 : -al;
-      const a0 = 1 + al;
-      const a1 = -2 * cs;
-      const a2 = 1 - al;
+      const coefs = Array.from({ length: B }, (_, bi) => {
+        const fc = Math.min(fc0 * Math.pow(2, (bi * num(v, 'spacing')) / 12), a.sr * 0.45);
+        const w0 = (2 * Math.PI * fc) / a.sr;
+        const al = Math.sin(w0) / (2 * num(v, 'q'));
+        const cs = Math.cos(w0);
+        const a0 = 1 + al;
+        return notch
+          ? { b0: 1 / a0, b1: (-2 * cs) / a0, b2: 1 / a0, a1: (-2 * cs) / a0, a2: (1 - al) / a0 }
+          : { b0: al / a0, b1: 0, b2: -al / a0, a1: (-2 * cs) / a0, a2: (1 - al) / a0 };
+      });
       for (let c = 0; c < a.ch.length; c++) {
-        let x1 = 0; let x2 = 0; let y1 = 0; let y2 = 0;
-        for (let i = 0; i < G; i++) {
-          const j = s + i;
-          const x = j >= 0 && j < n ? a.ch[c][j] : 0;
-          const y = (b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
-          x2 = x1; x1 = x; y2 = y1; y1 = y;
-          if (j >= 0 && j < n + G) out[c][j] += y * w[i] * (notch ? 1 : 2.2);
+        const grain = new Float32Array(G);
+        for (let i = 0; i < G; i++) { const j = s + i; grain[i] = j >= 0 && j < n ? a.ch[c][j] : 0; }
+        let acc = new Float32Array(G);
+        let cur = grain;
+        for (const k of coefs) {
+          let x1 = 0; let x2 = 0; let y1 = 0; let y2 = 0;
+          const y = new Float32Array(G);
+          for (let i = 0; i < G; i++) {
+            const x = cur[i];
+            const o = k.b0 * x + k.b1 * x1 + k.b2 * x2 - k.a1 * y1 - k.a2 * y2;
+            x2 = x1; x1 = x; y2 = y1; y1 = o;
+            y[i] = o;
+          }
+          if (notch) cur = y; // reject filters are cascaded
+          else for (let i = 0; i < G; i++) acc[i] += y[i]; // band-pass filters run in parallel
         }
+        if (notch) acc = cur;
+        const gain = notch ? 1 : 2.2;
+        for (let i = 0; i < G; i++) { const j = s + i; if (j >= 0 && j < n + G) out[c][j] += acc[i] * w[i] * gain; }
       }
     }
     return { ch: out.map((d) => d.slice(0, n)), sr: a.sr };
@@ -827,7 +840,7 @@ function levinson(r: Float64Array, order: number): { a: Float64Array; err: numbe
   }
   return { a, err };
 }
-function lpcOf(x: Float32Array, start: number, len: number, order: number): { a: Float64Array; err: number } {
+export function lpcOf(x: Float32Array, start: number, len: number, order: number): { a: Float64Array; err: number } {
   const r = new Float64Array(order + 1);
   const w = hann(len);
   const seg = Float64Array.from({ length: len }, (_, i) => (x[start + i] ?? 0) * w[i]);

@@ -63,6 +63,15 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>streams of tiny sounds between order and chaos; opens its own view</span>
           </button>
         )}
+        {tab === 'generate' && (
+          <>
+            <Button small onClick={() => setView('phono')} title="play the selected sound from a keyboard, at pitch">Instrument · Phonogène keyboard →</Button>
+            <Button small onClick={() => setView('micro')} title="a step grid of tiny pieces of the selected sound">Instrument · Micromontage →</Button>
+          </>
+        )}
+        {tab === 'distort' && (
+          <Button small onClick={() => setView('waveset')} title="see the wavesets of the sound and work on them">Waveset panel →</Button>
+        )}
         {items.length === 0 ? (
           tab === 'generate' ? null : <div className="placeholder">no processors in this family yet</div>
         ) : (

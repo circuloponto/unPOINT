@@ -185,4 +185,7 @@ Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everyt
 - [x] Spectral: dynamics, filter, cavitation, average, self-similarity, fractal, glissandi, blur trace, glisten, remove pitch, alternate harmonics, speculate, grids, matrix, formant reshape, magnify, randomise, sonogram image ops, atoms, sphinx, verges, pitch quantise, LPC cross-synthesis
 - [x] Time/other: Trim (non-destructive, region or silence), Quirk, Gray noise, Packet, Join by pattern, Wavetable from sound, Rhythm mapping, Cloud convolution, Morphophone, Echo and resonance, Fictional / Granular / Waveguide reverb, Grain filter, Grain count / reposition / extend, New texture, Noise extend, Waveset interaction, PSOW
 - [x] Transform: "Trim this sound" shortcut to Classify's trim tool
-- [ ] Not done: Emscripten/CDP-WASM pipeline, pitch-tracking-based Spectral chord / Tune / Pitch contour edits, FOF transplant, waveset panel UI, Phonogene keyboard, Micromontage view
+- [x] Pitch tracking (YIN) + Tune, Pitch contour, Spectral tune, Spectral chord, FOF transplant (dsp/pitchmods.ts)
+- [x] Atoms: delete / filter / move / scrub; Sonogram image: rotate, flip time, flip frequency; Grain filter is now a Constant-Q bank
+- [x] Phonogene keyboard, Micromontage grid, Waveset panel (screens/transform/Instruments.tsx; opened from the Generate and Distort palette tabs)
+- [~] CDP to WASM: loader, generic module, build script and notes exist (src/dsp/cdp.ts, scripts/build-cdp.sh, wasm/cdp/); the build itself has NOT been done or run, and dispatch.c is a placeholder
