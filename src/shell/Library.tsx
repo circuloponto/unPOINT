@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { exportSound, exportSounds, type Bits } from '../lib/exportSounds';
 import { LoadAudioButton } from '../components/LoadAudioButton';
 import { Tab, Button } from '../components/ui';
 import { Waveform } from '../components/Waveform';
@@ -15,6 +16,8 @@ export function Library({ footer }: { footer?: ReactNode }) {
 
   const counts = Object.fromEntries(KINDS.map((k) => [k, sounds.filter((s) => s.kind === k).length]));
   const q = tagFilter.trim().toLowerCase();
+  const [bits, setBits] = useState<Bits>(24);
+  const [note, setNote] = useState('');
   const list = sounds.filter((s) => s.kind === libraryTab && (!q || s.tags.some((t) => t.includes(q))));
 
   return (
@@ -67,6 +70,16 @@ export function Library({ footer }: { footer?: ReactNode }) {
               <span style={{ flex: 1, wordBreak: 'break-all' }}>{s.name}</span>
               <button
                 className="btn small row-delete"
+                title="export this sound as a .wav"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  exportSound(s.id, bits).then((n) => setNote(`exported ${n}`)).catch((er) => setNote(er instanceof Error ? er.message : 'export failed'));
+                }}
+              >
+                ⤓
+              </button>
+              <button
+                className="btn small row-delete"
                 title="delete this sound"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -83,6 +96,19 @@ export function Library({ footer }: { footer?: ReactNode }) {
             </span>
           </div>
         ))}
+      </div>
+      <div className="library-filter">
+        <span className="label">Export</span>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <select className="select" value={bits} aria-label="export bit depth" onChange={(e) => setBits(Number(e.target.value) as Bits)}>
+            <option value={16}>16-bit</option>
+            <option value={24}>24-bit</option>
+            <option value={32}>32-bit float</option>
+          </select>
+          <Button small disabled={!selectedId} onClick={() => selectedId && exportSound(selectedId, bits).then((n) => setNote(`exported ${n}`)).catch((er) => setNote(er instanceof Error ? er.message : 'export failed'))} title="the selected sound as a .wav">Selected .wav</Button>
+          <Button small disabled={list.length === 0} onClick={() => exportSounds(list.map((x) => x.id), bits, `unpoint_${libraryTab.toLowerCase()}`).then((n) => setNote(`${n} sounds zipped`)).catch((er) => setNote(er instanceof Error ? er.message : 'export failed'))} title={`every sound listed in ${libraryTab} (respecting the tag filter) in one zip`}>All {libraryTab} → zip</Button>
+        </div>
+        {note && <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{note}</span>}
       </div>
       <div className="library-foot">
         {footer ?? (
