@@ -359,19 +359,19 @@ export function Build({ modeSwitch }: { modeSwitch: React.ReactNode }) {
             onPointerUp={() => setDragP(null)}
             onPointerLeave={() => setDragP(null)}
           >
-            <line x1={130} y1={0} x2={130} y2={220} stroke="#2e2e2e" />
+            <line x1={130} y1={0} x2={130} y2={220} stroke="var(--line-strong)" />
             <text x={4} y={12} fill="#777" fontSize={9}>L</text>
             <text x={250} y={12} fill="#777" fontSize={9}>R</text>
             <text x={134} y={12} fill="#777" fontSize={9}>near</text>
             <text x={134} y={216} fill="#777" fontSize={9}>far</text>
-            <polyline fill="none" stroke="#00905a" strokeWidth={1} points={sorted.map((m) => `${((m.pan + 1) / 2) * 260},${m.depth * 220}`).join(' ')} />
+            <polyline fill="none" stroke="var(--accent-mid)" strokeWidth={1} points={sorted.map((m) => `${((m.pan + 1) / 2) * 260},${m.depth * 220}`).join(' ')} />
             {sorted.map((m, i) => (
               <circle
                 key={m.id}
                 cx={((m.pan + 1) / 2) * 260}
                 cy={m.depth * 220}
                 r={m.id === build.selected ? 7 : 5}
-                fill={m.id === build.selected ? 'var(--accent)' : '#000'}
+                fill={m.id === build.selected ? 'var(--accent)' : 'var(--bg)'}
                 stroke="var(--accent)"
                 style={{ cursor: 'grab' }}
                 onPointerDown={(e) => {

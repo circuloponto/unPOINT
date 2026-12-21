@@ -278,7 +278,7 @@ export function Sketch({ modeSwitch }: { modeSwitch: React.ReactNode }) {
           <svg width={width} height={height} style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none' }}>
             <defs>
               <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M0,0 L10,5 L0,10 z" fill="#00ff9c" />
+                <path d="M0,0 L10,5 L0,10 z" fill="var(--accent)" />
               </marker>
             </defs>
             {sketch.links.map((l) => {
@@ -291,7 +291,7 @@ export function Sketch({ modeSwitch }: { modeSwitch: React.ReactNode }) {
               const my = (p1.y + p2.y) / 2;
               const on = l.id === sketch.selLink;
               const label = l.kind === 'chain' ? `CHAIN ${l.gap >= 0 ? '+' : '−'}${Math.abs(l.gap).toFixed(2)} S →` : `${ACT_LABEL[l.act].toUpperCase()} ↓`;
-              const col = l.rating === 'no' ? '#ff5c5c' : on || l.rating === 'works' ? '#00ff9c' : '#777';
+              const col = l.rating === 'no' ? '#ff5c5c' : on || l.rating === 'works' ? 'var(--accent)' : '#777';
               return (
                 <g key={l.id}>
                   <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={col} strokeWidth={on ? 2 : 1} strokeDasharray={l.kind === 'interact' ? '6 5' : undefined} markerEnd="url(#arr)" />

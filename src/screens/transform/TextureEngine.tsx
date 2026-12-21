@@ -13,7 +13,7 @@ import { addRendered } from '../../lib/ingest';
 import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
 
-const COLORS = ['#00ff9c', '#6ad7ff', '#9a9a9a', '#ffb454', '#d58bff', '#ff6b8b'];
+const COLORS = ['var(--accent)', '#6ad7ff', '#9a9a9a', '#ffb454', '#d58bff', '#ff6b8b'];
 const colorOf = (i: number) => COLORS[i % COLORS.length];
 const LETTERS = 'ABCDEFGHIJ';
 
@@ -43,7 +43,7 @@ function MiniDots({ kind, per = 0.3, active }: { kind: PropKind; per?: number; a
   return (
     <svg viewBox="0 0 100 22" style={{ width: '100%', height: 22 }}>
       {dots.map((d, i) => (
-        <circle key={i} cx={d.x * 98 + 1} cy={d.y * 18 + 2} r={0.9} fill={active ? '#00ff9c' : '#8a8a8a'} />
+        <circle key={i} cx={d.x * 98 + 1} cy={d.y * 18 + 2} r={0.9} fill={active ? 'var(--accent)' : '#8a8a8a'} />
       ))}
     </svg>
   );
@@ -58,7 +58,7 @@ function SpectrumView({ plan, streams, selected }: { plan: Plan; streams: Stream
     <svg viewBox={`0 0 ${W + 34} ${H + 4}`} style={{ width: '100%', background: 'var(--bg-raised)', border: '1px solid var(--line, #222)' }}>
       {[60, 250, 1000, 4000, 16000].map((f) => (
         <g key={f}>
-          <line x1={34} x2={W + 34} y1={fy(f)} y2={fy(f)} stroke="#1c1c1c" />
+          <line x1={34} x2={W + 34} y1={fy(f)} y2={fy(f)} stroke="var(--line)" />
           <text x={2} y={fy(f) + 3} fontSize={8} fill="#777">{f >= 1000 ? `${f / 1000}k` : f}</text>
         </g>
       ))}
@@ -84,7 +84,7 @@ function SpaceView({ plan, selected }: { plan: Plan; selected: number }) {
   return (
     <svg viewBox={`0 0 ${S} ${S}`} style={{ width: '100%', maxHeight: 220, background: 'var(--bg-raised)', border: '1px solid var(--line, #222)' }}>
       <circle cx={c} cy={c} r={R} fill="none" stroke="#222" />
-      <circle cx={c} cy={c} r={R * 0.5} fill="none" stroke="#1a1a1a" />
+      <circle cx={c} cy={c} r={R * 0.5} fill="none" stroke="var(--line)" />
       <circle cx={c} cy={c} r={2} fill="#666" />
       <text x={c} y={9} fontSize={7} fill="#666" textAnchor="middle">FRONT</text>
       {plan.events.filter((_, i) => i % step === 0).map((e, i) => {

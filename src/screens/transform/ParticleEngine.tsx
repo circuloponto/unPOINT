@@ -62,9 +62,9 @@ function MiniGraph({ spec, def }: { spec: PSpec; def: PDef }) {
   const band = spec.rnd * 12;
   return (
     <svg viewBox="0 0 100 28" style={{ width: '100%', height: 36, background: 'var(--bg-raised)', border: '1px solid var(--line)' }} preserveAspectRatio="none">
-      <polyline points={pts.join(' ')} fill="none" stroke="#00ff9c" strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
-      {band > 0.2 && <polyline points={pts.map((p) => { const [x, y] = p.split(','); return `${x},${(Number(y) - band).toFixed(1)}`; }).join(' ')} fill="none" stroke="#00ff9c" strokeWidth={0.6} opacity={0.35} vectorEffect="non-scaling-stroke" />}
-      {band > 0.2 && <polyline points={pts.map((p) => { const [x, y] = p.split(','); return `${x},${(Number(y) + band).toFixed(1)}`; }).join(' ')} fill="none" stroke="#00ff9c" strokeWidth={0.6} opacity={0.35} vectorEffect="non-scaling-stroke" />}
+      <polyline points={pts.join(' ')} fill="none" stroke="var(--accent)" strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
+      {band > 0.2 && <polyline points={pts.map((p) => { const [x, y] = p.split(','); return `${x},${(Number(y) - band).toFixed(1)}`; }).join(' ')} fill="none" stroke="var(--accent)" strokeWidth={0.6} opacity={0.35} vectorEffect="non-scaling-stroke" />}
+      {band > 0.2 && <polyline points={pts.map((p) => { const [x, y] = p.split(','); return `${x},${(Number(y) + band).toFixed(1)}`; }).join(' ')} fill="none" stroke="var(--accent)" strokeWidth={0.6} opacity={0.35} vectorEffect="non-scaling-stroke" />}
     </svg>
   );
 }
@@ -83,8 +83,8 @@ function WaveBox({ title, kind, onKind, allowNone, p, tableAudio, timbre, tpos }
       <span className="label">{title}</span>
       <Select value={kind} options={[...(allowNone ? [{ value: 'none', label: 'none' }] : []), ...WAVES.map((w) => ({ value: w.id, label: w.label }))]} onChange={onKind} />
       <svg viewBox="0 0 320 60" style={{ width: '100%', height: 60, background: 'var(--bg-raised)', border: '1px solid var(--line)' }} preserveAspectRatio="none">
-        <line x1={0} x2={320} y1={30} y2={30} stroke="#1c1c1c" />
-        {cyc && <polyline fill="none" stroke="#00ff9c" strokeWidth={1.2} vectorEffect="non-scaling-stroke" points={Array.from(cyc, (v, i) => `${((i / (cyc.length - 1)) * 320).toFixed(1)},${(30 - Math.max(-1, Math.min(1, v)) * 26).toFixed(1)}`).join(' ')} />}
+        <line x1={0} x2={320} y1={30} y2={30} stroke="var(--line)" />
+        {cyc && <polyline fill="none" stroke="var(--accent)" strokeWidth={1.2} vectorEffect="non-scaling-stroke" points={Array.from(cyc, (v, i) => `${((i / (cyc.length - 1)) * 320).toFixed(1)},${(30 - Math.max(-1, Math.min(1, v)) * 26).toFixed(1)}`).join(' ')} />}
       </svg>
       {info && <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Timbre: {info.timbre}</span>}
     </div>
@@ -332,7 +332,7 @@ export function ParticleEngine() {
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{p.mode === 'granulator' ? 'time × position in the source' : 'time × frequency'} · {events.length} particles</span>
             <svg viewBox="0 0 400 120" style={{ width: '100%', background: 'var(--bg-raised)', border: '1px solid var(--line)' }}>
               {events.filter((_, i) => i % step === 0).map((e, i) => (
-                <rect key={i} x={(e.t / p.seconds) * 396 + 2} y={plotY(e) * 114 + 3} width={Math.max(1, (e.dur / p.seconds) * 396)} height={1.4} fill="#00ff9c" opacity={0.7} />
+                <rect key={i} x={(e.t / p.seconds) * 396 + 2} y={plotY(e) * 114 + 3} width={Math.max(1, (e.dur / p.seconds) * 396)} height={1.4} fill="var(--accent)" opacity={0.7} />
               ))}
             </svg>
           </Panel>

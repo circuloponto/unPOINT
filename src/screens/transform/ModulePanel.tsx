@@ -96,8 +96,8 @@ function RampGraph({ params, duration }: { params: Record<string, number | strin
   return (
     <div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', border: '1px solid var(--line-strong)', background: 'var(--bg-raised)' }}>
-        <line x1={4} x2={W - 4} y1={py(0)} y2={py(0)} stroke="#2e2e2e" />
-        <line x1={4} x2={W - 4} y1={py(1)} y2={py(1)} stroke="#2e2e2e" strokeDasharray="3 3" />
+        <line x1={4} x2={W - 4} y1={py(0)} y2={py(0)} stroke="var(--line-strong)" />
+        <line x1={4} x2={W - 4} y1={py(1)} y2={py(1)} stroke="var(--line-strong)" strokeDasharray="3 3" />
         <path d={path} fill="none" stroke="var(--accent)" strokeWidth={1.5} />
       </svg>
       <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>

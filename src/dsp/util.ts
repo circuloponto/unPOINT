@@ -139,6 +139,30 @@ export function tapeColor(ch: Channels, sr: number, w: number, extraDrive = 0) {
   }
 }
 
+/**
+ * Analogue slack that goes with warmth: a very slow pitch drift (about 0.2 Hz, a fraction of a cent to a few cents)
+ * and a faint noise floor (about -70 dB at full warmth, softened toward the highs). `w` is the effective warmth 0..1.
+ */
+export function warmthExtras(ch: Channels, sr: number, w: number, seed = 1) {
+  if (w <= 0.001) return;
+  const rand = rng(seed * 104729);
+  const depth = w * 0.0006 * sr; // peak delay swing in samples
+  const hissGain = Math.pow(10, (-76 + 6 * (1 - w)) / 20) * w;
+  for (const d of ch) {
+    const src = d.slice();
+    const ph = rand() * 6.283;
+    const ph2 = rand() * 6.283;
+    let lp = 0;
+    for (let i = 0; i < d.length; i++) {
+      const t = i / sr;
+      const delay = depth * (1 + 0.7 * Math.sin(2 * Math.PI * 0.21 * t + ph) + 0.3 * Math.sin(2 * Math.PI * 0.53 * t + ph2)) * 0.5;
+      const x = cubic(src, i - delay);
+      lp += 0.35 * ((rand() * 2 - 1) - lp);
+      d[i] = x + lp * hissGain;
+    }
+  }
+}
+
 export const cloneChannels = (ch: Channels): Channels => ch.map((c) => c.slice());
 
 /** In-place 2nd-order Butterworth low pass (run twice for a Linkwitz-Riley 24 dB/oct slope). */

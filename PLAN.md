@@ -158,7 +158,7 @@ Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everyt
 - **Check:** open exports in the DAW.
 
 ## Phase 9: Family tree, sessions and polish
-- [x] First slice done (untested): Family tree overlay (lineage, identity/mutation/transmutation estimate, open in Transform); session file save/load (library with audio, settings, projects, diary); Settings (light theme, highlight colour picker, low-CPU mode, typomorphology terms + library filter); guided tour (first-run, once). Still open: warmth drift and noise floor, per-module warmth review, light theme for waveform/graph backgrounds, a typomorphology filter that understands more than tags.
+- [x] First slice done (untested): Family tree overlay (lineage, identity/mutation/transmutation estimate, open in Transform); session file save/load (library with audio, settings, projects, diary); Settings (light theme, highlight colour picker, low-CPU mode, typomorphology terms + library filter); guided tour (first-run, once). Then done: warmth drift and noise floor (Tape microsound), graph colours follow the theme and highlight. Still open: waveform canvases keep fixed greens, warmth extras only in Tape microsound, a typomorphology filter that understands more than tags.
 - Family tree view with distance-from-parent (identity, mutation, transmutation).
 - Session save/load, guided tour, low-CPU mode, light theme, highlight colour picker, typomorphology filter.
 - Warmth: global amount plus per-module, oversampled saturation, drift, noise floor.

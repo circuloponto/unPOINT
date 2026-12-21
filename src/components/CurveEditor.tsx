@@ -50,15 +50,15 @@ export function CurveEditor({ value, onChange }: { value: string; onChange: (v: 
       {[0.25, 0.5, 0.75].map((g) => (
         <line key={g} x1={PAD} x2={W - PAD} y1={PAD + g * (H - 2 * PAD)} y2={PAD + g * (H - 2 * PAD)} stroke="#222" strokeWidth={1} />
       ))}
-      <path d={path} fill="none" stroke="#00ff9c" strokeWidth={1.5} />
+      <path d={path} fill="none" stroke="var(--accent)" strokeWidth={1.5} />
       {pts.map((p, i) => (
         <circle
           key={i}
           cx={px(p)[0]}
           cy={px(p)[1]}
           r={5}
-          fill={drag === i ? '#00ff9c' : '#000'}
-          stroke="#00ff9c"
+          fill={drag === i ? 'var(--accent)' : 'var(--bg)'}
+          stroke="var(--accent)"
           style={{ cursor: 'grab' }}
           onPointerDown={(e) => {
             e.stopPropagation();

@@ -44,7 +44,7 @@ export function ModParam({ inst, p, seconds }: { inst: ModuleInstance; p: NumPar
       {mod && (
         <div style={{ borderLeft: '2px solid var(--accent)', paddingLeft: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
           <svg viewBox="0 0 100 30" preserveAspectRatio="none" style={{ width: '100%', height: 40, background: 'var(--bg-raised)', border: '1px solid var(--line)' }}>
-            <polyline points={pts.join(' ')} fill="none" stroke="#00ff9c" strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
+            <polyline points={pts.join(' ')} fill="none" stroke="var(--accent)" strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
           </svg>
           <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>value over the {T.toFixed(1)} s sound, swinging around the slider</span>
           <Select value={mod.shape} options={MOD_SHAPES.map((s) => ({ value: s.id, label: s.label }))} onChange={(v) => patch({ shape: v as ModSpec['shape'] })} />

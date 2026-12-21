@@ -20,6 +20,7 @@ import {
   onePoleLP,
   rng,
   tapeColor,
+  warmthExtras,
 } from './util';
 
 const num = (v: Values, k: string) => v[k] as number;
@@ -267,6 +268,7 @@ const tapeMicrosound: ModuleDef = {
       return out;
     });
     tapeColor(ch, sr, effWarmth(env, v));
+    warmthExtras(ch, sr, effWarmth(env, v), 7);
     return { ch, sr };
   },
 };
