@@ -194,5 +194,5 @@ Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everyt
 ## BEAST tools port (GPL-3, stereo only; started 2026-12-21)
 Decision (owner): direct port under GPL-3, stereo only. unPOINT is now GPL-3.0-or-later (LICENSE, NOTICE.md, Credits). Palette tab "BEAST".
 - [x] Batch 1 (src/dsp/beast/tools1.ts): GateDuck, EnvFol, Leveler, DNoiz, Decorrel8, MultiDelay, MultiEQ, Filtr8, Convo, Rot8, MixPan, Circul8
-- [ ] Batch 2: granular tools Granul8 / Brassage, Splatter, Splutter, Clatter (instrument)
+- [x] Batch 2 (src/dsp/beast/tools2.ts, grains.ts, screens/transform/Clatter.tsx): Granul8, Brassage, Splatter, Splutter, Clatter (instrument view)
 - [ ] Batch 3: Equal8 (spectral snapshot filtering), Loc8 / Matrix / MixBus (stereo routing; mostly redundant), EXTERNALinput / Plugger / VST8 / Meters (no browser equivalent, skipped)

@@ -13,6 +13,7 @@ import { useApp } from '../state/store';
 import { MicromontageView, PhonogeneView, WavesetView } from './transform/Instruments';
 import { MorphView } from './transform/Morph';
 import { LpgView } from './transform/LowPassGate';
+import { ClatterView } from './transform/Clatter';
 import { Chain } from './transform/Chain';
 import { Deck } from './transform/Deck';
 import { ModulePanel } from './transform/ModulePanel';
@@ -313,6 +314,7 @@ export function Transform() {
   if (view === 'waveset') return <WavesetView />;
   if (view === 'morph') return <MorphView />;
   if (view === 'lpg') return <LpgView />;
+  if (view === 'clatter') return <ClatterView />;
 
   if (!sound) {
     return (
