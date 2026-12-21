@@ -16,7 +16,20 @@ import { ScreenFrame } from '../ScreenFrame';
 
 type Traj = 'LR' | 'RL' | 'swing' | 'circle' | 'walk' | 'fixed';
 const TRAJ: [Traj, string][] = [['LR', 'left → right'], ['RL', 'right → left'], ['swing', 'swing back and forth'], ['circle', 'circling (2 turns)'], ['walk', 'random walk'], ['fixed', 'fixed random position']];
-interface Item { name: string; buf: AudioBuffer }
+interface Item { name: string; buf: AudioBuffer; peak: number; rms: number }
+type Norm = 'off' | 'peak' | 'loud';
+
+function measure(buf: AudioBuffer) {
+  let peak = 0;
+  let sum = 0;
+  let n = 0;
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > peak) peak = a; sum += d[i] * d[i]; }
+    n += d.length;
+  }
+  return { peak, rms: Math.sqrt(sum / Math.max(1, n)) };
+}
 const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
 
 function trajectory(kind: Traj, n: number): Float32Array {
@@ -53,6 +66,8 @@ export function ClatterView() {
   const [revMin, setRevMin] = useState(0);
   const [revMax, setRevMax] = useState(70);
   const [revTime, setRevTime] = useState(3);
+  const [norm, setNorm] = useState<Norm>('loud');
+  const [target, setTarget] = useState(-18);
   const [running, setRunning] = useState(false);
   const [recording, setRecording] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
@@ -63,8 +78,8 @@ export function ClatterView() {
   const reverb = useRef<{ conv: ConvolverNode; time: number } | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
-  L.current = { banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
+  const L = useRef({ norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
+  L.current = { norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -74,7 +89,7 @@ export function ClatterView() {
     let bad = 0;
     for (let i = 0; i < list.length; i++) {
       setLoading(`bank ${bank}: decoding ${i + 1} / ${list.length}`);
-      try { out.push({ name: list[i].name, buf: await decodeBlob(list[i]) }); } catch { bad++; }
+      try { const buf = await decodeBlob(list[i]); out.push({ name: list[i].name, buf, ...measure(buf) }); } catch { bad++; }
     }
     setLoading(null);
     setBanks((b) => ({ ...b, [bank]: [...b[bank], ...out] }));
@@ -120,7 +135,10 @@ export function ClatterView() {
     src.buffer = item.buf;
     src.playbackRate.value = rateX;
     const g = ctx.createGain();
-    g.gain.value = 0.45 + 0.55 * (1 - y);
+    // every sound is levelled before it is triggered: to the same peak, or to the same loudness (RMS) without clipping
+    const pk = Math.max(1e-6, item.peak);
+    const fix = l.norm === 'peak' ? 0.9 / pk : l.norm === 'loud' ? Math.min(Math.pow(10, l.target / 20) / Math.max(1e-6, item.rms), 0.95 / pk) : 1;
+    g.gain.value = (0.45 + 0.55 * (1 - y)) * fix;
     const pan = ctx.createStereoPanner();
     const t0 = ctx.currentTime + 0.004;
     pan.pan.setValueAtTime(curve[0], t0);
@@ -259,6 +277,14 @@ export function ClatterView() {
             <Slider label="Timing looseness" value={loose} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setLoose} />
             <Slider label="Share drawn from bank Q (when both are loaded)" value={mix} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setMix} />
             <Slider label="Maximum overlapping sounds" value={maxVoices} min={1} max={64} step={1} onChange={setMaxVoices} />
+          </Panel>
+          <Panel title="Level matching">
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Button small active={norm === 'off'} onClick={() => setNorm('off')}>off</Button>
+              <Button small active={norm === 'peak'} onClick={() => setNorm('peak')}>normalise peaks</Button>
+              <Button small active={norm === 'loud'} onClick={() => setNorm('loud')}>match loudness (RMS)</Button>
+            </div>
+            {norm === 'loud' && <Slider label="Target loudness" value={target} min={-36} max={-6} step={1} format={(v) => `${v} dB RMS`} onChange={setTarget} />}
           </Panel>
           <Panel title="Random transposition" aside={<Button small active={pitchOn} onClick={() => setPitchOn(!pitchOn)}>{pitchOn ? 'on' : 'off'}</Button>}>
             <Slider label="Range (each trigger draws within ±)" value={pitch} min={0} max={36} step={0.5} format={(v) => `±${v} st`} onChange={setPitch} />
