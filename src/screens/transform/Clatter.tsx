@@ -167,14 +167,88 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   return { src, oscs, nodes: [src, g, pan, dg, send, ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
 }
 
-function makeIr(ctx: BaseAudioContext, seconds: number) {
-  const n = Math.floor(ctx.sampleRate * seconds);
-  const ir = ctx.createBuffer(2, n, ctx.sampleRate);
+/** the shape of the reverb: how long it lasts, how fast highs and lows die away, early reflections, and the tone of its return */
+interface RevP { time: number; pre: number; damp: number; bass: number; early: number; spread: number; lowCut: number; highCut: number; lowShelf: number; midF: number; midG: number; highShelf: number }
+const REV0: RevP = { time: 3, pre: 18, damp: 65, bass: 1, early: 35, spread: 100, lowCut: 140, highCut: 6500, lowShelf: 0, midF: 900, midG: 0, highShelf: -2 };
+const REV_PRESETS: [string, Partial<RevP>][] = [
+  ['Warm hall', { time: 3.5, pre: 25, damp: 65, bass: 1.1, early: 30, lowCut: 120, highCut: 6000, lowShelf: 2, highShelf: -3 }],
+  ['Dark room', { time: 1.2, pre: 8, damp: 85, bass: 1, early: 50, lowCut: 160, highCut: 3500, lowShelf: 1, highShelf: -6 }],
+  ['Plate', { time: 2.2, pre: 4, damp: 35, bass: 0.8, early: 8, lowCut: 220, highCut: 9500, midF: 3000, midG: 1.5, highShelf: 0 }],
+  ['Cavern', { time: 8, pre: 45, damp: 75, bass: 1.4, early: 20, lowCut: 90, highCut: 4500, lowShelf: 3, highShelf: -5 }],
+  ['Cold glass', { time: 5, pre: 30, damp: 20, bass: 0.6, early: 25, lowCut: 300, highCut: 12000, midF: 2500, midG: 2, highShelf: 2 }],
+];
+const revSig = (p: RevP) => [p.time, p.pre, p.damp, p.bass, p.early, p.spread].join('|');
+
+function makeIr(ctx: BaseAudioContext, p: RevP) {
+  const sr = ctx.sampleRate;
+  const pre = Math.floor((p.pre / 1000) * sr);
+  const n = pre + Math.floor(sr * Math.min(14, p.time * 1.15));
+  const ir = ctx.createBuffer(2, n, sr);
+  // a different decay time for lows, mids and highs: highs die first, as in a real room
+  const rtHi = Math.max(0.08, p.time * (1 - 0.92 * (p.damp / 100)));
+  const rtMid = Math.max(0.1, p.time * (1 - 0.35 * (p.damp / 100)));
+  const rtLo = Math.max(0.1, p.time * p.bass);
+  const kLo = 1 - Math.exp((-2 * Math.PI * 380) / sr);
+  const kMid = 1 - Math.exp((-2 * Math.PI * 3200) / sr);
+  const chans: Float32Array[] = [ir.getChannelData(0), ir.getChannelData(1)];
+  const earlyAmp = p.early / 100;
   for (let c = 0; c < 2; c++) {
-    const d = ir.getChannelData(c);
-    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
+    const d = chans[c];
+    let l1 = 0;
+    let l2 = 0;
+    for (let i = 0; i < n - pre; i++) {
+      const w = Math.random() * 2 - 1;
+      l1 += (w - l1) * kLo;
+      l2 += (w - l2) * kMid;
+      const t = i / sr;
+      const lo = l1 * 7 * Math.exp((-6.908 * t) / rtLo);
+      const mid = (l2 - l1) * 1.1 * Math.exp((-6.908 * t) / rtMid);
+      const hi = (w - l2) * 0.45 * Math.exp((-6.908 * t) / rtHi);
+      d[pre + i] = (lo + mid + hi) * (1 - Math.exp(-t / 0.014));
+    }
+    // early reflections: a handful of discrete echoes before the diffuse tail
+    const taps = 14;
+    for (let k = 0; k < taps; k++) {
+      const tk = 0.003 + Math.pow(Math.random(), 1.3) * 0.085;
+      const idx = pre + Math.floor(tk * sr);
+      const amp = (Math.random() < 0.5 ? -1 : 1) * earlyAmp * 1.4 * Math.exp(-tk / 0.045) * (0.5 + Math.random() * 0.5);
+      if (idx + 2 < n) { d[idx] += amp; d[idx + 1] += amp * 0.6; d[idx + 2] += amp * 0.25; }
+    }
   }
+  // stereo spread: 0 collapses the tail to mono, 100 keeps the two sides independent
+  const m = 1 - p.spread / 100;
+  if (m > 0) for (let i = 0; i < n; i++) { const mono = (chans[0][i] + chans[1][i]) / 2; chans[0][i] += (mono - chans[0][i]) * m; chans[1][i] += (mono - chans[1][i]) * m; }
   return ir;
+}
+
+interface RevEq { nodes: BiquadFilterNode[]; input: AudioNode }
+/** the tone of the reverb return: low cut, bass shelf, a mid band, treble shelf and a high cut, in series, into `dest` */
+function makeRevEq(ctx: BaseAudioContext, p: RevP, dest: AudioNode): RevEq {
+  const mk = (type: BiquadFilterType) => { const f = ctx.createBiquadFilter(); f.type = type; return f; };
+  const hp = mk('highpass');
+  const ls = mk('lowshelf');
+  const pk = mk('peaking');
+  const hs = mk('highshelf');
+  const lp = mk('lowpass');
+  hp.connect(ls).connect(pk).connect(hs).connect(lp).connect(dest);
+  const eq = { nodes: [hp, ls, pk, hs, lp], input: hp as AudioNode };
+  setRevEq(eq, p, ctx);
+  return eq;
+}
+function setRevEq(eq: RevEq, p: RevP, ctx: BaseAudioContext) {
+  const [hp, ls, pk, hs, lp] = eq.nodes;
+  const t = ctx.currentTime;
+  hp.frequency.setTargetAtTime(p.lowCut, t, 0.03);
+  hp.Q.value = 0.6;
+  ls.frequency.value = 220;
+  ls.gain.setTargetAtTime(p.lowShelf, t, 0.03);
+  pk.frequency.setTargetAtTime(p.midF, t, 0.03);
+  pk.Q.value = 0.9;
+  pk.gain.setTargetAtTime(p.midG, t, 0.03);
+  hs.frequency.value = 4200;
+  hs.gain.setTargetAtTime(p.highShelf, t, 0.03);
+  lp.frequency.setTargetAtTime(p.highCut, t, 0.03);
+  lp.Q.value = 0.6;
 }
 
 // ---- every Transform processor can be drawn at random, with random settings, and baked into the sound before it plays
@@ -232,7 +306,8 @@ export function ClatterView() {
   const [width, setWidth] = useState(100);
   const [revMin, setRevMin] = useState(0);
   const [revMax, setRevMax] = useState(70);
-  const [revTime, setRevTime] = useState(3);
+  const [rev, setRevState] = useState<RevP>(REV0);
+  const setRev = (k: Partial<RevP>) => setRevState((r) => ({ ...r, ...k }));
   const sounds = useApp((st) => st.sounds);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState('');
@@ -266,15 +341,15 @@ export function ClatterView() {
   const rec = useRef<TapRecorder | null>(null);
   const voices = useRef(0);
   const live = useRef(new Set<AudioBufferSourceNode>());
-  const reverb = useRef<{ conv: ConvolverNode; time: number; ir: AudioBuffer } | null>(null);
+  const reverb = useRef<{ conv: ConvolverNode; sig: string; ir: AudioBuffer; eq: RevEq } | null>(null);
   const events = useRef<Ev[]>([]);
   const bad = useRef(new Set<string>());
   const busy = useRef(0);
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -306,16 +381,30 @@ export function ClatterView() {
   };
 
   const getReverb = (ctx: AudioContext) => {
-    const t = L.current.revTime;
-    if (reverb.current && reverb.current.time === t) return reverb.current.conv;
-    reverb.current?.conv.disconnect();
-    const ir = makeIr(ctx, t);
-    const conv = ctx.createConvolver();
-    conv.buffer = ir;
-    conv.connect(engine.input ?? ctx.destination);
-    reverb.current = { conv, time: t, ir };
-    return conv;
+    const p = L.current.rev;
+    const sig = revSig(p);
+    if (!reverb.current) {
+      const conv = ctx.createConvolver();
+      const eq = makeRevEq(ctx, p, engine.input ?? ctx.destination);
+      conv.connect(eq.input);
+      const ir = makeIr(ctx, p);
+      conv.buffer = ir;
+      reverb.current = { conv, sig, ir, eq };
+    } else {
+      if (reverb.current.sig !== sig) {
+        reverb.current.ir = makeIr(ctx, p);
+        reverb.current.conv.buffer = reverb.current.ir;
+        reverb.current.sig = sig;
+      }
+      setRevEq(reverb.current.eq, p, ctx);
+    }
+    return reverb.current.conv;
   };
+  // reverb settings take effect while it plays
+  useEffect(() => {
+    const r = reverb.current;
+    if (r) getReverb(r.conv.context as AudioContext);
+  }, [rev]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** draws everything random about one sound */
   const draw = (y: number): Plan | null => {
@@ -468,7 +557,7 @@ export function ClatterView() {
     setRunning(false);
     for (const n of [...live.current]) { try { n.stop(); } catch { /* already stopped */ } }
     live.current.clear();
-    if (reverb.current) { reverb.current.conv.disconnect(); reverb.current = null; }
+    if (reverb.current) { reverb.current.conv.disconnect(); reverb.current.eq.nodes.forEach((n) => n.disconnect()); reverb.current = null; }
     deck.release();
     deck.pause();
   };
@@ -520,15 +609,16 @@ export function ClatterView() {
     try {
       const ctx0 = await engine.ensure();
       const sr = ctx0.sampleRate;
-      const revT = L.current.revTime;
+      const revP = L.current.rev;
+      const revT = Math.min(14, revP.time * 1.15) + revP.pre / 1000;
       const lenOf = (pl: Plan) => pl.dur + pl.tail + (withReverb && pl.wet > 0 ? revT : 0) + 0.1;
-      const ir = reverb.current?.ir ?? makeIr(ctx0, revT);
+      const ir = reverb.current && reverb.current.sig === revSig(revP) ? reverb.current.ir : makeIr(ctx0, revP);
       const files: { name: string; data: Uint8Array }[] = [];
       const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects'];
       const render = async (items: { t: number; plan: Plan }[], seconds: number) => {
         const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
         let wetIn: AudioNode = oc.destination;
-        if (withReverb) { const cv = oc.createConvolver(); cv.buffer = ir; cv.connect(oc.destination); wetIn = cv; }
+        if (withReverb) { const cv = oc.createConvolver(); cv.buffer = ir; const eq = makeRevEq(oc, revP, oc.destination); cv.connect(eq.input); wetIn = cv; }
         const none = oc.createGain();
         none.gain.value = 0;
         none.connect(oc.destination);
@@ -719,7 +809,25 @@ export function ClatterView() {
           <Panel title="Random reverb">
             <Slider label="Reverb amount: minimum" value={revMin} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => { setRevMin(v); if (v > revMax) setRevMax(v); }} />
             <Slider label="Reverb amount: maximum" value={revMax} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => { setRevMax(v); if (v < revMin) setRevMin(v); }} />
-            <Slider label="Reverb time" value={revTime} min={0.3} max={10} step={0.1} format={(v) => `${v} s`} onChange={setRevTime} />
+          </Panel>
+          <Panel title="Reverb sound" aside={<span className="label">built from separate decay times for lows, mids and highs</span>}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {REV_PRESETS.map(([name, v]) => <Button key={name} small onClick={() => setRev({ ...REV0, ...v })}>{name}</Button>)}
+            </div>
+            <Slider label="Reverb time" value={rev.time} min={0.3} max={12} step={0.1} format={(v) => `${v} s`} onChange={(v) => setRev({ time: v })} />
+            <Slider label="Pre-delay" value={rev.pre} min={0} max={200} step={1} format={(v) => `${v} ms`} onChange={(v) => setRev({ pre: v })} />
+            <Slider label="High damping (highs die faster)" value={rev.damp} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => setRev({ damp: v })} />
+            <Slider label="Bass decay (× reverb time)" value={rev.bass} min={0.3} max={1.8} step={0.05} format={(v) => `×${v.toFixed(2)}`} onChange={(v) => setRev({ bass: v })} />
+            <Slider label="Early reflections" value={rev.early} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => setRev({ early: v })} />
+            <Slider label="Stereo spread" value={rev.spread} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => setRev({ spread: v })} />
+          </Panel>
+          <Panel title="Reverb EQ" aside={<span className="label">shapes only the reverb, live</span>}>
+            <Slider label="Low cut" value={rev.lowCut} min={20} max={800} step={5} format={(v) => `${v} Hz`} onChange={(v) => setRev({ lowCut: v })} />
+            <Slider label="Bass shelf (below 220 Hz)" value={rev.lowShelf} min={-12} max={12} step={0.5} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={(v) => setRev({ lowShelf: v })} />
+            <Slider label="Mid band frequency" value={rev.midF} min={200} max={6000} step={10} format={(v) => `${v} Hz`} onChange={(v) => setRev({ midF: v })} />
+            <Slider label="Mid band gain" value={rev.midG} min={-12} max={12} step={0.5} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={(v) => setRev({ midG: v })} />
+            <Slider label="Treble shelf (above 4.2 kHz)" value={rev.highShelf} min={-18} max={9} step={0.5} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={(v) => setRev({ highShelf: v })} />
+            <Slider label="High cut" value={rev.highCut} min={1000} max={20000} step={100} format={(v) => `${v} Hz`} onChange={(v) => setRev({ highCut: v })} />
           </Panel>
         </>
       }
