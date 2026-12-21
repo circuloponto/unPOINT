@@ -5,7 +5,7 @@
  * panoramic trajectory across the stereo field, and its own random amount of reverb.
  */
 import { useEffect, useRef, useState } from 'react';
-import { decodeBlob } from '../../audio/buffers';
+import { decodeBlob, getBuffer } from '../../audio/buffers';
 import { deck } from '../../audio/deck';
 import { engine } from '../../audio/engine';
 import { TapRecorder } from '../../audio/tapRecorder';
@@ -66,6 +66,12 @@ export function ClatterView() {
   const [revMin, setRevMin] = useState(0);
   const [revMax, setRevMax] = useState(70);
   const [revTime, setRevTime] = useState(3);
+  const sounds = useApp((st) => st.sounds);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [filter, setFilter] = useState('');
+  const [slice, setSlice] = useState(true);
+  const [sliceMin, setSliceMin] = useState(60);
+  const [sliceMax, setSliceMax] = useState(600);
   const [norm, setNorm] = useState<Norm>('loud');
   const [target, setTarget] = useState(-18);
   const [running, setRunning] = useState(false);
@@ -78,8 +84,8 @@ export function ClatterView() {
   const reverb = useRef<{ conv: ConvolverNode; time: number } | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
-  L.current = { norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
+  const L = useRef({ slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
+  L.current = { slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -94,6 +100,20 @@ export function ClatterView() {
     setLoading(null);
     setBanks((b) => ({ ...b, [bank]: [...b[bank], ...out] }));
     setMsg({ text: `bank ${bank}: loaded ${out.length} sounds${bad ? `, ${bad} could not be decoded` : ''}` });
+  };
+
+  const addFromLibrary = async (bank: 'P' | 'Q') => {
+    const chosen = sounds.filter((x) => picked.has(x.id));
+    if (!chosen.length) { setMsg({ text: 'tick some library sounds first', error: true }); return; }
+    const out: Item[] = [];
+    for (let i = 0; i < chosen.length; i++) {
+      setLoading(`bank ${bank}: loading ${i + 1} / ${chosen.length}`);
+      const buf = await getBuffer(chosen[i].id);
+      if (buf) out.push({ name: chosen[i].name, buf, ...measure(buf) });
+    }
+    setLoading(null);
+    setBanks((b) => ({ ...b, [bank]: [...b[bank], ...out] }));
+    setMsg({ text: `bank ${bank}: added ${out.length} library sounds` });
   };
 
   const getReverb = (ctx: AudioContext) => {
@@ -125,7 +145,16 @@ export function ClatterView() {
     const ctx = await engine.ensure();
     const semis = l.pitchOn ? (Math.random() * 2 - 1) * l.pitch : 0;
     const rateX = Math.pow(2, semis / 12);
-    const dur = item.buf.duration / rateX;
+    // only a portion of long sounds: a random slice of random length from a random place
+    const total = item.buf.duration;
+    let off = 0;
+    let span = total;
+    if (l.slice) {
+      const want = (l.sliceMin + Math.random() * Math.max(0, l.sliceMax - l.sliceMin)) / 1000 * rateX;
+      span = Math.min(total, Math.max(0.01, want));
+      off = Math.random() * Math.max(0, total - span);
+    }
+    const dur = span / rateX;
     const kinds = TRAJ.map((t) => t[0]).filter((k) => l.trajOn[k]);
     const kind = kinds.length ? kinds[Math.floor(Math.random() * kinds.length)] : 'fixed';
     const curve = trajectory(kind, 128);
@@ -138,7 +167,15 @@ export function ClatterView() {
     // every sound is levelled before it is triggered: to the same peak, or to the same loudness (RMS) without clipping
     const pk = Math.max(1e-6, item.peak);
     const fix = l.norm === 'peak' ? 0.9 / pk : l.norm === 'loud' ? Math.min(Math.pow(10, l.target / 20) / Math.max(1e-6, item.rms), 0.95 / pk) : 1;
-    g.gain.value = (0.45 + 0.55 * (1 - y)) * fix;
+    const level = (0.45 + 0.55 * (1 - y)) * fix;
+    const fade = Math.min(0.02, dur / 3);
+    const tg = ctx.currentTime + 0.004;
+    g.gain.setValueAtTime(0, tg);
+    g.gain.linearRampToValueAtTime(level, tg + (l.slice ? fade : 0.002));
+    if (l.slice) {
+      g.gain.setValueAtTime(level, tg + Math.max(fade, dur - fade));
+      g.gain.linearRampToValueAtTime(0, tg + dur);
+    }
     const pan = ctx.createStereoPanner();
     const t0 = ctx.currentTime + 0.004;
     pan.pan.setValueAtTime(curve[0], t0);
@@ -150,7 +187,8 @@ export function ClatterView() {
     src.connect(g).connect(pan);
     pan.connect(dry).connect(engine.input ?? ctx.destination);
     pan.connect(send).connect(getReverb(ctx));
-    src.start(t0);
+    if (l.slice) src.start(t0, off, span);
+    else src.start(t0);
     voices.current++;
     live.current.add(src);
     src.onended = () => {
@@ -240,6 +278,7 @@ export function ClatterView() {
         <input type="file" multiple accept="audio/*" style={{ display: 'none' }} onChange={(e) => { void load(b, e.target.files); e.target.value = ''; }} />
         <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>or add files</span>
       </label>
+      <Button small onClick={() => void addFromLibrary(b)} title="adds the sounds ticked in the library list below">+ ticked library sounds ({picked.size})</Button>
       <div style={{ maxHeight: 90, overflow: 'auto', fontSize: 12, lineHeight: 1.5, marginTop: 6 }}>{banks[b].map((i) => i.name).join(' · ') || 'empty'}</div>
     </Panel>
   );
@@ -270,6 +309,21 @@ export function ClatterView() {
           >
             press and drag here to trigger by hand (top of the field is louder)
           </div>
+          <Panel title="Library" aside={<span className="label">{picked.size} ticked</span>}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="filter by name" style={{ background: '#000', color: 'var(--text)', border: '1px solid var(--line-strong)', padding: '4px 8px' }} />
+              <Button small onClick={() => setPicked(new Set(sounds.filter((x) => x.name.toLowerCase().includes(filter.toLowerCase())).map((x) => x.id)))}>tick all shown</Button>
+              <Button small onClick={() => setPicked(new Set())}>untick all</Button>
+            </div>
+            <div style={{ maxHeight: 160, overflow: 'auto', fontSize: 12, lineHeight: 1.7 }}>
+              {sounds.filter((x) => x.name.toLowerCase().includes(filter.toLowerCase())).map((x) => (
+                <label key={x.id} style={{ display: 'block', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={picked.has(x.id)} onChange={() => setPicked((p) => { const n = new Set(p); if (n.has(x.id)) n.delete(x.id); else n.add(x.id); return n; })} /> {x.name} <span className="label">{x.kind}</span>
+                </label>
+              ))}
+            </div>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Tick sounds here, then press "+ ticked library sounds" in bank P or Q.</span>
+          </Panel>
           {bankPanel('P')}
           {bankPanel('Q')}
           <Panel title="Triggering">
@@ -277,6 +331,11 @@ export function ClatterView() {
             <Slider label="Timing looseness" value={loose} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setLoose} />
             <Slider label="Share drawn from bank Q (when both are loaded)" value={mix} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setMix} />
             <Slider label="Maximum overlapping sounds" value={maxVoices} min={1} max={64} step={1} onChange={setMaxVoices} />
+          </Panel>
+          <Panel title="Portion of each sound" aside={<Button small active={slice} onClick={() => setSlice(!slice)}>{slice ? 'on' : 'off: whole sounds'}</Button>}>
+            <Slider label="Shortest portion" value={sliceMin} min={10} max={3000} step={5} format={(v) => `${v} ms`} onChange={(v) => { setSliceMin(v); if (v > sliceMax) setSliceMax(v); }} />
+            <Slider label="Longest portion" value={sliceMax} min={10} max={5000} step={5} format={(v) => `${v} ms`} onChange={(v) => { setSliceMax(v); if (v < sliceMin) setSliceMin(v); }} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Each trigger plays a random piece of that length from a random place in the sound (short sounds play whole), with a tiny fade in and out.</span>
           </Panel>
           <Panel title="Level matching">
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
