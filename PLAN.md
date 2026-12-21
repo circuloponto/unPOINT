@@ -144,6 +144,7 @@ Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everyt
 - **Check:** rate pairings, record a sketch.
 
 ## Phase 8: Export (stage 5)
+- [x] First version done (untested; layout is mine, no mockup): tick sounds by kind; WAV 16 (dithered) / 24 / 32 float; rate, channels, peak normalise, fades; name template; loop points as cue markers; name, tags, notes and parents written inside the WAV; .json per file, manifest.csv, family_tree.txt, diary.md; one .zip or separate files. Still open: multichannel (Phase 10), Sketch stems from this screen, marker cues from Build objects.
 - No mockup yet. Export objects and stems with cue points, metadata (tags, notes, family tree) and useful names. Output channel options (stereo first, multichannel later).
 - **Check:** open exports in the DAW.
 
