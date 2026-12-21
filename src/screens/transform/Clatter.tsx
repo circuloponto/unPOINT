@@ -10,6 +10,9 @@ import { deck } from '../../audio/deck';
 import { engine } from '../../audio/engine';
 import { TapRecorder } from '../../audio/tapRecorder';
 import { Button, Panel, Slider } from '../../components/ui';
+import { MODULES } from '../../dsp/modules';
+import type { Audio, ModuleDef, PaletteTab, Values } from '../../dsp/types';
+import { TABS } from './Palette';
 import { save } from '../../lib/exportSounds';
 import { addRendered } from '../../lib/ingest';
 import { makeZip } from '../../lib/zip';
@@ -125,6 +128,8 @@ interface Plan {
   wet: number;
   fx: FxSpec[];
   tail: number;
+  y: number;
+  mods: string[];
 }
 interface Ev { t: number; plan: Plan }
 
@@ -170,6 +175,28 @@ function makeIr(ctx: BaseAudioContext, seconds: number) {
     for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
   }
   return ir;
+}
+
+// ---- every Transform processor can be drawn at random, with random settings, and baked into the sound before it plays
+const UNIQUE: ModuleDef[] = [...new Map(MODULES.map((m) => [m.id, m])).values()].filter((m) => !m.id.startsWith('cdp-'));
+const TAB_LABEL = (t: PaletteTab) => TABS.find((x) => x.id === t)?.label ?? t;
+const MOD_TABS = [...new Set(UNIQUE.map((m) => m.tab))];
+const DEFAULT_TABS: Record<string, boolean> = Object.fromEntries(MOD_TABS.map((t) => [t, t !== 'generate' && t !== 'modules']));
+
+function randomValues(def: ModuleDef, wild: number, pickSound: () => string): Values {
+  const v: Values = {};
+  for (const p of def.params) {
+    if (p.kind === 'num') {
+      const lo = p.def - (p.def - p.min) * wild;
+      const hi = p.def + (p.max - p.def) * wild;
+      const x = lo + Math.random() * (hi - lo);
+      const st = p.step > 0 ? Math.round(x / p.step) * p.step : x;
+      v[p.id] = Math.max(p.min, Math.min(p.max, Number(st.toFixed(6))));
+    } else if (p.kind === 'sel') v[p.id] = p.options[Math.floor(Math.random() * p.options.length)].value;
+    else if (p.kind === 'sound') v[p.id] = pickSound();
+    else v[p.id] = p.def;
+  }
+  return v;
 }
 
 function trajectory(kind: Traj, n: number): Float32Array {
@@ -225,6 +252,11 @@ export function ClatterView() {
   const [bits, setBits] = useState<16 | 24 | 32>(24);
   const [withReverb, setWithReverb] = useState(true);
   const [exporting, setExporting] = useState<string | null>(null);
+  const [modChance, setModChance] = useState(40);
+  const [modMax, setModMax] = useState(2);
+  const [modWild, setModWild] = useState(50);
+  const [modSecs, setModSecs] = useState(3);
+  const [modTabs, setModTabs] = useState<Record<string, boolean>>(DEFAULT_TABS);
   const [norm, setNorm] = useState<Norm>('loud');
   const [target, setTarget] = useState(-18);
   const [running, setRunning] = useState(false);
@@ -236,11 +268,13 @@ export function ClatterView() {
   const live = useRef(new Set<AudioBufferSourceNode>());
   const reverb = useRef<{ conv: ConvolverNode; time: number; ir: AudioBuffer } | null>(null);
   const events = useRef<Ev[]>([]);
+  const bad = useRef(new Set<string>());
+  const busy = useRef(0);
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
-  L.current = { tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -322,13 +356,76 @@ export function ClatterView() {
       for (const k of pool.slice(0, count)) fx.push(drawFx(k));
     }
     const tail = fx.reduce((m, f) => m + (f.kind === 'echo' ? Math.min(2.5, f.p[0] * (1 + 8 * f.p[1])) : 0.05), 0);
-    return { item, semis, rate: rateX, off, span, dur, sliced: l.slice, level, tamed, kind, curve, wet, fx, tail };
+    return { item, semis, rate: rateX, off, span, dur, sliced: l.slice, level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
+  };
+
+  /** bakes a random chain of Transform processors, with random settings, into this plan's slice of sound */
+  const bake = async (plan: Plan): Promise<Plan> => {
+    const l = L.current;
+    const pool = UNIQUE.filter((m) => l.modTabs[m.tab] && !bad.current.has(m.id));
+    if (!pool.length || busy.current >= 2) return plan;
+    busy.current++;
+    try {
+      const b = plan.item.buf;
+      const sr = b.sampleRate;
+      const a0 = plan.sliced ? Math.floor(plan.off * sr) : 0;
+      const a1 = plan.sliced ? Math.min(b.length, a0 + Math.ceil(plan.span * sr)) : Math.min(b.length, Math.floor(l.modSecs * sr));
+      let audio: Audio = { ch: Array.from({ length: Math.min(2, b.numberOfChannels) }, (_, c) => b.getChannelData(c).slice(a0, a1)), sr };
+      const others = new Map<string, Audio>();
+      const env = {
+        warmth: 0,
+        getAudio: async (id: string) => others.get(id) ?? null,
+      };
+      const pickSound = () => {
+        const all = [...L.current.banks.P, ...L.current.banks.Q];
+        const it = all[Math.floor(Math.random() * all.length)];
+        const id = `clatter:${others.size}`;
+        others.set(id, { ch: Array.from({ length: Math.min(2, it.buf.numberOfChannels) }, (_, c) => it.buf.getChannelData(c).slice(0, Math.floor(it.buf.sampleRate * 4))), sr: it.buf.sampleRate });
+        return id;
+      };
+      const names: string[] = [];
+      const count = 1 + Math.floor(Math.random() * l.modMax);
+      for (let k = 0; k < count; k++) {
+        const def = pool[Math.floor(Math.random() * pool.length)];
+        const vals = randomValues(def, l.modWild / 100, pickSound);
+        try {
+          const out = await Promise.race([
+            Promise.resolve(def.process(audio, vals, env)),
+            new Promise<never>((_, rej) => window.setTimeout(() => rej(new Error('too slow')), 6000)),
+          ]);
+          if (!out.ch.length || !out.ch[0].length) throw new Error('empty');
+          audio = out;
+          names.push(def.name.replace(/^BEAST · /, ''));
+        } catch {
+          bad.current.add(def.id); // a processor that fails or is too slow here is left out from now on
+        }
+      }
+      if (!names.length) return plan;
+      const maxLen = Math.floor(l.modSecs * audio.sr);
+      const len = Math.min(audio.ch[0].length, maxLen);
+      const out = new AudioBuffer({ length: len, numberOfChannels: audio.ch.length, sampleRate: audio.sr });
+      for (let c = 0; c < audio.ch.length; c++) {
+        const d = audio.ch[c].slice(0, len);
+        const f = Math.min(len >> 1, Math.floor(0.01 * audio.sr));
+        for (let i = 0; i < f; i++) { d[i] *= i / f; d[len - 1 - i] *= i / f; }
+        out.copyToChannel(d, c);
+      }
+      const m = measure(out);
+      if (!(m.peak > 1e-5) || !Number.isFinite(m.peak)) return plan;
+      const item: Item = { name: `${plan.item.name} [${names.join(' > ')}]`, buf: out, ...m };
+      const fix = l.norm === 'peak' ? 0.9 / m.peak : l.norm === 'loud' ? Math.min(Math.pow(10, l.target / 20) / Math.max(1e-6, m.rms), 0.95 / m.peak) : 1;
+      const span = out.duration;
+      return { ...plan, item, off: 0, span, dur: span / plan.rate, sliced: true, level: (0.45 + 0.55 * (1 - plan.y)) * fix * Math.pow(10, -plan.tamed / 20), mods: names };
+    } finally {
+      busy.current--;
+    }
   };
 
   const trigger = async (y = Math.random()) => {
     if (voices.current >= L.current.maxVoices) return;
-    const plan = draw(y);
+    let plan = draw(y);
     if (!plan) return;
+    if (L.current.modChance > 0 && Math.random() * 100 < L.current.modChance) plan = await bake(plan);
     const ctx = await engine.ensure();
     const t0 = ctx.currentTime + 0.004;
     const dest = engine.input ?? ctx.destination;
@@ -347,7 +444,7 @@ export function ClatterView() {
       }, plan.tail * 1000 + 150);
     };
     if (recStart.current !== null) setEvCount(events.current.length);
-    setLast(`${plan.item.name} · ${plan.semis >= 0 ? '+' : ''}${plan.semis.toFixed(1)} st · ${TRAJ.find((t) => t[0] === plan.kind)?.[1]} · reverb ${Math.round(plan.wet * 100)}%${plan.tamed ? ` · tamed −${plan.tamed.toFixed(1)} dB` : ''}${plan.fx.length ? ` · chain: ${plan.fx.map((f) => f.text).join(' → ')}` : ''}`);
+    setLast(`${plan.item.name} · ${plan.semis >= 0 ? '+' : ''}${plan.semis.toFixed(1)} st · ${TRAJ.find((t) => t[0] === plan.kind)?.[1]} · reverb ${Math.round(plan.wet * 100)}%${plan.mods.length ? ` · processed: ${plan.mods.join(' > ')}` : ''}${plan.tamed ? ` · tamed −${plan.tamed.toFixed(1)} dB` : ''}${plan.fx.length ? ` · chain: ${plan.fx.map((f) => f.text).join(' → ')}` : ''}`);
   };
 
   // automatic random clattering
@@ -441,7 +538,7 @@ export function ClatterView() {
       };
       const wav = async (ch: Float32Array[], title: string) => new Uint8Array(await encodeWav(ch, sr, [], { bits, info: { INAM: title, ISFT: 'unPOINT' } }).arrayBuffer());
       const clean = (n: string) => n.replace(/\.[^.]+$/, '').replace(/[^\w-]+/g, '_').slice(0, 40);
-      const fxText = (pl: Plan) => pl.fx.map((f) => f.text).join(' > ');
+      const fxText = (pl: Plan) => [...pl.mods, ...pl.fx.map((f) => f.text)].join(' > ');
       if (exportMode === 'each') {
         for (let i = 0; i < evs.length; i++) {
           setExporting(`rendering ${i + 1} / ${evs.length}`);
@@ -554,6 +651,18 @@ export function ClatterView() {
             <Slider label="Shortest portion" value={sliceMin} min={10} max={3000} step={5} format={(v) => `${v} ms`} onChange={(v) => { setSliceMin(v); if (v > sliceMax) setSliceMax(v); }} />
             <Slider label="Longest portion" value={sliceMax} min={10} max={5000} step={5} format={(v) => `${v} ms`} onChange={(v) => { setSliceMax(v); if (v < sliceMin) setSliceMin(v); }} />
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Each trigger plays a random piece of that length from a random place in the sound (short sounds play whole), with a tiny fade in and out.</span>
+          </Panel>
+          <Panel title="Random processors (every Transform effect)" aside={<span className="label">{UNIQUE.filter((m) => modTabs[m.tab]).length} of {UNIQUE.length} available</span>}>
+            <Slider label="Chance that a sound is processed" value={modChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setModChance} />
+            <Slider label="Most processors in one chain" value={modMax} min={1} max={4} step={1} onChange={setModMax} />
+            <Slider label="Wildness of their settings" value={modWild} min={0} max={100} step={1} format={(v) => (v === 0 ? 'defaults' : `${v}%`)} onChange={setModWild} />
+            <Slider label="Longest processed result" value={modSecs} min={0.5} max={10} step={0.5} format={(v) => `${v} s`} onChange={setModSecs} />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {MOD_TABS.map((t) => (
+                <Button key={t} small active={!!modTabs[t]} onClick={() => setModTabs((x) => ({ ...x, [t]: !x[t] }))}>{TAB_LABEL(t)} ({UNIQUE.filter((m) => m.tab === t).length})</Button>
+              ))}
+            </div>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A processed sound takes its slice, runs it through 1 up to the maximum processors drawn at random from the groups switched on, each with random settings (wildness 0 = their defaults, 100 = anywhere in their ranges), and plays the result. It is rendered just before it sounds, so heavy processors can make a trigger a little late; any that fail or are too slow here are dropped for the session. Modules that need a second sound use a random one from the banks.</span>
           </Panel>
           <Panel title="Random effect chain" aside={<span className="label">optional, new for every sound</span>}>
             <Slider label="Chance that a sound gets a chain" value={fxChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setFxChance} />
