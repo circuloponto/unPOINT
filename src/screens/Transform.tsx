@@ -300,6 +300,7 @@ export function Transform() {
             </Button>
             <Button primary disabled={!!busy || active.length === 0} onClick={doRender} title="Render the whole chain and save the result as a new sound object. The original is not changed.">▸ Commit to library</Button>
             {renderAbort.current && <Button onClick={() => renderAbort.current?.abort()}>Cancel render</Button>}
+            <Button disabled={!sound} onClick={() => useApp.getState().setStage('classify')} title="Open this sound in Classify, where the waveform's trim tool cuts the start and end for good (saved as a new sound). To trim inside the chain instead, add the Trim processor from the Tradition tab.">✂ Trim this sound</Button>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 1, border: '1px solid var(--line-strong)' }}>
             {(() => {

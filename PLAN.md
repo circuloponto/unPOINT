@@ -49,7 +49,7 @@ A recipe is not an effect; a preset is not an instrument; a chain is not a recip
 - First processors: Tape & Microsound (Morphagene-style), tape character, time/filter delay, varispeed, reverse, splice, closed groove, cut bell.
 - **Check:** scrub feels clean, render lands in TRANSF.
 
-## Phase 4: Effects palette breadth (in progress: 4.0 worker done, 4.1 done except spectral parts)
+## Phase 4: Effects palette breadth (nearly complete: see the note at the end of this phase)
 
 Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everything in it that is not claimed by Phase 5, 6 or 10 below gets ported here, in the slices below. Each slice is usable end to end before the next starts.
 
@@ -179,3 +179,10 @@ Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everyt
 - [x] Stage 1 audit, 2 vocabulary/labels, 3 Granular family, 4 processor identity line, 5 Particle engine (shared / mode controls, Vary disclosure), 6 Texture engine hierarchy, 7 recipe feedback and preview status (Processing / Chain / Preview / Library). All untested.
 - [ ] Stage 8 verification: owner runs the type-check, build and listening checks.
 - Later: user presets (save a processor or instrument setting); a recipe is not a preset.
+
+
+### Phase 4 completion batch (spectral2.ts + more.ts)
+- [x] Spectral: dynamics, filter, cavitation, average, self-similarity, fractal, glissandi, blur trace, glisten, remove pitch, alternate harmonics, speculate, grids, matrix, formant reshape, magnify, randomise, sonogram image ops, atoms, sphinx, verges, pitch quantise, LPC cross-synthesis
+- [x] Time/other: Trim (non-destructive, region or silence), Quirk, Gray noise, Packet, Join by pattern, Wavetable from sound, Rhythm mapping, Cloud convolution, Morphophone, Echo and resonance, Fictional / Granular / Waveguide reverb, Grain filter, Grain count / reposition / extend, New texture, Noise extend, Waveset interaction, PSOW
+- [x] Transform: "Trim this sound" shortcut to Classify's trim tool
+- [ ] Not done: Emscripten/CDP-WASM pipeline, pitch-tracking-based Spectral chord / Tune / Pitch contour edits, FOF transplant, waveset panel UI, Phonogene keyboard, Micromontage view

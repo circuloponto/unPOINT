@@ -6,21 +6,21 @@ import type { PV } from './stft';
 const num = (v: Values, k: string) => v[k] as number;
 const str = (v: Values, k: string) => v[k] as string;
 
-const P = (id: string, label: string, min: number, max: number, step: number, def: number, fmt: (v: number) => string = String): NumParam => ({
+export const P = (id: string, label: string, min: number, max: number, step: number, def: number, fmt: (v: number) => string = String): NumParam => ({
   kind: 'num', id, label, min, max, step, def, fmt,
 });
-const SEL = (id: string, label: string, def: string, options: [string, string][]): SelParam => ({
+export const SEL = (id: string, label: string, def: string, options: [string, string][]): SelParam => ({
   kind: 'sel', id, label, def, options: options.map(([value, text]) => ({ value, label: text })),
 });
-const OTHER: SoundParam = { kind: 'sound', id: 'other', label: 'Second sound', def: '' };
-const hz = (v: number) => `${Math.round(v)} Hz`;
-const pct = (v: number) => `${Math.round(v)}%`;
+export const OTHER: SoundParam = { kind: 'sound', id: 'other', label: 'Second sound', def: '' };
+export const hz = (v: number) => `${Math.round(v)} Hz`;
+export const pct = (v: number) => `${Math.round(v)}%`;
 const dB = (v: number) => `${v > 0 ? '+' : ''}${v} dB`;
-const sec = (v: number) => `${v} s`;
-const st = (v: number) => `${v > 0 ? '+' : ''}${v} st`;
-const SIZE = SEL('size', 'Window', '2048', [['1024', '1024 (tighter in time)'], ['2048', '2048 (balanced)'], ['4096', '4096 (finer in pitch)'], ['8192', '8192 (very fine in pitch)']]);
+export const sec = (v: number) => `${v} s`;
+export const st = (v: number) => `${v > 0 ? '+' : ''}${v} st`;
+export const SIZE = SEL('size', 'Window', '2048', [['1024', '1024 (tighter in time)'], ['2048', '2048 (balanced)'], ['4096', '4096 (finer in pitch)'], ['8192', '8192 (very fine in pitch)']]);
 
-const rmsOf = (d: Float32Array) => {
+export const rmsOf = (d: Float32Array) => {
   let s = 0;
   for (let i = 0; i < d.length; i++) s += d[i] * d[i];
   return Math.sqrt(s / Math.max(1, d.length));
@@ -29,7 +29,7 @@ const rmsOf = (d: Float32Array) => {
 type Op = (pv: PV, c: number) => PV;
 
 /** analyse each channel, edit its frames, resynthesise. The op sets pv.len when it changes the duration. */
-function run(a: Audio, v: Values, op: Op, matchLevel = false): Audio {
+export function run(a: Audio, v: Values, op: Op, matchLevel = false): Audio {
   const N = Number(str(v, 'size'));
   const ch: Channels = a.ch.map((d, c) => {
     const pv = analysePV(d, a.sr, N);
@@ -45,10 +45,10 @@ function run(a: Audio, v: Values, op: Op, matchLevel = false): Audio {
   return { ch, sr: a.sr };
 }
 
-const binHz = (pv: PV) => pv.sr / pv.N;
-const withFrames = (pv: PV, mag: Float32Array[], fr: Float32Array[], len = pv.len): PV => ({ ...pv, mag, fr, len });
+export const binHz = (pv: PV) => pv.sr / pv.N;
+export const withFrames = (pv: PV, mag: Float32Array[], fr: Float32Array[], len = pv.len): PV => ({ ...pv, mag, fr, len });
 
-function mk(id: string, tab: PaletteTab, name: string, blurb: string, about: string, params: ModuleDef['params'], summary: ModuleDef['summary'], process: ModuleDef['process']): ModuleDef {
+export function mk(id: string, tab: PaletteTab, name: string, blurb: string, about: string, params: ModuleDef['params'], summary: ModuleDef['summary'], process: ModuleDef['process']): ModuleDef {
   return { id, tab, name, blurb, about, params, summary, process };
 }
 
@@ -144,7 +144,7 @@ const warp = mk(
 );
 
 /** give `moved` the spectral envelope `orig` had, so formants stay put while partials move */
-function restoreEnvelope(orig: PV, moved: PV): PV {
+export function restoreEnvelope(orig: PV, moved: PV): PV {
   const mag = moved.mag.map((m, t) => {
     const eo = envelopeOf(orig.mag[t], 0.12, 3);
     const em = envelopeOf(m, 0.12, 3);
@@ -480,9 +480,9 @@ async function otherFrames(a: Audio, v: Values, env: { getAudio: (id: string) =>
   const TB = B.mag.length;
   return { B, idx: (t, T) => (str(v, 'align') === 'stretch' ? Math.min(TB - 1, Math.floor((t / Math.max(1, T - 1)) * (TB - 1))) : t % TB) };
 }
-const ALIGN = SEL('align', 'Align the second sound', 'start', [['start', 'from the start (loops if shorter)'], ['stretch', 'stretched to fit']]);
+export const ALIGN = SEL('align', 'Align the second sound', 'start', [['start', 'from the start (loops if shorter)'], ['stretch', 'stretched to fit']]);
 
-function crossModule(
+export function crossModule(
   id: string, name: string, blurb: string, about: string, params: ModuleDef['params'], summary: ModuleDef['summary'],
   op: (A: PV, B: PV, idx: (t: number, T: number) => number, v: Values) => PV, matchLevel = true,
 ): ModuleDef {

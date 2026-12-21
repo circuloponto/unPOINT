@@ -159,7 +159,7 @@ const recursive: ModuleDef = {
 // ---------------------------------------------------------------- grains of iterative sounds
 
 /** onsets of grains in a rattle / roll / trill: peaks of a fast envelope */
-function findGrains(d: Float32Array, sr: number, sens: number, minGapMs: number): number[] {
+export function findGrains(d: Float32Array, sr: number, sens: number, minGapMs: number): number[] {
   const att = Math.exp(-1 / (0.0015 * sr));
   const rel = Math.exp(-1 / (0.006 * sr));
   const env = new Float32Array(d.length);
