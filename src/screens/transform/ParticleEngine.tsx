@@ -19,6 +19,14 @@ const MODES: { id: PMode; label: string; hint: string }[] = [
   { id: 'trainlet', label: 'Trainlet', hint: 'short band-limited pulse trains' },
 ];
 
+/** what each mode is for, and where its controls are */
+const MODE_NOTES: Record<PMode, string> = {
+  cloud: 'Synthetic particles scattered in time and pitch. Choose a waveform, then set frequency, particle duration and density. Timbre and harmonics depend on the waveform.',
+  granulator: 'Grains cut from a recording. Pick the source above. "Position in source" is the read position: Start → End scans through the recording (the scan speed), and Random range is the position dispersion. Overlap follows from density × duration (the fill factor at right).',
+  pulsar: 'Periodic pulses of a short waveform followed by silence. Pulse rate is the fundamental (rhythm below ~10 Hz, pitch above ~40 Hz); pulsaret frequency is the formant; duty cycle sets the pulsaret duration. Masking is under "Pulsar rhythm" at right.',
+  trainlet: 'Short band-limited pulse trains. Set the pulse density and duration, the number of harmonics and the brightness (bandwidth of the train).',
+};
+
 const fmtVal = (def: PDef, v: number) => `${def.step < 1 ? v.toFixed(def.step < 0.1 ? 2 : 1) : Math.round(v)} ${def.unit}`.trim();
 
 /** slider that is logarithmic for log parameters */
@@ -61,6 +69,9 @@ function MiniGraph({ spec, def }: { spec: PSpec; def: PDef }) {
   );
 }
 
+/** controls every mode has: how many, how long, how loud, how far, where */
+const SHARED = ['density', 'dur', 'amp', 'depth', 'pan'];
+
 const pdef0 = (id: string) => PDEFS.find((d) => d.id === id)!;
 
 /** waveform choice with a picture of one cycle at the current timbre */
@@ -87,7 +98,6 @@ export function ParticleEngine() {
   const sounds = useApp((s) => s.sounds);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
-  const [drawing, setDrawing] = useState<string | null>(null);
   const [inspect, setInspect] = useState(0.5);
 
   const [tableAudio, setTableAudio] = useState<Audio | null>(null);
@@ -103,8 +113,9 @@ export function ParticleEngine() {
     };
   }, [p.tableId]);
 
-  const usesTable = p.wave === 'wavetable' || p.waveB === 'wavetable';
-  const usesDrawn = p.wave === 'drawn' || p.waveB === 'drawn';
+  const waveMode = p.mode === 'cloud' || p.mode === 'pulsar';
+  const usesTable = waveMode && (p.wave === 'wavetable' || p.waveB === 'wavetable');
+  const usesDrawn = waveMode && (p.wave === 'drawn' || p.waveB === 'drawn');
   const hasB = p.waveB !== 'none';
   const defs = PDEFS.filter(
     (d) =>
@@ -113,6 +124,10 @@ export function ParticleEngine() {
       (d.id !== 'tablepos' || usesTable) &&
       (d.id !== 'mixB' || !!p.sourceId2),
   );
+  const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
+  const [curveRows, setCurveRows] = useState<Record<string, boolean>>({});
+  const shared = defs.filter((d) => SHARED.includes(d.id));
+  const specific = defs.filter((d) => !SHARED.includes(d.id));
   const patchSpec = (id: string, patch: Partial<PSpec>) => setParticle({ params: { ...p.params, [id]: { ...p.params[id], ...patch } } });
 
   const events = useMemo(() => planParticles(p), [JSON.stringify(p)]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -175,6 +190,51 @@ export function ParticleEngine() {
       setMessage({ text: e instanceof Error ? e.message : 'render failed', error: true });
     }
     setBusy(null);
+  };
+
+  const renderRow = (def: PDef) => {
+    const spec = p.params[def.id];
+    const varied = spec.a !== spec.b || spec.rnd > 0 || !!spec.env;
+    const open = openRows[def.id] ?? varied;
+    const curveOpen = curveRows[def.id] ?? false;
+    const setOpen = (v: boolean) => setOpenRows((m) => ({ ...m, [def.id]: v }));
+    return (
+      <div key={def.id} style={{ display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid #1c1c1c', paddingTop: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+          <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{def.hint}</span>
+          <Button small active={open} onClick={() => setOpen(!open)}>{open ? 'Vary ▴' : varied ? 'Varies ▾' : 'Vary ▾'}</Button>
+        </div>
+        {!open && (
+          <PSlider label={def.label} def={def} value={spec.a} onChange={(v) => patchSpec(def.id, { a: v, b: v })} />
+        )}
+        {open && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,2fr)', gap: 12 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span className="label accent">{def.label}</span>
+              <MiniGraph spec={spec} def={def} />
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <Button small onClick={() => { patchSpec(def.id, { b: spec.a, rnd: 0, env: null }); setCurveRows((m) => ({ ...m, [def.id]: false })); setOpen(false); }}>Single value</Button>
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <PSlider label="Start" def={def} value={spec.a} onChange={(v) => patchSpec(def.id, { a: v })} />
+              <PSlider label="End" def={def} value={spec.b} onChange={(v) => patchSpec(def.id, { b: v })} />
+              <Slider label="Random range" min={0} max={1} step={0.01} value={spec.rnd} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => patchSpec(def.id, { rnd: v })} />
+              <div style={{ display: 'flex', gap: 6 }}>
+                <Button small active={curveOpen || !!spec.env} onClick={() => setCurveRows((m) => ({ ...m, [def.id]: !curveOpen }))}>{spec.env ? 'Edit curve' : 'Advanced: draw curve'}</Button>
+                {spec.env && <Button small onClick={() => { patchSpec(def.id, { env: null }); setCurveRows((m) => ({ ...m, [def.id]: false })); }}>Straight line</Button>}
+              </div>
+              {curveOpen && (
+                <div>
+                  <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>the curve moves the value from Start (bottom) to End (top) over the whole length</span>
+                  <CurveEditor value={spec.env ?? JSON.stringify([[0, 0], [1, 1]])} onChange={(v) => patchSpec(def.id, { env: v })} />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
   };
 
   const step = Math.max(1, Math.ceil(events.length / 2000));
@@ -251,35 +311,15 @@ export function ParticleEngine() {
             )}
           </Panel>
 
-          <Panel title="Parameters · start → end, random, drawn envelope">
-            {defs.map((def) => {
-              const spec = p.params[def.id];
-              const isDrawing = drawing === def.id;
-              return (
-                <div key={def.id} style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.2fr) minmax(0,2fr)', gap: 12, borderTop: '1px solid #1c1c1c', paddingTop: 10 }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <span className="label accent">{def.label}</span>
-                    <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{def.hint}</span>
-                    <MiniGraph spec={spec} def={def} />
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <Button small active={isDrawing} onClick={() => setDrawing(isDrawing ? null : def.id)}>{spec.env ? 'Edit curve' : 'Draw curve'}</Button>
-                      {spec.env && <Button small onClick={() => { patchSpec(def.id, { env: null }); setDrawing(null); }}>Straight line</Button>}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <PSlider label="Start" def={def} value={spec.a} onChange={(v) => patchSpec(def.id, { a: v })} />
-                    <PSlider label="End" def={def} value={spec.b} onChange={(v) => patchSpec(def.id, { b: v })} />
-                    <Slider label="Random range" min={0} max={1} step={0.01} value={spec.rnd} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => patchSpec(def.id, { rnd: v })} />
-                    {isDrawing && (
-                      <div>
-                        <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>the curve moves the value from Start (bottom) to End (top) over the whole length</span>
-                        <CurveEditor value={spec.env ?? JSON.stringify([[0, 0], [1, 1]])} onChange={(v) => patchSpec(def.id, { env: v })} />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+          {shared.length > 0 && (
+            <Panel title="Shared controls · every mode">
+              <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>How many particles, how long, how loud, how far, where. Each is one value until you choose to vary it.</span>
+              {shared.map((d) => renderRow(d))}
+            </Panel>
+          )}
+          <Panel title={`${MODES.find((m) => m.id === p.mode)!.label} controls`}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{MODE_NOTES[p.mode]}</span>
+            {specific.map((d) => renderRow(d))}
           </Panel>
 
           <Panel title="Time × pitch">
@@ -302,22 +342,23 @@ export function ParticleEngine() {
               fill factor = density × duration: the average number of particles sounding at once
             </span>
           </Panel>
-          <Panel title="Particle shape & timing">
+          <Panel title="Shared · shape, organisation, length">
             <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <span className="label">Envelope of each particle</span>
               <Select value={p.shape} options={[{ value: 'hann', label: 'smooth (hann)' }, { value: 'gauss', label: 'gaussian' }, { value: 'expodec', label: 'percussive (exp. decay)' }, { value: 'rexpo', label: 'reversed (swell)' }, { value: 'trap', label: 'trapezoid' }]} onChange={(v) => setParticle({ shape: v as ParticleProject['shape'] })} />
             </label>
             {p.mode !== 'pulsar' && <Slider label="Timing: regular ↔ random" min={0} max={1} step={0.01} value={p.scatter} format={(v) => (v < 0.15 ? 'regular' : v > 0.85 ? 'poisson' : v.toFixed(2))} onChange={(v) => setParticle({ scatter: v })} />}
-            {p.mode === 'pulsar' && (
-              <>
-                <Slider label="Burst: pulses on" min={1} max={16} step={1} value={p.burstOn} onChange={(v) => setParticle({ burstOn: v })} />
-                <Slider label="Burst: pulses off" min={0} max={16} step={1} value={p.burstOff} onChange={(v) => setParticle({ burstOff: v })} />
-                <Slider label="Random masking" min={0} max={100} step={1} value={p.maskChance} format={(v) => `${v}%`} onChange={(v) => setParticle({ maskChance: v })} />
-              </>
-            )}
             <Slider label="Length" min={1} max={120} step={1} value={p.seconds} format={(v) => `${v} s`} onChange={(v) => setParticle({ seconds: v })} />
             <Slider label="Random seed" min={1} max={999} step={1} value={p.seed} onChange={(v) => setParticle({ seed: v })} />
           </Panel>
+          {p.mode === 'pulsar' && (
+            <Panel title="Pulsar rhythm · masking">
+              <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Silences some pulses, in a pattern (on/off) or at random, which turns a steady tone into a rhythm.</span>
+              <Slider label="Burst: pulses on" min={1} max={16} step={1} value={p.burstOn} onChange={(v) => setParticle({ burstOn: v })} />
+              <Slider label="Burst: pulses off" min={0} max={16} step={1} value={p.burstOff} onChange={(v) => setParticle({ burstOff: v })} />
+              <Slider label="Random masking" min={0} max={100} step={1} value={p.maskChance} format={(v) => `${v}%`} onChange={(v) => setParticle({ maskChance: v })} />
+            </Panel>
+          )}
         </>
       }
     />

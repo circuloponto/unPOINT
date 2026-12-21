@@ -46,7 +46,7 @@ export const PDEFS: PDef[] = [
   { id: 'density', label: 'Density', min: 1, max: 1500, step: 1, log: true, unit: '/s', modes: ['cloud', 'granulator', 'trainlet'], hint: 'particles per second' },
   { id: 'dur', label: 'Duration', min: 1, max: 800, step: 1, log: true, unit: 'ms', modes: ['cloud', 'granulator', 'trainlet'], hint: 'length of each particle' },
   { id: 'freq', label: 'Frequency', min: 40, max: 12000, step: 1, log: true, unit: 'Hz', modes: ['cloud', 'trainlet'], hint: 'pitch of each particle' },
-  { id: 'position', label: 'Position in source', min: 0, max: 100, step: 0.1, unit: '%', modes: ['granulator'], hint: 'where in the recording grains are taken from' },
+  { id: 'position', label: 'Position in source', min: 0, max: 100, step: 0.1, unit: '%', modes: ['granulator'], hint: 'where in the recording grains are read: Start → End scans through it, Random range spreads the position' },
   { id: 'pitch', label: 'Transposition', min: -24, max: 24, step: 0.1, unit: 'st', modes: ['granulator'], hint: 'playback pitch of each grain' },
   { id: 'reverse', label: 'Reverse chance', min: 0, max: 100, step: 1, unit: '%', modes: ['granulator'], hint: 'share of grains played backwards' },
   { id: 'rate', label: 'Pulse rate', min: 0.5, max: 300, step: 0.1, log: true, unit: 'Hz', modes: ['pulsar'], hint: 'pulses per second: rhythm below ~10, pitch above ~40' },
