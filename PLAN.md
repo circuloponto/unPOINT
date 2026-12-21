@@ -172,3 +172,8 @@ Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everyt
 - Warmth target sound (Phase 9).
 - Sync backend and storage cost (Phase 10).
 - Collect and Export screens need designs (Phases 1, 8).
+
+## Architecture consolidation (brief of 2026-12-21)
+- [x] Stage 1 audit, 2 vocabulary/labels, 3 Granular family, 4 processor identity line, 5 Particle engine (shared / mode controls, Vary disclosure), 6 Texture engine hierarchy, 7 recipe feedback and preview status (Processing / Chain / Preview / Library). All untested.
+- [ ] Stage 8 verification: owner runs the type-check, build and listening checks.
+- Later: user presets (save a processor or instrument setting); a recipe is not a preset.

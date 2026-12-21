@@ -39,6 +39,10 @@ export function Transform() {
   const [live, setLive] = useState(true);
   const [preview, setPreview] = useState<{ peaks: Float32Array; duration: number } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  /** which sound + chain the preview on the deck was rendered from */
+  const [previewKey, setPreviewKey] = useState('');
+  /** the last commit to the library: what it was made from, and its name */
+  const [committed, setCommitted] = useState<{ key: string; name: string } | null>(null);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [recording, setRecording] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
@@ -117,6 +121,7 @@ export function Transform() {
         deck.load(null);
         deckKey.current = '';
         setPreview(null);
+        setPreviewKey('');
         return;
       }
       const sameSound = deckKey.current.includes(`:${sound.id}:`);
@@ -129,12 +134,13 @@ export function Transform() {
           deckKey.current = key;
         }
         setPreview(null);
+        setPreviewKey('');
         setMessage(null);
         return;
       }
 
       try {
-        setBusy('rendering chain');
+        setBusy('rendering the preview');
         const t0 = performance.now();
         const out = await renderChain(bufferToAudio(src), head, warmth / 100, (_f, label) => !cancelled && setBusy(`rendering ${label}`), ac.signal);
         if (cancelled) return;
@@ -143,7 +149,8 @@ export function Transform() {
         put(buf);
         deckKey.current = `prev:${sound.id}:${audioRev}:${chainKey}:${warmth}`;
         setPreview({ peaks: computePeaks(buf), duration: buf.duration });
-        setMessage({ text: `hearing the chain · ${head.length} module(s) · ${secs(buf.duration)} · rendered in ${Math.round(performance.now() - t0)} ms${out.notes?.length ? ` · ${out.notes.join(' · ')}` : ''} · not saved until you render` });
+        setPreviewKey(`${sound.id}:${audioRev}:${chainKey}:${warmth}`);
+        setMessage({ text: `preview ready · ${head.length} processor(s) · ${secs(buf.duration)} · rendered in ${Math.round(performance.now() - t0)} ms${out.notes?.length ? ` · ${out.notes.join(' · ')}` : ''} · not saved until you commit it to the library` });
       } catch (e) {
         if (cancelled || e instanceof RenderCancelled) return;
         console.error('chain failed', e);
@@ -229,11 +236,13 @@ export function Transform() {
   };
 
   const renderAbort = useRef<AbortController | null>(null);
+  /** the full chain (including live varispeed/loop) this sound would be committed with */
+  const fullKey = `${sound?.id}:${JSON.stringify(active.map((m) => [m.moduleId, m.params, m.mods, m.modSteps]))}:${warmth}`;
 
   const doRender = async () => {
     if (!sound) return;
     setMessage(null);
-    setBusy('rendering');
+    setBusy('rendering for the library');
     const ac = new AbortController();
     renderAbort.current = ac;
     try {
@@ -250,7 +259,8 @@ export function Transform() {
         recipe: active.map((m) => ({ module: moduleById(m.moduleId)?.name ?? m.moduleId, params: m.params })),
       });
       useApp.getState().setLibraryTab('TRANSF');
-      setMessage({ text: `rendered ${s.name} (${secs(s.duration)}) → library (TRANSF). select it to keep transforming.` });
+      setCommitted({ key: fullKey, name: s.name });
+      setMessage({ text: `committed ${s.name} (${secs(s.duration)}) to the library as a new sound object (TRANSF), made from ${sound.name}. Select it to keep transforming.` });
     } catch (e) {
       if (e instanceof RenderCancelled) setMessage({ text: 'render cancelled' });
       else setMessage({ text: e instanceof Error ? e.message : 'render failed', error: true });
@@ -282,16 +292,31 @@ export function Transform() {
       main={
         <>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <Button active={live} onClick={() => setLive(!live)}>
-              Live chain {live ? 'on' : 'off'}
+            <Button active={live} onClick={() => setLive(!live)} title="When on, every change to the chain re-renders a preview a moment later. Processing is offline: it is rendered, not run in real time.">
+              Auto-preview {live ? 'on' : 'off'}
             </Button>
-            <Button primary disabled={!!busy || active.length === 0} onClick={doRender}>▸ Render → library</Button>
+            <Button primary disabled={!!busy || active.length === 0} onClick={doRender} title="Render the whole chain and save the result as a new sound object. The original is not changed.">▸ Commit to library</Button>
             {renderAbort.current && <Button onClick={() => renderAbort.current?.abort()}>Cancel render</Button>}
-            <span className="label" style={{ color: preview ? 'var(--accent)' : undefined }}>
-              {busy ?? (preview ? 'deck is playing the chain result' : 'deck is playing the plain source')}
-              {!busy && live && rate !== 1 ? ` · varispeed live ${rate.toFixed(2)}×` : ''}
-              {!busy && live && liveLoop ? ' · loop live' : ''}
-            </span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 1, border: '1px solid var(--line-strong)' }}>
+            {(() => {
+              const names = active.map((m) => moduleById(m.moduleId)?.name ?? m.moduleId);
+              const current = !!preview && previewKey === `${sound.id}:${audioRev}:${chainKey}:${warmth}`;
+              const state = busy ? busy : !active.length ? 'no chain: playing the original' : !live ? 'auto-preview off: playing the original' : current ? 'preview ready · up to date' : preview ? 'preview out of date' : 'waiting for a preview';
+              const done = committed && committed.key === fullKey ? `committed as ${committed.name}` : committed ? `chain changed since ${committed.name}` : 'not committed';
+              const cells: [string, string, boolean][] = [
+                ['Processing', sound.name, false],
+                ['Chain', names.length ? `${names.length}: ${names.join(' → ')}` : 'empty', false],
+                ['Preview', state + (!busy && live && rate !== 1 ? ` · varispeed live ${rate.toFixed(2)}×` : '') + (!busy && live && liveLoop ? ' · loop live' : ''), current || !!busy],
+                ['Library', done, !!committed && committed.key === fullKey],
+              ];
+              return cells.map(([k, v, on]) => (
+                <div key={k} style={{ padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                  <span className="label">{k}</span>
+                  <span style={{ color: on ? 'var(--accent)' : 'var(--fg)', fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis' }}>{v}</span>
+                </div>
+              ));
+            })()}
           </div>
           {message && (
             <div style={{ color: message.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{message.text}</div>
