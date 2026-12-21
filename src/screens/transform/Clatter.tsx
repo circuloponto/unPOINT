@@ -32,6 +32,86 @@ function measure(buf: AudioBuffer) {
 }
 const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
 
+type Fx = 'lowpass' | 'highpass' | 'bandpass' | 'echo' | 'distort' | 'crush' | 'tremolo' | 'ring';
+const FX: [Fx, string][] = [['lowpass', 'low-pass'], ['highpass', 'high-pass'], ['bandpass', 'band-pass'], ['echo', 'echo'], ['distort', 'distortion'], ['crush', 'bit crush'], ['tremolo', 'tremolo'], ['ring', 'ring mod']];
+const rr = (a: number, b: number) => a + Math.random() * (b - a);
+const logr = (a: number, b: number) => Math.exp(rr(Math.log(a), Math.log(b)));
+
+interface FxNode { input: AudioNode; output: AudioNode; nodes: AudioNode[]; osc: OscillatorNode[]; tail: number; text: string }
+
+/** one effect with randomly drawn settings; its tail is how long it keeps sounding after the sound ends */
+function makeFx(ctx: AudioContext, kind: Fx): FxNode {
+  const mono = (n: AudioNode): FxNode => ({ input: n, output: n, nodes: [n], osc: [], tail: 0.05, text: '' });
+  if (kind === 'lowpass' || kind === 'highpass' || kind === 'bandpass') {
+    const f = ctx.createBiquadFilter();
+    f.type = kind;
+    const fc = kind === 'lowpass' ? logr(300, 9000) : kind === 'highpass' ? logr(200, 5000) : logr(250, 5000);
+    f.frequency.value = fc;
+    f.Q.value = kind === 'bandpass' ? rr(1.5, 9) : rr(0.5, 6);
+    return { ...mono(f), text: `${kind === 'lowpass' ? 'LP' : kind === 'highpass' ? 'HP' : 'BP'} ${Math.round(fc)} Hz` };
+  }
+  if (kind === 'echo') {
+    const input = ctx.createGain();
+    const output = ctx.createGain();
+    const d = ctx.createDelay(1);
+    const fb = ctx.createGain();
+    const wet = ctx.createGain();
+    const time = rr(0.02, 0.32);
+    const fbv = rr(0.2, 0.65);
+    d.delayTime.value = time;
+    fb.gain.value = fbv;
+    wet.gain.value = rr(0.4, 0.9);
+    input.connect(output);
+    input.connect(d);
+    d.connect(fb).connect(d);
+    d.connect(wet).connect(output);
+    return { input, output, nodes: [input, output, d, fb, wet], osc: [], tail: Math.min(2.5, time * (1 + 4 * fbv * 2)), text: `echo ${Math.round(time * 1000)} ms` };
+  }
+  if (kind === 'distort' || kind === 'crush') {
+    const w = ctx.createWaveShaper();
+    const n = 1024;
+    const c = new Float32Array(n);
+    let text = '';
+    if (kind === 'distort') {
+      const drive = rr(2, 14);
+      for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.tanh(x * drive) / Math.tanh(drive * 0.6); }
+      text = `distortion ×${drive.toFixed(0)}`;
+    } else {
+      const bits = Math.round(rr(3, 8));
+      const q = Math.pow(2, bits);
+      for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.round(x * q) / q; }
+      text = `crush ${bits} bits`;
+    }
+    w.curve = c;
+    const out = ctx.createGain();
+    out.gain.value = 0.5;
+    w.connect(out);
+    return { input: w, output: out, nodes: [w, out], osc: [], tail: 0.05, text };
+  }
+  // tremolo and ring modulation: a gain driven by an oscillator
+  const g = ctx.createGain();
+  const o = ctx.createOscillator();
+  const depth = ctx.createGain();
+  if (kind === 'tremolo') {
+    const hz = rr(3, 28);
+    const dp = rr(0.4, 1);
+    o.frequency.value = hz;
+    g.gain.value = 1 - dp / 2;
+    depth.gain.value = dp / 2;
+    o.connect(depth).connect(g.gain);
+    o.start();
+    return { input: g, output: g, nodes: [g, depth], osc: [o], tail: 0.05, text: `tremolo ${hz.toFixed(0)} Hz` };
+  }
+  const hz = logr(40, 900);
+  o.type = Math.random() < 0.5 ? 'sine' : 'square';
+  o.frequency.value = hz;
+  g.gain.value = 0;
+  depth.gain.value = 1;
+  o.connect(depth).connect(g.gain);
+  o.start();
+  return { input: g, output: g, nodes: [g, depth], osc: [o], tail: 0.05, text: `ring ${Math.round(hz)} Hz` };
+}
+
 function trajectory(kind: Traj, n: number): Float32Array {
   const o = new Float32Array(n);
   const r = Math.random;
@@ -72,6 +152,9 @@ export function ClatterView() {
   const [slice, setSlice] = useState(true);
   const [sliceMin, setSliceMin] = useState(60);
   const [sliceMax, setSliceMax] = useState(600);
+  const [fxOn, setFxOn] = useState<Record<Fx, boolean>>({ lowpass: true, highpass: true, bandpass: true, echo: true, distort: true, crush: true, tremolo: true, ring: true });
+  const [fxChance, setFxChance] = useState(50);
+  const [fxMax, setFxMax] = useState(3);
   const [norm, setNorm] = useState<Norm>('loud');
   const [target, setTarget] = useState(-18);
   const [running, setRunning] = useState(false);
@@ -84,8 +167,8 @@ export function ClatterView() {
   const reverb = useRef<{ conv: ConvolverNode; time: number } | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
-  L.current = { slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
+  const L = useRef({ fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
+  L.current = { fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -184,19 +267,37 @@ export function ClatterView() {
     dry.gain.value = 1 - wet * 0.5;
     const send = ctx.createGain();
     send.gain.value = wet;
-    src.connect(g).connect(pan);
+    // a random, optional chain of effects, in random order, each with its own random settings
+    const pool = FX.map((f) => f[0]).filter((k) => l.fxOn[k]);
+    const chain: FxNode[] = [];
+    if (pool.length && Math.random() * 100 < l.fxChance) {
+      const count = 1 + Math.floor(Math.random() * Math.min(l.fxMax, pool.length));
+      pool.sort(() => Math.random() - 0.5);
+      for (const k of pool.slice(0, count)) chain.push(makeFx(ctx, k));
+    }
+    src.connect(g);
+    let tailNode: AudioNode = g;
+    for (const f of chain) { tailNode.connect(f.input); tailNode = f.output; }
+    tailNode.connect(pan);
+    const tail = chain.reduce((m, f) => m + f.tail, 0);
+    const oscs = chain.flatMap((f) => f.osc);
+    oscs.forEach((o) => o.stop(t0 + dur + tail + 0.1));
     pan.connect(dry).connect(engine.input ?? ctx.destination);
     pan.connect(send).connect(getReverb(ctx));
     if (l.slice) src.start(t0, off, span);
     else src.start(t0);
     voices.current++;
     live.current.add(src);
+    for (const o of oscs) live.current.add(o as unknown as AudioBufferSourceNode);
     src.onended = () => {
       voices.current--;
       live.current.delete(src);
-      [src, g, pan, dry, send].forEach((n) => n.disconnect());
+      window.setTimeout(() => {
+        [src, g, pan, dry, send, ...chain.flatMap((f) => f.nodes)].forEach((n) => n.disconnect());
+        for (const o of oscs) live.current.delete(o as unknown as AudioBufferSourceNode);
+      }, tail * 1000 + 150);
     };
-    setLast(`${item.name} · ${semis >= 0 ? '+' : ''}${semis.toFixed(1)} st · ${TRAJ.find((t) => t[0] === kind)?.[1]} · reverb ${Math.round(wet * 100)}%`);
+    setLast(`${item.name} · ${semis >= 0 ? '+' : ''}${semis.toFixed(1)} st · ${TRAJ.find((t) => t[0] === kind)?.[1]} · reverb ${Math.round(wet * 100)}%${chain.length ? ` · chain: ${chain.map((f) => f.text).join(' → ')}` : ''}`);
   };
 
   // automatic random clattering
@@ -336,6 +437,16 @@ export function ClatterView() {
             <Slider label="Shortest portion" value={sliceMin} min={10} max={3000} step={5} format={(v) => `${v} ms`} onChange={(v) => { setSliceMin(v); if (v > sliceMax) setSliceMax(v); }} />
             <Slider label="Longest portion" value={sliceMax} min={10} max={5000} step={5} format={(v) => `${v} ms`} onChange={(v) => { setSliceMax(v); if (v < sliceMin) setSliceMin(v); }} />
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Each trigger plays a random piece of that length from a random place in the sound (short sounds play whole), with a tiny fade in and out.</span>
+          </Panel>
+          <Panel title="Random effect chain" aside={<span className="label">optional, new for every sound</span>}>
+            <Slider label="Chance that a sound gets a chain" value={fxChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setFxChance} />
+            <Slider label="Most effects in one chain" value={fxMax} min={1} max={5} step={1} onChange={setFxMax} />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {FX.map(([k, label]) => (
+                <Button key={k} small active={fxOn[k]} onClick={() => setFxOn((t) => ({ ...t, [k]: !t[k] }))}>{label}</Button>
+              ))}
+            </div>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>A sound that gets a chain draws 1 up to the maximum from the effects switched on, in random order, each with random settings. Only the switched-on effects can be drawn.</span>
           </Panel>
           <Panel title="Level matching">
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
