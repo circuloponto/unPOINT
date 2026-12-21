@@ -10,7 +10,10 @@ import { deck } from '../../audio/deck';
 import { engine } from '../../audio/engine';
 import { TapRecorder } from '../../audio/tapRecorder';
 import { Button, Panel, Slider } from '../../components/ui';
+import { save } from '../../lib/exportSounds';
 import { addRendered } from '../../lib/ingest';
+import { makeZip } from '../../lib/zip';
+import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
 
@@ -37,18 +40,30 @@ const FX: [Fx, string][] = [['lowpass', 'low-pass'], ['highpass', 'high-pass'], 
 const rr = (a: number, b: number) => a + Math.random() * (b - a);
 const logr = (a: number, b: number) => Math.exp(rr(Math.log(a), Math.log(b)));
 
-interface FxNode { input: AudioNode; output: AudioNode; nodes: AudioNode[]; osc: OscillatorNode[]; tail: number; text: string }
+interface FxSpec { kind: Fx; p: number[]; text: string }
+interface FxNode { input: AudioNode; output: AudioNode; nodes: AudioNode[]; osc: OscillatorNode[]; tail: number }
 
-/** one effect with randomly drawn settings; its tail is how long it keeps sounding after the sound ends */
-function makeFx(ctx: AudioContext, kind: Fx): FxNode {
-  const mono = (n: AudioNode): FxNode => ({ input: n, output: n, nodes: [n], osc: [], tail: 0.05, text: '' });
+/** draws the random settings of one effect; kept as numbers so the same sound can be rebuilt offline for the stems export */
+function drawFx(kind: Fx): FxSpec {
+  if (kind === 'lowpass') { const f = logr(300, 9000); return { kind, p: [f, rr(0.5, 6)], text: `LP ${Math.round(f)} Hz` }; }
+  if (kind === 'highpass') { const f = logr(200, 5000); return { kind, p: [f, rr(0.5, 6)], text: `HP ${Math.round(f)} Hz` }; }
+  if (kind === 'bandpass') { const f = logr(250, 5000); return { kind, p: [f, rr(1.5, 9)], text: `BP ${Math.round(f)} Hz` }; }
+  if (kind === 'echo') { const t = rr(0.02, 0.32); return { kind, p: [t, rr(0.2, 0.65), rr(0.4, 0.9)], text: `echo ${Math.round(t * 1000)} ms` }; }
+  if (kind === 'distort') { const d = rr(2, 14); return { kind, p: [d], text: `distortion ×${d.toFixed(0)}` }; }
+  if (kind === 'crush') { const bits = Math.round(rr(3, 8)); return { kind, p: [bits], text: `crush ${bits} bits` }; }
+  if (kind === 'tremolo') { const hz = rr(3, 28); return { kind, p: [hz, rr(0.4, 1)], text: `tremolo ${hz.toFixed(0)} Hz` }; }
+  const hz = logr(40, 900);
+  return { kind, p: [hz, Math.random() < 0.5 ? 0 : 1], text: `ring ${Math.round(hz)} Hz` };
+}
+
+function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
+  const { kind, p } = spec;
   if (kind === 'lowpass' || kind === 'highpass' || kind === 'bandpass') {
     const f = ctx.createBiquadFilter();
     f.type = kind;
-    const fc = kind === 'lowpass' ? logr(300, 9000) : kind === 'highpass' ? logr(200, 5000) : logr(250, 5000);
-    f.frequency.value = fc;
-    f.Q.value = kind === 'bandpass' ? rr(1.5, 9) : rr(0.5, 6);
-    return { ...mono(f), text: `${kind === 'lowpass' ? 'LP' : kind === 'highpass' ? 'HP' : 'BP'} ${Math.round(fc)} Hz` };
+    f.frequency.value = p[0];
+    f.Q.value = p[1];
+    return { input: f, output: f, nodes: [f], osc: [], tail: 0.05 };
   }
   if (kind === 'echo') {
     const input = ctx.createGain();
@@ -56,60 +71,105 @@ function makeFx(ctx: AudioContext, kind: Fx): FxNode {
     const d = ctx.createDelay(1);
     const fb = ctx.createGain();
     const wet = ctx.createGain();
-    const time = rr(0.02, 0.32);
-    const fbv = rr(0.2, 0.65);
-    d.delayTime.value = time;
-    fb.gain.value = fbv;
-    wet.gain.value = rr(0.4, 0.9);
+    d.delayTime.value = p[0];
+    fb.gain.value = p[1];
+    wet.gain.value = p[2];
     input.connect(output);
     input.connect(d);
     d.connect(fb).connect(d);
     d.connect(wet).connect(output);
-    return { input, output, nodes: [input, output, d, fb, wet], osc: [], tail: Math.min(2.5, time * (1 + 4 * fbv * 2)), text: `echo ${Math.round(time * 1000)} ms` };
+    return { input, output, nodes: [input, output, d, fb, wet], osc: [], tail: Math.min(2.5, p[0] * (1 + 8 * p[1])) };
   }
   if (kind === 'distort' || kind === 'crush') {
     const w = ctx.createWaveShaper();
     const n = 1024;
     const c = new Float32Array(n);
-    let text = '';
-    if (kind === 'distort') {
-      const drive = rr(2, 14);
-      for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.tanh(x * drive) / Math.tanh(drive * 0.6); }
-      text = `distortion ×${drive.toFixed(0)}`;
-    } else {
-      const bits = Math.round(rr(3, 8));
-      const q = Math.pow(2, bits);
-      for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.round(x * q) / q; }
-      text = `crush ${bits} bits`;
-    }
+    if (kind === 'distort') for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.tanh(x * p[0]) / Math.tanh(p[0] * 0.6); }
+    else { const q = Math.pow(2, p[0]); for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.round(x * q) / q; } }
     w.curve = c;
     const out = ctx.createGain();
     out.gain.value = 0.5;
     w.connect(out);
-    return { input: w, output: out, nodes: [w, out], osc: [], tail: 0.05, text };
+    return { input: w, output: out, nodes: [w, out], osc: [], tail: 0.05 };
   }
-  // tremolo and ring modulation: a gain driven by an oscillator
   const g = ctx.createGain();
   const o = ctx.createOscillator();
   const depth = ctx.createGain();
+  o.frequency.value = p[0];
   if (kind === 'tremolo') {
-    const hz = rr(3, 28);
-    const dp = rr(0.4, 1);
-    o.frequency.value = hz;
-    g.gain.value = 1 - dp / 2;
-    depth.gain.value = dp / 2;
-    o.connect(depth).connect(g.gain);
-    o.start();
-    return { input: g, output: g, nodes: [g, depth], osc: [o], tail: 0.05, text: `tremolo ${hz.toFixed(0)} Hz` };
+    g.gain.value = 1 - p[1] / 2;
+    depth.gain.value = p[1] / 2;
+  } else {
+    o.type = p[1] ? 'square' : 'sine';
+    g.gain.value = 0;
+    depth.gain.value = 1;
   }
-  const hz = logr(40, 900);
-  o.type = Math.random() < 0.5 ? 'sine' : 'square';
-  o.frequency.value = hz;
-  g.gain.value = 0;
-  depth.gain.value = 1;
   o.connect(depth).connect(g.gain);
-  o.start();
-  return { input: g, output: g, nodes: [g, depth], osc: [o], tail: 0.05, text: `ring ${Math.round(hz)} Hz` };
+  o.start(when);
+  return { input: g, output: g, nodes: [g, depth], osc: [o], tail: 0.05 };
+}
+
+/** everything that was drawn at random for one triggered sound */
+interface Plan {
+  item: Item;
+  semis: number;
+  rate: number;
+  off: number;
+  span: number;
+  dur: number;
+  sliced: boolean;
+  level: number;
+  tamed: number;
+  kind: Traj;
+  curve: Float32Array;
+  wet: number;
+  fx: FxSpec[];
+  tail: number;
+}
+interface Ev { t: number; plan: Plan }
+
+/** the exact same voice graph for live playing and for offline stems: `dry` gets the sound, `wetIn` the reverb send */
+function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNode, wetIn: AudioNode) {
+  const src = ctx.createBufferSource();
+  src.buffer = plan.item.buf;
+  src.playbackRate.value = plan.rate;
+  const g = ctx.createGain();
+  const fade = Math.min(0.02, plan.dur / 3);
+  g.gain.setValueAtTime(0, when);
+  g.gain.linearRampToValueAtTime(plan.level, when + (plan.sliced ? fade : 0.002));
+  if (plan.sliced) {
+    g.gain.setValueAtTime(plan.level, when + Math.max(fade, plan.dur - fade));
+    g.gain.linearRampToValueAtTime(0, when + plan.dur);
+  }
+  const pan = ctx.createStereoPanner();
+  pan.pan.setValueAtTime(plan.curve[0], when);
+  pan.pan.setValueCurveAtTime(plan.curve, when, Math.max(0.02, plan.dur));
+  const dg = ctx.createGain();
+  dg.gain.value = 1 - plan.wet * 0.5;
+  const send = ctx.createGain();
+  send.gain.value = plan.wet;
+  const chain = plan.fx.map((f) => buildFx(ctx, f, when));
+  src.connect(g);
+  let node: AudioNode = g;
+  for (const f of chain) { node.connect(f.input); node = f.output; }
+  node.connect(pan);
+  pan.connect(dg).connect(dry);
+  pan.connect(send).connect(wetIn);
+  const oscs = chain.flatMap((f) => f.osc);
+  oscs.forEach((o) => o.stop(when + plan.dur + plan.tail + 0.1));
+  if (plan.sliced) src.start(when, plan.off, plan.span);
+  else src.start(when);
+  return { src, oscs, nodes: [src, g, pan, dg, send, ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
+}
+
+function makeIr(ctx: BaseAudioContext, seconds: number) {
+  const n = Math.floor(ctx.sampleRate * seconds);
+  const ir = ctx.createBuffer(2, n, ctx.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = ir.getChannelData(c);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
+  }
+  return ir;
 }
 
 function trajectory(kind: Traj, n: number): Float32Array {
@@ -155,6 +215,16 @@ export function ClatterView() {
   const [fxOn, setFxOn] = useState<Record<Fx, boolean>>({ lowpass: true, highpass: true, bandpass: true, echo: true, distort: true, crush: true, tremolo: true, ring: true });
   const [fxChance, setFxChance] = useState(50);
   const [fxMax, setFxMax] = useState(3);
+  const [tameOn, setTameOn] = useState(false);
+  const [tameChance, setTameChance] = useState(50);
+  const [tameMin, setTameMin] = useState(3);
+  const [tameMax, setTameMax] = useState(18);
+  const [evCount, setEvCount] = useState(0);
+  const [exportMode, setExportMode] = useState<'each' | 'tracks'>('each');
+  const [maxTracks, setMaxTracks] = useState(16);
+  const [bits, setBits] = useState<16 | 24 | 32>(24);
+  const [withReverb, setWithReverb] = useState(true);
+  const [exporting, setExporting] = useState<string | null>(null);
   const [norm, setNorm] = useState<Norm>('loud');
   const [target, setTarget] = useState(-18);
   const [running, setRunning] = useState(false);
@@ -164,11 +234,13 @@ export function ClatterView() {
   const rec = useRef<TapRecorder | null>(null);
   const voices = useRef(0);
   const live = useRef(new Set<AudioBufferSourceNode>());
-  const reverb = useRef<{ conv: ConvolverNode; time: number } | null>(null);
+  const reverb = useRef<{ conv: ConvolverNode; time: number; ir: AudioBuffer } | null>(null);
+  const events = useRef<Ev[]>([]);
+  const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
-  L.current = { fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
+  const L = useRef({ tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices });
+  L.current = { tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, revTime, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -203,37 +275,30 @@ export function ClatterView() {
     const t = L.current.revTime;
     if (reverb.current && reverb.current.time === t) return reverb.current.conv;
     reverb.current?.conv.disconnect();
-    const n = Math.floor(ctx.sampleRate * t);
-    const ir = ctx.createBuffer(2, n, ctx.sampleRate);
-    for (let c = 0; c < 2; c++) {
-      const d = ir.getChannelData(c);
-      for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
-    }
+    const ir = makeIr(ctx, t);
     const conv = ctx.createConvolver();
     conv.buffer = ir;
     conv.connect(engine.input ?? ctx.destination);
-    reverb.current = { conv, time: t };
+    reverb.current = { conv, time: t, ir };
     return conv;
   };
 
-  const trigger = async (y = Math.random()) => {
+  /** draws everything random about one sound */
+  const draw = (y: number): Plan | null => {
     const l = L.current;
     const hasP = l.banks.P.length > 0;
     const hasQ = l.banks.Q.length > 0;
-    if (!hasP && !hasQ) return;
-    if (voices.current >= l.maxVoices) return;
+    if (!hasP && !hasQ) return null;
     const pickQ = hasQ && (!hasP || Math.random() * 100 < l.mix);
     const bank = pickQ ? l.banks.Q : l.banks.P;
     const item = bank[Math.floor(Math.random() * bank.length)];
-    const ctx = await engine.ensure();
     const semis = l.pitchOn ? (Math.random() * 2 - 1) * l.pitch : 0;
     const rateX = Math.pow(2, semis / 12);
-    // only a portion of long sounds: a random slice of random length from a random place
     const total = item.buf.duration;
     let off = 0;
     let span = total;
     if (l.slice) {
-      const want = (l.sliceMin + Math.random() * Math.max(0, l.sliceMax - l.sliceMin)) / 1000 * rateX;
+      const want = ((l.sliceMin + Math.random() * Math.max(0, l.sliceMax - l.sliceMin)) / 1000) * rateX;
       span = Math.min(total, Math.max(0.01, want));
       off = Math.random() * Math.max(0, total - span);
     }
@@ -243,61 +308,46 @@ export function ClatterView() {
     const curve = trajectory(kind, 128);
     for (let i = 0; i < curve.length; i++) curve[i] *= l.width / 100;
     const wet = (l.revMin + Math.random() * Math.max(0, l.revMax - l.revMin)) / 100;
-    const src = ctx.createBufferSource();
-    src.buffer = item.buf;
-    src.playbackRate.value = rateX;
-    const g = ctx.createGain();
-    // every sound is levelled before it is triggered: to the same peak, or to the same loudness (RMS) without clipping
     const pk = Math.max(1e-6, item.peak);
     const fix = l.norm === 'peak' ? 0.9 / pk : l.norm === 'loud' ? Math.min(Math.pow(10, l.target / 20) / Math.max(1e-6, item.rms), 0.95 / pk) : 1;
-    const level = (0.45 + 0.55 * (1 - y)) * fix;
-    const fade = Math.min(0.02, dur / 3);
-    const tg = ctx.currentTime + 0.004;
-    g.gain.setValueAtTime(0, tg);
-    g.gain.linearRampToValueAtTime(level, tg + (l.slice ? fade : 0.002));
-    if (l.slice) {
-      g.gain.setValueAtTime(level, tg + Math.max(fade, dur - fade));
-      g.gain.linearRampToValueAtTime(0, tg + dur);
-    }
-    const pan = ctx.createStereoPanner();
-    const t0 = ctx.currentTime + 0.004;
-    pan.pan.setValueAtTime(curve[0], t0);
-    pan.pan.setValueCurveAtTime(curve, t0, Math.max(0.02, dur));
-    const dry = ctx.createGain();
-    dry.gain.value = 1 - wet * 0.5;
-    const send = ctx.createGain();
-    send.gain.value = wet;
-    // a random, optional chain of effects, in random order, each with its own random settings
+    // dynamics: some sounds are tamed by a random number of dB
+    let tamed = 0;
+    if (l.tameOn && Math.random() * 100 < l.tameChance) tamed = l.tameMin + Math.random() * Math.max(0, l.tameMax - l.tameMin);
+    const level = (0.45 + 0.55 * (1 - y)) * fix * Math.pow(10, -tamed / 20);
+    const fx: FxSpec[] = [];
     const pool = FX.map((f) => f[0]).filter((k) => l.fxOn[k]);
-    const chain: FxNode[] = [];
     if (pool.length && Math.random() * 100 < l.fxChance) {
       const count = 1 + Math.floor(Math.random() * Math.min(l.fxMax, pool.length));
       pool.sort(() => Math.random() - 0.5);
-      for (const k of pool.slice(0, count)) chain.push(makeFx(ctx, k));
+      for (const k of pool.slice(0, count)) fx.push(drawFx(k));
     }
-    src.connect(g);
-    let tailNode: AudioNode = g;
-    for (const f of chain) { tailNode.connect(f.input); tailNode = f.output; }
-    tailNode.connect(pan);
-    const tail = chain.reduce((m, f) => m + f.tail, 0);
-    const oscs = chain.flatMap((f) => f.osc);
-    oscs.forEach((o) => o.stop(t0 + dur + tail + 0.1));
-    pan.connect(dry).connect(engine.input ?? ctx.destination);
-    pan.connect(send).connect(getReverb(ctx));
-    if (l.slice) src.start(t0, off, span);
-    else src.start(t0);
+    const tail = fx.reduce((m, f) => m + (f.kind === 'echo' ? Math.min(2.5, f.p[0] * (1 + 8 * f.p[1])) : 0.05), 0);
+    return { item, semis, rate: rateX, off, span, dur, sliced: l.slice, level, tamed, kind, curve, wet, fx, tail };
+  };
+
+  const trigger = async (y = Math.random()) => {
+    if (voices.current >= L.current.maxVoices) return;
+    const plan = draw(y);
+    if (!plan) return;
+    const ctx = await engine.ensure();
+    const t0 = ctx.currentTime + 0.004;
+    const dest = engine.input ?? ctx.destination;
+    const conv = getReverb(ctx);
+    const v = playPlan(ctx, plan, t0, dest, conv);
+    if (recStart.current !== null) events.current.push({ t: Math.max(0, t0 - recStart.current), plan });
     voices.current++;
-    live.current.add(src);
-    for (const o of oscs) live.current.add(o as unknown as AudioBufferSourceNode);
-    src.onended = () => {
+    live.current.add(v.src);
+    for (const o of v.oscs) live.current.add(o as unknown as AudioBufferSourceNode);
+    v.src.onended = () => {
       voices.current--;
-      live.current.delete(src);
+      live.current.delete(v.src);
       window.setTimeout(() => {
-        [src, g, pan, dry, send, ...chain.flatMap((f) => f.nodes)].forEach((n) => n.disconnect());
-        for (const o of oscs) live.current.delete(o as unknown as AudioBufferSourceNode);
-      }, tail * 1000 + 150);
+        v.nodes.forEach((n) => n.disconnect());
+        for (const o of v.oscs) live.current.delete(o as unknown as AudioBufferSourceNode);
+      }, plan.tail * 1000 + 150);
     };
-    setLast(`${item.name} · ${semis >= 0 ? '+' : ''}${semis.toFixed(1)} st · ${TRAJ.find((t) => t[0] === kind)?.[1]} · reverb ${Math.round(wet * 100)}%${chain.length ? ` · chain: ${chain.map((f) => f.text).join(' → ')}` : ''}`);
+    if (recStart.current !== null) setEvCount(events.current.length);
+    setLast(`${plan.item.name} · ${plan.semis >= 0 ? '+' : ''}${plan.semis.toFixed(1)} st · ${TRAJ.find((t) => t[0] === plan.kind)?.[1]} · reverb ${Math.round(plan.wet * 100)}%${plan.tamed ? ` · tamed −${plan.tamed.toFixed(1)} dB` : ''}${plan.fx.length ? ` · chain: ${plan.fx.map((f) => f.text).join(' → ')}` : ''}`);
   };
 
   // automatic random clattering
@@ -350,16 +400,83 @@ export function ClatterView() {
       if (!engine.heard) return;
       rec.current = new TapRecorder();
       await rec.current.start(engine.heard);
+      events.current = [];
+      setEvCount(0);
+      recStart.current = (await engine.ensure()).currentTime;
       setRecording(true);
       return;
     }
     const take = rec.current?.stop();
     rec.current = null;
+    recStart.current = null;
+    setEvCount(events.current.length);
     setRecording(false);
     if (!take) { setMsg({ text: 'nothing was recorded', error: true }); return; }
     const s = await addRendered({ channels: take.channels, sampleRate: take.sampleRate, name: 'clatter', parents: [], tags: [], recipe: [{ module: 'Clatter (played)', params: { rate, pitch, revMax, banks: `${banks.P.length}+${banks.Q.length}` } }] });
     useApp.getState().setLibraryTab('TRANSF');
-    setMsg({ text: `saved ${s.name} to the library` });
+    setMsg({ text: `saved ${s.name} to the library · ${events.current.length} sounds captured for stem export` });
+  };
+
+  const exportStems = async () => {
+    const evs = events.current;
+    if (!evs.length) { setMsg({ text: 'record a performance first: every sound triggered while recording is kept for the export', error: true }); return; }
+    try {
+      const ctx0 = await engine.ensure();
+      const sr = ctx0.sampleRate;
+      const revT = L.current.revTime;
+      const lenOf = (pl: Plan) => pl.dur + pl.tail + (withReverb && pl.wet > 0 ? revT : 0) + 0.1;
+      const ir = reverb.current?.ir ?? makeIr(ctx0, revT);
+      const files: { name: string; data: Uint8Array }[] = [];
+      const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects'];
+      const render = async (items: { t: number; plan: Plan }[], seconds: number) => {
+        const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
+        let wetIn: AudioNode = oc.destination;
+        if (withReverb) { const cv = oc.createConvolver(); cv.buffer = ir; cv.connect(oc.destination); wetIn = cv; }
+        const none = oc.createGain();
+        none.gain.value = 0;
+        none.connect(oc.destination);
+        for (const it of items) playPlan(oc, it.plan, it.t, oc.destination, withReverb ? wetIn : none);
+        const out = await oc.startRendering();
+        return Array.from({ length: 2 }, (_, c) => out.getChannelData(c));
+      };
+      const wav = async (ch: Float32Array[], title: string) => new Uint8Array(await encodeWav(ch, sr, [], { bits, info: { INAM: title, ISFT: 'unPOINT' } }).arrayBuffer());
+      const clean = (n: string) => n.replace(/\.[^.]+$/, '').replace(/[^\w-]+/g, '_').slice(0, 40);
+      const fxText = (pl: Plan) => pl.fx.map((f) => f.text).join(' > ');
+      if (exportMode === 'each') {
+        for (let i = 0; i < evs.length; i++) {
+          setExporting(`rendering ${i + 1} / ${evs.length}`);
+          const e = evs[i];
+          const name = `${String(i + 1).padStart(3, '0')}_t${e.t.toFixed(3)}s_${clean(e.plan.item.name)}.wav`;
+          files.push({ name, data: await wav(await render([{ t: 0, plan: e.plan }], lenOf(e.plan)), name) });
+          csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)}`);
+        }
+      } else {
+        // greedy packing: a sound goes on the first track that is free at its start; when all tracks are busy it joins the one that frees up first
+        const end = Math.max(...evs.map((e) => e.t + lenOf(e.plan)));
+        const tracks: { free: number; items: Ev[] }[] = [];
+        for (const e of [...evs].sort((x, y) => x.t - y.t)) {
+          let tr = tracks.find((k) => k.free <= e.t);
+          if (!tr) {
+            if (tracks.length < maxTracks) { tr = { free: 0, items: [] }; tracks.push(tr); }
+            else tr = tracks.reduce((m, k) => (k.free < m.free ? k : m));
+          }
+          tr.items.push(e);
+          tr.free = Math.max(tr.free, e.t + lenOf(e.plan));
+        }
+        for (let i = 0; i < tracks.length; i++) {
+          setExporting(`rendering track ${i + 1} / ${tracks.length}`);
+          const name = `track_${String(i + 1).padStart(2, '0')}.wav`;
+          files.push({ name, data: await wav(await render(tracks[i].items.map((e) => ({ t: e.t, plan: e.plan })), end), name) });
+          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)}`);
+        }
+      }
+      files.push({ name: 'sounds.csv', data: new TextEncoder().encode(csv.join('\n')) });
+      save(makeZip(files), exportMode === 'each' ? 'clatter_sounds.zip' : 'clatter_tracks.zip');
+      setMsg({ text: `exported ${files.length - 1} ${exportMode === 'each' ? 'sounds, one file each' : 'tracks'} from ${evs.length} triggered sounds` });
+    } catch (e) {
+      setMsg({ text: e instanceof Error ? e.message : 'export failed', error: true });
+    }
+    setExporting(null);
   };
 
   const bankPanel = (b: 'P' | 'Q') => (
@@ -448,6 +565,12 @@ export function ClatterView() {
             </div>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>A sound that gets a chain draws 1 up to the maximum from the effects switched on, in random order, each with random settings. Only the switched-on effects can be drawn.</span>
           </Panel>
+          <Panel title="Random dynamics" aside={<Button small active={tameOn} onClick={() => setTameOn(!tameOn)}>{tameOn ? 'on' : 'off'}</Button>}>
+            <Slider label="Chance that a sound is tamed" value={tameChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setTameChance} />
+            <Slider label="Softest it can be tamed by" value={tameMax} min={1} max={48} step={1} format={(v) => `−${v} dB`} onChange={(v) => { setTameMax(v); if (v < tameMin) setTameMin(v); }} />
+            <Slider label="Least it can be tamed by" value={tameMin} min={0} max={48} step={1} format={(v) => `−${v} dB`} onChange={(v) => { setTameMin(v); if (v > tameMax) setTameMax(v); }} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Chosen sounds are turned down by a random number of dB within the range, on top of the level matching, so loud and soft sounds alternate.</span>
+          </Panel>
           <Panel title="Level matching">
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <Button small active={norm === 'off'} onClick={() => setNorm('off')}>off</Button>
@@ -455,6 +578,23 @@ export function ClatterView() {
               <Button small active={norm === 'loud'} onClick={() => setNorm('loud')}>match loudness (RMS)</Button>
             </div>
             {norm === 'loud' && <Slider label="Target loudness" value={target} min={-36} max={-6} step={1} format={(v) => `${v} dB RMS`} onChange={setTarget} />}
+          </Panel>
+          <Panel title="Export for a DAW" aside={<span className="label">{evCount} sounds captured</span>}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Press "● Record performance" and clatter: every sound triggered while recording is kept with all its random choices (portion, pitch, trajectory, reverb, dynamics, effects). Then export them as separate files, rendered one by one, to compose with them in a DAW.</span>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Button small active={exportMode === 'each'} onClick={() => setExportMode('each')}>one file per sound</Button>
+              <Button small active={exportMode === 'tracks'} onClick={() => setExportMode('tracks')}>sounds packed on tracks, aligned</Button>
+              <Button small active={withReverb} onClick={() => setWithReverb(!withReverb)}>{withReverb ? 'reverb included' : 'no reverb (dry)'}</Button>
+              {([16, 24, 32] as const).map((b) => <Button key={b} small active={bits === b} onClick={() => setBits(b)}>{b === 32 ? '32 float' : `${b} bit`}</Button>)}
+            </div>
+            {exportMode === 'tracks' && <Slider label="Most tracks" value={maxTracks} min={1} max={64} step={1} onChange={setMaxTracks} />}
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
+              {exportMode === 'each' ? 'Every sound is its own stereo .wav, with its start time in the name (001_t12.340s_name.wav). Drop it on its own track at that time.' : 'Sounds that do not overlap share a track; each track is a full-length stereo .wav starting at time zero, so they line up when all are dropped at the start of a DAW project.'} A sounds.csv lists every sound's settings.
+            </span>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Button onClick={() => void exportStems()} disabled={!!exporting || !evCount}>{exporting ?? '⤓ Export separated sounds (zip)'}</Button>
+              <Button small onClick={() => { events.current = []; setEvCount(0); }}>forget captured sounds</Button>
+            </div>
           </Panel>
           <Panel title="Random transposition" aside={<Button small active={pitchOn} onClick={() => setPitchOn(!pitchOn)}>{pitchOn ? 'on' : 'off'}</Button>}>
             <Slider label="Range (each trigger draws within ±)" value={pitch} min={0} max={36} step={0.5} format={(v) => `±${v} st`} onChange={setPitch} />
