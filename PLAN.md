@@ -190,3 +190,9 @@ Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everyt
 - [x] Phonogene keyboard, Micromontage grid, Waveset panel (screens/transform/Instruments.tsx; opened from the Generate and Distort palette tabs)
 - [~] CDP to WASM: loader, generic module, build script and notes exist (src/dsp/cdp.ts, scripts/build-cdp.sh, wasm/cdp/); the build itself has NOT been done or run, and dispatch.c is a placeholder
 - [x] Reel & Genes: Morphagene-style instrument (src/dsp/morph.ts, src/screens/transform/Morph.tsx): reel, splice markers, Gene-Size, Slide, Morph, Organize, Vari-Speed, Scan, SOS, live play and committed render share one planner
+
+## BEAST tools port (GPL-3, stereo only; started 2026-12-21)
+Decision (owner): direct port under GPL-3, stereo only. unPOINT is now GPL-3.0-or-later (LICENSE, NOTICE.md, Credits). Palette tab "BEAST".
+- [x] Batch 1 (src/dsp/beast/tools1.ts): GateDuck, EnvFol, Leveler, DNoiz, Decorrel8, MultiDelay, MultiEQ, Filtr8, Convo, Rot8, MixPan, Circul8
+- [ ] Batch 2: granular tools Granul8 / Brassage, Splatter, Splutter, Clatter (instrument)
+- [ ] Batch 3: Equal8 (spectral snapshot filtering), Loc8 / Matrix / MixBus (stereo routing; mostly redundant), EXTERNALinput / Plugger / VST8 / Meters (no browser equivalent, skipped)

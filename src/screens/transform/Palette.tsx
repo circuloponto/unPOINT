@@ -17,6 +17,7 @@ export const TABS: { id: PaletteTab; label: string; about: string }[] = [
   { id: 'distort', label: 'Distortion', about: 'Processors that break a waveform: saturation, folding, bit reduction, waveset operations.' },
   { id: 'dynamics', label: 'Dynamics', about: 'Processors that shape loudness over time: envelopes, compression, gating, ducking.' },
   { id: 'mod', label: 'Modulation', about: 'Processors that vary one thing with another: ring modulation, FM, chorus, phasing, tremolo-like motion.' },
+  { id: 'beast', label: 'BEAST', about: 'Ports of BEASTtools (University of Birmingham, BEAST; GPL-3) to stereo: gate/duck, envelope following, levelling, spectral noise reduction, decorrelation, multi-delay, EQ, filter banks, rotation and wandering panning. Modified from the originals: see Credits.' },
   { id: 'modules', label: 'Devices', about: 'Processors inspired by tape machines and experimental hardware. Each is a processor with its own controls; a saved setting of it would be a preset.' },
 ];
 

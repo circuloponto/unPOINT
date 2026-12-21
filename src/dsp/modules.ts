@@ -17,6 +17,7 @@ import { MORE_MODULES } from './more';
 import { PITCH_MODULES } from './pitchmods';
 import { CDP_MODULES } from './cdp';
 import { LPG_MODULES } from './lpg';
+import { BEAST1_MODULES } from './beast/tools1';
 import { PITCH_MODULES } from './pitchmods';
 import {
   clamp,
@@ -408,6 +409,7 @@ export const MODULES: ModuleDef[] = [
   ...PITCH_MODULES,
   ...CDP_MODULES,
   ...LPG_MODULES,
+  ...BEAST1_MODULES,
   ...SEGMENT_MODULES,
   ...SPECTRAL_MODULES,
   ...GRANULAR_MODULES,
