@@ -158,6 +158,7 @@ export function ClatterView() {
   useEffect(() => () => { reverb.current?.conv.disconnect(); }, []);
 
   const move = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!(e.buttons & 1)) { lastPt.current = null; return; }
     const r = e.currentTarget.getBoundingClientRect();
     const prev = lastPt.current;
     lastPt.current = { x: e.clientX, y: e.clientY };
@@ -219,15 +220,16 @@ export function ClatterView() {
           {loading && <div style={{ fontSize: 13 }}>{loading}</div>}
           {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
           <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
-            Upload a folder of sounds into bank P and/or bank Q. Start clattering: sounds are picked at random, and each one gets a random transposition, its own panoramic trajectory (sweeps, swings, circles, random walks) and a random amount of reverb. You can also trigger by moving the pointer over the field below.
+            Upload a folder of sounds into bank P and/or bank Q. Start clattering: sounds are picked at random, and each one gets a random transposition, its own panoramic trajectory (sweeps, swings, circles, random walks) and a random amount of reverb. You can also trigger by pressing and dragging over the field below.
           </span>
           <div style={{ fontSize: 12, minHeight: 18 }}>{last && `last: ${last}`}</div>
           <div
             onPointerMove={move}
+            onPointerUp={() => { lastPt.current = null; }}
             onPointerLeave={() => { lastPt.current = null; }}
             style={{ height: 160, border: '1px solid var(--line-strong)', background: '#0a0a0a', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#777', touchAction: 'none', cursor: 'crosshair' }}
           >
-            move here to trigger by hand (top of the field is louder)
+            press and drag here to trigger by hand (top of the field is louder)
           </div>
           {bankPanel('P')}
           {bankPanel('Q')}
