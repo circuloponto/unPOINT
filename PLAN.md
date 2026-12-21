@@ -189,3 +189,4 @@ Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everyt
 - [x] Atoms: delete / filter / move / scrub; Sonogram image: rotate, flip time, flip frequency; Grain filter is now a Constant-Q bank
 - [x] Phonogene keyboard, Micromontage grid, Waveset panel (screens/transform/Instruments.tsx; opened from the Generate and Distort palette tabs)
 - [~] CDP to WASM: loader, generic module, build script and notes exist (src/dsp/cdp.ts, scripts/build-cdp.sh, wasm/cdp/); the build itself has NOT been done or run, and dispatch.c is a placeholder
+- [x] Reel & Genes: Morphagene-style instrument (src/dsp/morph.ts, src/screens/transform/Morph.tsx): reel, splice markers, Gene-Size, Slide, Morph, Organize, Vari-Speed, Scan, SOS, live play and committed render share one planner
