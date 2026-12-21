@@ -1,0 +1,423 @@
+/**
+ * Auto compose: drop a folder of sound objects and the app composes with them at random. Objects are placed over
+ * time by a density curve (even, arc, waves or random sections), with random pitch, level, panoramic trajectory,
+ * reverb and direction. The piece is rendered, can be auditioned, saved to the library, or exported as separate
+ * tracks for a DAW.
+ */
+import { useEffect, useRef, useState } from 'react';
+import { decodeBlob } from '../../audio/buffers';
+import { engine } from '../../audio/engine';
+import { Button, Panel, Slider } from '../../components/ui';
+import { save } from '../../lib/exportSounds';
+import { addRendered } from '../../lib/ingest';
+import { encodeWav } from '../../lib/wav';
+import { makeZip } from '../../lib/zip';
+import { getBuffer } from '../../audio/buffers';
+import { useApp } from '../../state/store';
+import { ScreenFrame } from '../ScreenFrame';
+import { REV0, REV_PRESETS, makeIr, makeRevEq } from '../transform/Clatter';
+import type { RevP } from '../transform/Clatter';
+
+type Form = 'even' | 'arc' | 'waves' | 'sections';
+const FORMS: [Form, string, string][] = [
+  ['even', 'even', 'the same density throughout'],
+  ['arc', 'arc', 'sparse, builds to a peak in the middle, falls back'],
+  ['waves', 'waves', 'swells and recedes several times'],
+  ['sections', 'sections', 'random sections, some busy, some nearly empty'],
+];
+const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
+interface Obj { name: string; buf: AudioBuffer; rms: number; peak: number; rev?: AudioBuffer }
+interface Ev { t: number; obj: Obj; rate: number; reverse: boolean; dur: number; span: number; gain: number; curve: Float32Array; wet: number }
+
+function measure(b: AudioBuffer) {
+  let peak = 0;
+  let sum = 0;
+  let n = 0;
+  for (let c = 0; c < b.numberOfChannels; c++) {
+    const d = b.getChannelData(c);
+    for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > peak) peak = a; sum += d[i] * d[i]; }
+    n += d.length;
+  }
+  return { peak, rms: Math.sqrt(sum / Math.max(1, n)) };
+}
+const reversed = (o: Obj): AudioBuffer => {
+  if (o.rev) return o.rev;
+  const r = new AudioBuffer({ length: o.buf.length, numberOfChannels: o.buf.numberOfChannels, sampleRate: o.buf.sampleRate });
+  for (let c = 0; c < o.buf.numberOfChannels; c++) r.copyToChannel(o.buf.getChannelData(c).slice().reverse(), c);
+  o.rev = r;
+  return r;
+};
+
+/** every file inside a dropped folder, however deep */
+async function filesOf(dt: DataTransfer): Promise<File[]> {
+  const out: File[] = [];
+  const walk = async (entry: FileSystemEntry): Promise<void> => {
+    if (entry.isFile) {
+      const f = await new Promise<File>((res, rej) => (entry as FileSystemFileEntry).file(res, rej));
+      out.push(f);
+    } else if (entry.isDirectory) {
+      const reader = (entry as FileSystemDirectoryEntry).createReader();
+      for (;;) {
+        const batch = await new Promise<FileSystemEntry[]>((res, rej) => reader.readEntries(res, rej));
+        if (!batch.length) break;
+        for (const e of batch) await walk(e);
+      }
+    }
+  };
+  const entries = [...dt.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean) as FileSystemEntry[];
+  if (entries.length) for (const e of entries) await walk(e);
+  else out.push(...dt.files);
+  return out;
+}
+
+/** density multiplier over the piece, 0..1 along the time axis */
+function densityAt(form: Form, u: number, secs: number[]): number {
+  if (form === 'even') return 1;
+  if (form === 'arc') return 0.12 + 0.88 * Math.sin(Math.PI * u);
+  if (form === 'waves') return 0.12 + 0.88 * (0.5 + 0.5 * Math.sin(2 * Math.PI * 4 * u - Math.PI / 2));
+  // sections: secs holds cumulative boundaries and a level for each
+  for (let i = 0; i < secs.length; i += 2) if (u <= secs[i]) return secs[i + 1];
+  return 1;
+}
+
+export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
+  const sounds = useApp((s) => s.sounds);
+  const selectedId = useApp((s) => s.selectedId);
+  const [pool, setPool] = useState<Obj[]>([]);
+  const [loading, setLoading] = useState<string | null>(null);
+  const [over, setOver] = useState(false);
+  const [seconds, setSeconds] = useState(90);
+  const [density, setDensity] = useState(0.5);
+  const [form, setForm] = useState<Form>('arc');
+  const [layers, setLayers] = useState(6);
+  const [pitchOn, setPitchOn] = useState(true);
+  const [pitch, setPitch] = useState(7);
+  const [tame, setTame] = useState(12);
+  const [matchLevel, setMatchLevel] = useState(true);
+  const [panMove, setPanMove] = useState(70);
+  const [width, setWidth] = useState(100);
+  const [reverseP, setReverseP] = useState(15);
+  const [revMin, setRevMin] = useState(5);
+  const [revMax, setRevMax] = useState(60);
+  const [rev, setRev] = useState<RevP>({ ...REV0, ...REV_PRESETS[0][1] });
+  const [maxObj, setMaxObj] = useState(0);
+  const [fadeMs, setFadeMs] = useState(80);
+  const [seed, setSeed] = useState(1);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
+  const [events, setEvents] = useState<Ev[]>([]);
+  const [piece, setPiece] = useState<AudioBuffer | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [bits, setBits] = useState<16 | 24 | 32>(24);
+  const [exportMode, setExportMode] = useState<'each' | 'tracks'>('tracks');
+  const [maxTracks, setMaxTracks] = useState(12);
+  const src = useRef<AudioBufferSourceNode | null>(null);
+
+  const addBuffers = (items: { name: string; buf: AudioBuffer }[]) =>
+    setPool((p) => [...p, ...items.map((i) => ({ name: i.name, buf: i.buf, ...measure(i.buf) }))]);
+
+  const loadFiles = async (files: File[]) => {
+    const list = files.filter((f) => AUDIO.test(f.name) || f.type.startsWith('audio/')).sort((a, b) => a.name.localeCompare(b.name));
+    if (!list.length) { setMsg({ text: 'no audio files found', error: true }); return; }
+    const out: { name: string; buf: AudioBuffer }[] = [];
+    let bad = 0;
+    for (let i = 0; i < list.length; i++) {
+      setLoading(`decoding ${i + 1} / ${list.length}`);
+      try { out.push({ name: list[i].name.replace(/\.[^.]+$/, ''), buf: await decodeBlob(list[i]) }); } catch { bad++; }
+    }
+    setLoading(null);
+    addBuffers(out);
+    setMsg({ text: `added ${out.length} sounds to the pool${bad ? `, ${bad} could not be decoded` : ''}` });
+  };
+  const fromLibrary = async (ids: string[]) => {
+    const out: { name: string; buf: AudioBuffer }[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      setLoading(`loading ${i + 1} / ${ids.length}`);
+      const b = await getBuffer(ids[i]);
+      const s = sounds.find((x) => x.id === ids[i]);
+      if (b && s) out.push({ name: s.name, buf: b });
+    }
+    setLoading(null);
+    addBuffers(out);
+    setMsg({ text: `added ${out.length} library sounds to the pool` });
+  };
+
+  const rng = (s: number) => () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
+  /** decides what happens when: the random composition, before any audio is made */
+  const plan = (): Ev[] => {
+    const r = rng(seed * 7919 + 13);
+    const evs: Ev[] = [];
+    // sections of the piece for the "sections" form
+    const secs: number[] = [];
+    let u = 0;
+    const levels = [0.08, 0.35, 1, 1.9];
+    while (u < 1) { u = Math.min(1, u + (8 + r() * 24) / seconds); secs.push(u, levels[Math.floor(r() * levels.length)]); }
+    let bag: Obj[] = [];
+    const active: number[] = [];
+    let t = r() * 1.5;
+    let guard = 0;
+    while (t < seconds && guard++ < 20000) {
+      if (!bag.length) bag = [...pool].sort(() => r() - 0.5);
+      const obj = bag.pop()!;
+      active.splice(0, active.length, ...active.filter((e) => e > t));
+      const rate = pitchOn ? Math.pow(2, ((r() * 2 - 1) * pitch) / 12) : 1;
+      const reverse = r() * 100 < reverseP;
+      const cap = maxObj > 0 ? Math.min(obj.buf.duration, maxObj) : obj.buf.duration;
+      const dur = cap / rate;
+      if (active.length < layers) {
+        const pk = Math.max(1e-6, obj.peak);
+        const fix = matchLevel ? Math.min(Math.pow(10, -20 / 20) / Math.max(1e-6, obj.rms), 0.9 / pk) : 1;
+        const gain = fix * Math.pow(10, -(r() * tame) / 20);
+        const kind = r() * 100 < panMove ? Math.floor(r() * 5) : 5;
+        const curve = new Float32Array(96);
+        const ph = r() * Math.PI * 2;
+        const fixed = r() * 2 - 1;
+        let w = r() * 2 - 1;
+        for (let i = 0; i < curve.length; i++) {
+          const x = i / (curve.length - 1);
+          const v = kind === 0 ? -1 + 2 * x : kind === 1 ? 1 - 2 * x : kind === 2 ? Math.sin(ph + x * Math.PI * 2) : kind === 3 ? Math.sin(ph + x * Math.PI * 4) : kind === 4 ? (w = Math.max(-1, Math.min(1, w + (r() * 2 - 1) * 0.2))) : fixed;
+          curve[i] = v * (width / 100);
+        }
+        evs.push({ t, obj, rate, reverse, dur, span: cap, gain, curve, wet: (revMin + r() * Math.max(0, revMax - revMin)) / 100 });
+        active.push(t + dur);
+      }
+      const rate2 = density * densityAt(form, t / seconds, secs);
+      t += -Math.log(1 - r()) / Math.max(0.01, rate2);
+    }
+    return evs;
+  };
+
+  /** the same graph for the whole piece and for single tracks */
+  const render = async (items: Ev[], len: number, withRev = true): Promise<AudioBuffer> => {
+    const ctx = await engine.ensure();
+    const sr = ctx.sampleRate;
+    const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(len * sr)), sr);
+    let wetIn: AudioNode | null = null;
+    if (withRev) {
+      const cv = oc.createConvolver();
+      cv.buffer = irRef.current;
+      const eq = makeRevEq(oc, rev, oc.destination);
+      cv.connect(eq.input);
+      wetIn = cv;
+    }
+    for (const ev of items) {
+      const s = oc.createBufferSource();
+      s.buffer = ev.reverse ? reversed(ev.obj) : ev.obj.buf;
+      s.playbackRate.value = ev.rate;
+      const g = oc.createGain();
+      const fade = Math.min(fadeMs / 1000, ev.dur / 3);
+      g.gain.setValueAtTime(0, ev.t);
+      g.gain.linearRampToValueAtTime(ev.gain, ev.t + Math.min(0.01, fade));
+      g.gain.setValueAtTime(ev.gain, ev.t + Math.max(fade, ev.dur - fade));
+      g.gain.linearRampToValueAtTime(0, ev.t + ev.dur);
+      const p = oc.createStereoPanner();
+      p.pan.setValueAtTime(ev.curve[0], ev.t);
+      p.pan.setValueCurveAtTime(ev.curve, ev.t, Math.max(0.05, ev.dur));
+      const d = oc.createGain();
+      d.gain.value = 1 - ev.wet * 0.5;
+      s.connect(g).connect(p).connect(d).connect(oc.destination);
+      if (wetIn) { const w = oc.createGain(); w.gain.value = ev.wet; p.connect(w).connect(wetIn); }
+      if (ev.reverse) s.start(ev.t, Math.max(0, ev.obj.buf.duration - ev.span), ev.span);
+      else s.start(ev.t, 0, ev.span);
+    }
+    return oc.startRendering();
+  };
+  const irRef = useRef<AudioBuffer>(null as unknown as AudioBuffer);
+  const tailOf = () => Math.min(14, rev.time * 1.15) + rev.pre / 1000;
+
+  const compose = async () => {
+    if (!pool.length) { setMsg({ text: 'drop a folder of sounds first', error: true }); return; }
+    stop();
+    setBusy('composing…');
+    try {
+      const ctx = await engine.ensure();
+      irRef.current = makeIr(ctx, rev);
+      const evs = plan();
+      if (!evs.length) throw new Error('nothing was placed: raise the density or the number of layers');
+      const end = Math.max(...evs.map((e) => e.t + e.dur)) + tailOf() + 0.2;
+      const out = await render(evs, end);
+      // bring the whole piece to a safe level
+      let pk = 0;
+      for (let c = 0; c < 2; c++) { const d = out.getChannelData(c); for (let i = 0; i < d.length; i++) pk = Math.max(pk, Math.abs(d[i])); }
+      const k = pk > 0 ? 0.89 / pk : 1;
+      for (let c = 0; c < 2; c++) { const d = out.getChannelData(c); for (let i = 0; i < d.length; i++) d[i] *= k; }
+      setEvents(evs.map((e) => ({ ...e, gain: e.gain * k })));
+      setPiece(out);
+      setMsg({ text: `composed ${evs.length} objects over ${out.duration.toFixed(1)} s from ${pool.length} sounds` });
+    } catch (e) {
+      setMsg({ text: e instanceof Error ? e.message : 'composing failed', error: true });
+    }
+    setBusy(null);
+  };
+
+  const stop = () => {
+    try { src.current?.stop(); } catch { /* not started */ }
+    src.current = null;
+    setPlaying(false);
+  };
+  const play = async () => {
+    if (!piece) return;
+    stop();
+    const ctx = await engine.ensure();
+    const s = ctx.createBufferSource();
+    s.buffer = piece;
+    s.connect(engine.input ?? ctx.destination);
+    s.onended = () => { if (src.current === s) { src.current = null; setPlaying(false); } };
+    s.start();
+    src.current = s;
+    setPlaying(true);
+  };
+  useEffect(() => {
+    const kd = (e: KeyboardEvent) => { if (e.key === 'Escape') stop(); };
+    window.addEventListener('keydown', kd);
+    return () => { window.removeEventListener('keydown', kd); stop(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const saveToLibrary = async () => {
+    if (!piece) return;
+    const ch = [piece.getChannelData(0), piece.getChannelData(1)];
+    const s = await addRendered({ channels: ch, sampleRate: piece.sampleRate, name: 'auto_piece', parents: [], kind: 'OBJ', recipe: [{ module: 'Auto compose', params: { seed, seconds, density, form, sounds: pool.length } }] });
+    useApp.getState().setLibraryTab('OBJ');
+    setMsg({ text: `saved ${s.name} to the library (OBJ)` });
+  };
+
+  const exportTracks = async () => {
+    if (!events.length) return;
+    setBusy('exporting…');
+    try {
+      const ctx = await engine.ensure();
+      const sr = ctx.sampleRate;
+      const end = Math.max(...events.map((e) => e.t + e.dur)) + tailOf() + 0.2;
+      const files: { name: string; data: Uint8Array }[] = [];
+      const csv = ['file,start_s,source,rate,reversed,reverb_pct'];
+      const wav = async (b: AudioBuffer, title: string) => new Uint8Array(await encodeWav([b.getChannelData(0), b.getChannelData(1)], sr, [], { bits, info: { INAM: title, ISFT: 'unPOINT' } }).arrayBuffer());
+      const clean = (n: string) => n.replace(/[^\w-]+/g, '_').slice(0, 40);
+      const sorted = [...events].sort((a, b) => a.t - b.t);
+      if (exportMode === 'each') {
+        for (let i = 0; i < sorted.length; i++) {
+          setBusy(`rendering ${i + 1} / ${sorted.length}`);
+          const e = sorted[i];
+          const b = await render([{ ...e, t: 0 }], e.dur + tailOf() + 0.1);
+          const name = `${String(i + 1).padStart(3, '0')}_t${e.t.toFixed(3)}s_${clean(e.obj.name)}.wav`;
+          files.push({ name, data: await wav(b, name) });
+          csv.push(`${name},${e.t.toFixed(3)},${e.obj.name},${e.rate.toFixed(3)},${e.reverse},${Math.round(e.wet * 100)}`);
+        }
+      } else {
+        const tracks: { free: number; items: Ev[] }[] = [];
+        for (const e of sorted) {
+          let tr = tracks.find((k) => k.free <= e.t);
+          if (!tr) { if (tracks.length < maxTracks) { tr = { free: 0, items: [] }; tracks.push(tr); } else tr = tracks.reduce((m, k) => (k.free < m.free ? k : m)); }
+          tr.items.push(e);
+          tr.free = Math.max(tr.free, e.t + e.dur + tailOf());
+        }
+        for (let i = 0; i < tracks.length; i++) {
+          setBusy(`rendering track ${i + 1} / ${tracks.length}`);
+          const name = `track_${String(i + 1).padStart(2, '0')}.wav`;
+          files.push({ name, data: await wav(await render(tracks[i].items, end), name) });
+          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.obj.name},${e.rate.toFixed(3)},${e.reverse},${Math.round(e.wet * 100)}`);
+        }
+      }
+      files.push({ name: 'objects.csv', data: new TextEncoder().encode(csv.join('\n')) });
+      save(makeZip(files), exportMode === 'each' ? 'auto_objects.zip' : 'auto_tracks.zip');
+      setMsg({ text: `exported ${files.length - 1} files` });
+    } catch (e) {
+      setMsg({ text: e instanceof Error ? e.message : 'export failed', error: true });
+    }
+    setBusy(null);
+  };
+
+  const main = (
+    <>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        {modeSwitch}
+        <Button primary disabled={!!busy || !pool.length} onClick={compose}>{busy ?? '⚄ Compose'}</Button>
+        <Button disabled={!piece} active={playing} onClick={() => (playing ? stop() : void play())}>{playing ? '■ Stop' : '▶ Play'}</Button>
+        <Button disabled={!piece} onClick={() => void saveToLibrary()}>Save piece to library</Button>
+      </div>
+      {loading && <div style={{ fontSize: 13 }}>{loading}</div>}
+      {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
+      <div
+        onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => { e.preventDefault(); setOver(false); void filesOf(e.dataTransfer).then(loadFiles); }}
+        style={{ border: `2px dashed ${over ? 'var(--accent)' : 'var(--line-strong)'}`, padding: 28, textAlign: 'center', background: over ? '#0a1a12' : '#0a0a0a' }}
+      >
+        <div style={{ fontSize: 15, marginBottom: 8 }}>Drop a folder of sound objects here</div>
+        <div className="label" style={{ textTransform: 'none', letterSpacing: 0, marginBottom: 10 }}>{pool.length ? `${pool.length} sounds in the pool` : 'subfolders are read too'}</div>
+        <label style={{ display: 'inline-block' }}>
+          <input
+            type="file"
+            multiple
+            // @ts-expect-error non-standard attribute that lets the browser pick a whole folder
+            webkitdirectory=""
+            style={{ display: 'none' }}
+            onChange={(e) => { void loadFiles([...(e.target.files ?? [])]); e.target.value = ''; }}
+          />
+          <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>choose a folder</span>
+        </label>
+        <label style={{ display: 'inline-block', marginLeft: 8 }}>
+          <input type="file" multiple accept="audio/*" style={{ display: 'none' }} onChange={(e) => { void loadFiles([...(e.target.files ?? [])]); e.target.value = ''; }} />
+          <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>or add files</span>
+        </label>
+      </div>
+      <Panel title={`Pool · ${pool.length} sounds`} aside={<Button small onClick={() => setPool([])}>Clear</Button>}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Button small onClick={() => void fromLibrary(sounds.filter((s) => s.kind === 'OBJ').map((s) => s.id))}>+ all sound objects in the library ({sounds.filter((s) => s.kind === 'OBJ').length})</Button>
+          <Button small disabled={!selectedId} onClick={() => selectedId && void fromLibrary([selectedId])}>+ the selected library sound</Button>
+          <Button small onClick={() => void fromLibrary(sounds.map((s) => s.id))}>+ the whole library</Button>
+        </div>
+        <div style={{ maxHeight: 90, overflow: 'auto', fontSize: 12, lineHeight: 1.5 }}>{pool.map((p) => p.name).join(' · ') || 'empty'}</div>
+      </Panel>
+      <Panel title="Form">
+        <Slider label="Length of the piece" value={seconds} min={10} max={600} step={5} format={(v) => `${Math.floor(v / 60)}:${String(v % 60).padStart(2, '0')}`} onChange={setSeconds} />
+        <Slider label="Density (objects per second at the busiest)" value={density} min={0.05} max={4} step={0.05} format={(v) => `${v.toFixed(2)}/s`} onChange={setDensity} />
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {FORMS.map(([k, label, hint]) => <Button key={k} small active={form === k} title={hint} onClick={() => setForm(k)}>{label}</Button>)}
+        </div>
+        <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{FORMS.find((f) => f[0] === form)?.[2]}</span>
+        <Slider label="Most objects sounding at once" value={layers} min={1} max={24} step={1} onChange={setLayers} />
+        <Slider label="Longest an object may sound (0 = whole)" value={maxObj} min={0} max={60} step={1} format={(v) => (v === 0 ? 'whole' : `${v} s`)} onChange={setMaxObj} />
+        <Slider label="Fade in and out of each object" value={fadeMs} min={5} max={2000} step={5} format={(v) => `${v} ms`} onChange={setFadeMs} />
+      </Panel>
+      <Panel title="Random choices for every object">
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Button small active={pitchOn} onClick={() => setPitchOn(!pitchOn)}>{pitchOn ? 'random pitch on' : 'random pitch off'}</Button>
+          <Button small active={matchLevel} onClick={() => setMatchLevel(!matchLevel)}>{matchLevel ? 'levels matched' : 'levels as they are'}</Button>
+        </div>
+        <Slider label="Pitch range" value={pitch} min={0} max={36} step={0.5} format={(v) => `±${v} st`} onChange={setPitch} />
+        <Slider label="Dynamics: turned down by up to" value={tame} min={0} max={36} step={1} format={(v) => `−${v} dB`} onChange={setTame} />
+        <Slider label="Share that travel across the stereo field" value={panMove} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setPanMove} />
+        <Slider label="Stereo width" value={width} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setWidth} />
+        <Slider label="Share played backwards" value={reverseP} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setReverseP} />
+        <Slider label="Reverb amount: minimum" value={revMin} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => { setRevMin(v); if (v > revMax) setRevMax(v); }} />
+        <Slider label="Reverb amount: maximum" value={revMax} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => { setRevMax(v); if (v < revMin) setRevMin(v); }} />
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span className="label">Reverb</span>
+          {REV_PRESETS.map(([name, v]) => <Button key={name} small onClick={() => setRev({ ...REV0, ...v })}>{name}</Button>)}
+        </div>
+        <Slider label="Reverb time" value={rev.time} min={0.3} max={12} step={0.1} format={(v) => `${v} s`} onChange={(v) => setRev({ ...rev, time: v })} />
+        <Slider label="Reverb high cut" value={rev.highCut} min={1000} max={20000} step={100} format={(v) => `${v} Hz`} onChange={(v) => setRev({ ...rev, highCut: v })} />
+      </Panel>
+      <Panel title="Seed" aside={<span className="label">same seed, same settings, same piece</span>}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Slider label="Seed" value={seed} min={1} max={999} step={1} onChange={setSeed} />
+          <Button small onClick={() => setSeed(1 + Math.floor(Math.random() * 998))}>new random seed</Button>
+        </div>
+      </Panel>
+      <Panel title="Export for a DAW" aside={<span className="label">{events.length} objects in the last piece</span>}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Button small active={exportMode === 'tracks'} onClick={() => setExportMode('tracks')}>objects packed on tracks, aligned</Button>
+          <Button small active={exportMode === 'each'} onClick={() => setExportMode('each')}>one file per object</Button>
+          {([16, 24, 32] as const).map((b) => <Button key={b} small active={bits === b} onClick={() => setBits(b)}>{b === 32 ? '32 float' : `${b} bit`}</Button>)}
+        </div>
+        {exportMode === 'tracks' && <Slider label="Most tracks" value={maxTracks} min={1} max={64} step={1} onChange={setMaxTracks} />}
+        <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
+          {exportMode === 'tracks' ? 'Objects that do not overlap share a track; every track is a full-length stereo .wav starting at zero, so they line up when dropped at the start of a DAW project.' : 'Every object is its own stereo .wav with its start time in the name (001_t12.340s_name.wav).'} An objects.csv lists each object.
+        </span>
+        <Button disabled={!!busy || !events.length} onClick={() => void exportTracks()}>⤓ Export separated tracks (zip)</Button>
+      </Panel>
+    </>
+  );
+  return <ScreenFrame title="Compose" subtitle="drop a folder · the app composes at random" main={main} />;
+}

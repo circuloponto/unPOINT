@@ -147,6 +147,8 @@ Full list with sources: [EFFECTS.md](EFFECTS.md) (the effects catalogue). Everyt
 - SEND to EXPORT.
 - **Check:** build an object, hear the path moving.
 
+- [x] Auto compose (Compose > Auto): drop a folder of sound objects, random composition by form/density with random pitch, level, panning trajectories, reverb and reversal; save to library or export separated tracks (untested).
+
 ## Phase 7: Compose: Sketch. Matches screen 5
 - [x] First slice done (untested): free node field fed by dragging from the library; tools Layer (stack), Chain (gap/overlap, join), Interact (duck, loudness drives filter, convolve, ring-mod), Wander (random walk); ▶ per node and MIDI keys trigger a node with what it sets off; Play sketch; Rec → library (OBJ); Export stems (one WAV per object, aligned); rated pairings with notes copied to the diary; works/no ratings steer Build suggestions. Leftovers done: cue points in stems, MIDI key learn. Still open: Interact by cross-synthesis, a live playhead on the field.
 - Free node field: Layer (stack), Chain (arrow, gap/overlap, join), Interact (ducking, envelope to filter, convolution), Wander (random walk).

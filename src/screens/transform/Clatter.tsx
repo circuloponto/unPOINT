@@ -168,18 +168,18 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
 }
 
 /** the shape of the reverb: how long it lasts, how fast highs and lows die away, early reflections, and the tone of its return */
-interface RevP { time: number; pre: number; damp: number; bass: number; early: number; spread: number; lowCut: number; highCut: number; lowShelf: number; midF: number; midG: number; highShelf: number }
-const REV0: RevP = { time: 3, pre: 18, damp: 65, bass: 1, early: 35, spread: 100, lowCut: 140, highCut: 6500, lowShelf: 0, midF: 900, midG: 0, highShelf: -2 };
-const REV_PRESETS: [string, Partial<RevP>][] = [
+export interface RevP { time: number; pre: number; damp: number; bass: number; early: number; spread: number; lowCut: number; highCut: number; lowShelf: number; midF: number; midG: number; highShelf: number }
+export const REV0: RevP = { time: 3, pre: 18, damp: 65, bass: 1, early: 35, spread: 100, lowCut: 140, highCut: 6500, lowShelf: 0, midF: 900, midG: 0, highShelf: -2 };
+export const REV_PRESETS: [string, Partial<RevP>][] = [
   ['Warm hall', { time: 3.5, pre: 25, damp: 65, bass: 1.1, early: 30, lowCut: 120, highCut: 6000, lowShelf: 2, highShelf: -3 }],
   ['Dark room', { time: 1.2, pre: 8, damp: 85, bass: 1, early: 50, lowCut: 160, highCut: 3500, lowShelf: 1, highShelf: -6 }],
   ['Plate', { time: 2.2, pre: 4, damp: 35, bass: 0.8, early: 8, lowCut: 220, highCut: 9500, midF: 3000, midG: 1.5, highShelf: 0 }],
   ['Cavern', { time: 8, pre: 45, damp: 75, bass: 1.4, early: 20, lowCut: 90, highCut: 4500, lowShelf: 3, highShelf: -5 }],
   ['Cold glass', { time: 5, pre: 30, damp: 20, bass: 0.6, early: 25, lowCut: 300, highCut: 12000, midF: 2500, midG: 2, highShelf: 2 }],
 ];
-const revSig = (p: RevP) => [p.time, p.pre, p.damp, p.bass, p.early, p.spread].join('|');
+export const revSig = (p: RevP) => [p.time, p.pre, p.damp, p.bass, p.early, p.spread].join('|');
 
-function makeIr(ctx: BaseAudioContext, p: RevP) {
+export function makeIr(ctx: BaseAudioContext, p: RevP) {
   const sr = ctx.sampleRate;
   const pre = Math.floor((p.pre / 1000) * sr);
   const n = pre + Math.floor(sr * Math.min(14, p.time * 1.15));
@@ -223,7 +223,7 @@ function makeIr(ctx: BaseAudioContext, p: RevP) {
 
 interface RevEq { nodes: BiquadFilterNode[]; input: AudioNode }
 /** the tone of the reverb return: low cut, bass shelf, a mid band, treble shelf and a high cut, in series, into `dest` */
-function makeRevEq(ctx: BaseAudioContext, p: RevP, dest: AudioNode): RevEq {
+export function makeRevEq(ctx: BaseAudioContext, p: RevP, dest: AudioNode): RevEq {
   const mk = (type: BiquadFilterType) => { const f = ctx.createBiquadFilter(); f.type = type; return f; };
   const hp = mk('highpass');
   const ls = mk('lowshelf');
