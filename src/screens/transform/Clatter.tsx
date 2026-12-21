@@ -6,6 +6,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { decodeBlob } from '../../audio/buffers';
+import { deck } from '../../audio/deck';
 import { engine } from '../../audio/engine';
 import { TapRecorder } from '../../audio/tapRecorder';
 import { Button, Panel, Slider } from '../../components/ui';
@@ -58,6 +59,7 @@ export function ClatterView() {
   const [last, setLast] = useState('');
   const rec = useRef<TapRecorder | null>(null);
   const voices = useRef(0);
+  const live = useRef(new Set<AudioBufferSourceNode>());
   const reverb = useRef<{ conv: ConvolverNode; time: number } | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
@@ -132,8 +134,10 @@ export function ClatterView() {
     pan.connect(send).connect(getReverb(ctx));
     src.start(t0);
     voices.current++;
+    live.current.add(src);
     src.onended = () => {
       voices.current--;
+      live.current.delete(src);
       [src, g, pan, dry, send].forEach((n) => n.disconnect());
     };
     setLast(`${item.name} · ${semis >= 0 ? '+' : ''}${semis.toFixed(1)} st · ${TRAJ.find((t) => t[0] === kind)?.[1]} · reverb ${Math.round(wet * 100)}%`);
@@ -155,7 +159,23 @@ export function ClatterView() {
     return () => { alive = false; window.clearTimeout(timer); };
   }, [running, rate, loose]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => () => { reverb.current?.conv.disconnect(); }, []);
+  /** silences everything at once: the auto-trigger, every sounding voice, the reverb tail and the scrub deck */
+  const stopAll = () => {
+    setRunning(false);
+    for (const n of [...live.current]) { try { n.stop(); } catch { /* already stopped */ } }
+    live.current.clear();
+    if (reverb.current) { reverb.current.conv.disconnect(); reverb.current = null; }
+    deck.release();
+    deck.pause();
+  };
+  const stopRef = useRef(stopAll);
+  stopRef.current = stopAll;
+  useEffect(() => () => { stopRef.current(); }, []);
+  useEffect(() => {
+    const kd = (e: KeyboardEvent) => { if (e.key === 'Escape') stopRef.current(); };
+    window.addEventListener('keydown', kd);
+    return () => window.removeEventListener('keydown', kd);
+  }, []);
 
   const move = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!(e.buttons & 1)) { lastPt.current = null; return; }
@@ -214,7 +234,8 @@ export function ClatterView() {
         <>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <Button onClick={() => setView('chain')}>← Chain</Button>
-            <Button active={running} onClick={() => setRunning(!running)}>{running ? '■ Stop clattering' : '▶ Start clattering'}</Button>
+            <Button active={running} onClick={() => setRunning(!running)}>{running ? '❚❚ Pause triggering' : '▶ Start clattering'}</Button>
+            <Button onClick={stopAll} title="Escape also does this">■ STOP ALL AUDIO</Button>
             <Button active={recording} onClick={toggleRec}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>
           </div>
           {loading && <div style={{ fontSize: 13 }}>{loading}</div>}
