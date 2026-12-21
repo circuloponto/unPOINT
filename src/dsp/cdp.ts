@@ -12,7 +12,7 @@
  */
 import { encodeWav } from '../lib/wav';
 import { P, SEL, mk } from './spectral';
-import type { Audio, ModuleDef, Values } from './types';
+import type { Audio, ModuleDef, PaletteTab, Values } from './types';
 
 interface CdpFactory {
   FS: { writeFile(p: string, d: Uint8Array): void; readFile(p: string): Uint8Array; unlink(p: string): void };
@@ -60,6 +60,7 @@ function readWav(b: Uint8Array): Audio {
 
 interface CdpProgram {
   id: string;
+  tab: PaletteTab;
   name: string;
   blurb: string;
   about: string;
@@ -72,14 +73,14 @@ interface CdpProgram {
 }
 
 export const CDP_PROGRAMS: CdpProgram[] = [
-  { id: 'cdp-speed', name: 'CDP · speed', blurb: 'change speed and pitch together (CDP modify speed)', about: 'CDP\'s tape-speed change. Needs the CDP wasm build.', cmd: ['modify', 'speed', '1'], args: [{ id: 'ratio', label: 'Speed ratio', min: 0.1, max: 8, step: 0.01, def: 1.5 }] },
-  { id: 'cdp-multiply', name: 'CDP · waveset multiply', blurb: 'waveset multiplication (CDP distort multiply)', about: 'CDP\'s own waveset multiply, for comparison with the built-in waveset operations. Needs the CDP wasm build.', cmd: ['distort', 'multiply'], args: [{ id: 'n', label: 'Multiply by', min: 2, max: 16, step: 1, def: 2 }], mono: true },
-  { id: 'cdp-avrg', name: 'CDP · blur average', blurb: 'spectral blur by averaging (CDP blur avrg)', about: 'CDP\'s spectral blur. Needs the CDP wasm build.', cmd: ['blur', 'avrg'], args: [{ id: 'n', label: 'Window count', min: 2, max: 64, step: 1, def: 8 }] },
+  { id: 'cdp-speed', tab: 'time', name: 'CDP · speed', blurb: 'change speed and pitch together (CDP modify speed)', about: 'CDP\'s tape-speed change. Needs the CDP wasm build.', cmd: ['modify', 'speed', '1'], args: [{ id: 'ratio', label: 'Speed ratio', min: 0.1, max: 8, step: 0.01, def: 1.5 }] },
+  { id: 'cdp-multiply', tab: 'distort', name: 'CDP · waveset multiply', blurb: 'waveset multiplication (CDP distort multiply)', about: 'CDP\'s own waveset multiply, for comparison with the built-in waveset operations. Needs the CDP wasm build.', cmd: ['distort', 'multiply'], args: [{ id: 'n', label: 'Multiply by', min: 2, max: 16, step: 1, def: 2 }], mono: true },
+  { id: 'cdp-avrg', tab: 'spectral', name: 'CDP · blur average', blurb: 'spectral blur by averaging (CDP blur avrg)', about: 'CDP\'s spectral blur. Needs the CDP wasm build.', cmd: ['blur', 'avrg'], args: [{ id: 'n', label: 'Window count', min: 2, max: 64, step: 1, def: 8 }] },
 ];
 
 function cdpModule(p: CdpProgram): ModuleDef {
   return mk(
-    p.id, 'modules', p.name, p.blurb, `${p.about} (Runs the original C program compiled to WebAssembly.)`,
+    p.id, p.tab, p.name, p.blurb, `${p.about} (Runs the original C program compiled to WebAssembly.)`,
     [SEL('src', 'Status', 'info', [['info', 'needs public/cdp/cdp.wasm (see scripts/build-cdp.sh)']]), ...p.args.map((a) => P(a.id, a.label, a.min, a.max, a.step, a.def))],
     (v: Values) => p.args.map((a) => `${a.label} ${v[a.id]}`),
     async (a: Audio, v: Values): Promise<Audio> => {

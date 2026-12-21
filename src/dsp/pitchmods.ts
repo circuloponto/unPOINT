@@ -86,6 +86,42 @@ const smooth = (a: Float32Array, w: number) => {
   return o;
 };
 
+
+/**
+ * Polyphonic pitch finder for one analysis frame: harmonic summation over a log-spaced grid of candidate
+ * pitches, picking the strongest, cancelling its harmonics and repeating. Returns up to `maxVoices` f0s in Hz.
+ */
+export function polyVoices(mag: Float32Array, binHzv: number, fmin: number, fmax: number, maxVoices: number, floor: number): number[] {
+  const K = mag.length;
+  const res = Float32Array.from(mag);
+  const cands: number[] = [];
+  for (let f = fmin; f <= fmax; f *= Math.pow(2, 1 / 36)) cands.push(f);
+  const voices: number[] = [];
+  let first = 0;
+  for (let v = 0; v < maxVoices; v++) {
+    let best = -1; let bs = 0;
+    for (let i = 0; i < cands.length; i++) {
+      let sum = 0;
+      for (let h = 1; h <= 8; h++) {
+        const b = Math.round((cands[i] * h) / binHzv);
+        if (b + 1 >= K) break;
+        sum += Math.max(res[b - 1] ?? 0, res[b], res[b + 1]) / Math.pow(h, 0.5);
+      }
+      if (sum > bs) { bs = sum; best = i; }
+    }
+    if (best < 0) break;
+    if (v === 0) first = bs;
+    if (bs < floor || bs < first * 0.35) break;
+    const f0 = cands[best];
+    voices.push(f0);
+    for (let h = 1; h <= 16; h++) {
+      const b = Math.round((f0 * h) / binHzv);
+      for (let j = b - 2; j <= b + 2; j++) if (j >= 0 && j < K) res[j] = 0;
+    }
+  }
+  return voices;
+}
+
 const RANGE = [P('fmin', 'Lowest pitch', 40, 400, 1, 70, hzF), P('fmax', 'Highest pitch', 150, 1500, 1, 600, hzF)];
 const trackOf = (x: Float32Array, sr: number, v: Values, hop: number) => trackPitch(x, sr, num(v, 'fmin'), Math.max(num(v, 'fmax'), num(v, 'fmin') + 10), hop);
 const SCALES: Record<string, number[]> = {
@@ -113,28 +149,55 @@ function frameRatios(pvHop: number, T: number, f0: Float32Array, trackHop: numbe
   return smooth(r, glide);
 }
 
+/** nearest note of a scale, as a midi number (reference A = ref Hz) */
+function snapMidi(m: number, notes: number[], root: number): number {
+  const rel = m - root;
+  const oct = Math.floor(rel / 12);
+  const within = rel - oct * 12;
+  let best = notes[0]; let bd = 99;
+  for (const nn of [...notes, 12 + notes[0]]) { const dd = Math.abs(nn - within); if (dd < bd) { bd = dd; best = nn; } }
+  return oct * 12 + best + root;
+}
+
 const tune = mk(
-  'pt-tune', 'pitch', 'Tune', 'follow the pitch and retune it to a scale',
-  'Tracks the pitch of a voice or instrument and moves the whole sound (partials together, formants kept) so that pitch lands on the nearest note of a scale. Strength 100% is the hard "autotune" snap; lower values only nudge. Glide smooths the jumps between notes. Because it tracks one pitch, it works on single melodic lines, not chords or noise.',
-  [...RANGE, SEL('scale', 'Scale', 'major', SCALE_OPTS), ROOT, P('strength', 'Strength', 0, 100, 1, 100, pct), P('glide', 'Glide', 0, 30, 1, 4, (x) => `${x} frames`), P('ref', 'A =', 415, 466, 1, 440, hzF), SIZE],
-  (v) => [str(v, 'scale'), pct(num(v, 'strength'))],
+  'pt-tune', 'pitch', 'Tune', 'retune a melody, a chord, or even noise to a scale',
+  'Retunes the sound to a scale, in three ways. "One voice" tracks a single melody (voice, flute) and moves the whole sound with it, formants kept: the classic autotune snap. "Several voices" finds up to six simultaneous pitches in every moment (a chord, a choir, two instruments), retunes each voice and the overtones that belong to it separately, and leaves inharmonic parts alone. "Every partial" needs no pitch at all: each partial of anything, even noise or a bell, is snapped to the nearest note. Strength 100% is a hard snap; lower values only nudge. Glide smooths the jumps (one voice only).',
+  [SEL('mode', 'Find pitch by', 'poly', [['mono', 'one voice (single melody)'], ['poly', 'several voices (chords, ensembles)'], ['partials', 'every partial (noise, bells, anything)']]), P('voices', 'Most voices', 1, 6, 1, 3), ...RANGE, SEL('scale', 'Scale', 'major', SCALE_OPTS), ROOT, P('strength', 'Strength', 0, 100, 1, 100, pct), P('glide', 'Glide (one voice)', 0, 30, 1, 4, (x) => `${x} frames`), P('ref', 'A =', 415, 466, 1, 440, hzF), SIZE],
+  (v) => [str(v, 'mode') === 'mono' ? 'one voice' : str(v, 'mode') === 'poly' ? `${num(v, 'voices')} voices` : 'every partial', str(v, 'scale')],
   (a, v) => run(a, v, (pv, c) => {
-    const hop = Math.max(64, pv.hop);
-    const f0 = trackOf(a.ch[c], pv.sr, v, hop);
     const notes = SCALES[str(v, 'scale')];
     const ref = num(v, 'ref');
     const st = num(v, 'strength') / 100;
-    const ratios = frameRatios(pv.hop, pv.mag.length, f0, hop, (f) => {
+    const root = num(v, 'root');
+    const mode = str(v, 'mode');
+    const target = (f: number) => {
       const m = 69 + 12 * Math.log2(f / ref);
-      const rel = m - num(v, 'root');
-      const oct = Math.floor(rel / 12);
-      const within = rel - oct * 12;
-      let best = notes[0]; let bd = 99;
-      for (const nn of [...notes, 12 + notes[0]]) { const dd = Math.abs(nn - within); if (dd < bd) { bd = dd; best = nn; } }
-      const m2 = oct * 12 + best + num(v, 'root');
-      return f * Math.pow(2, ((m2 - m) * st) / 12);
-    }, num(v, 'glide'));
-    return restoreEnvelope(pv, remap(pv, (f, _k, t) => f * ratios[t]));
+      return f * Math.pow(2, ((snapMidi(m, notes, root) - m) * st) / 12);
+    };
+    if (mode === 'mono') {
+      const hop = Math.max(64, pv.hop);
+      const f0 = trackOf(a.ch[c], pv.sr, v, hop);
+      const ratios = frameRatios(pv.hop, pv.mag.length, f0, hop, target, num(v, 'glide'));
+      return restoreEnvelope(pv, remap(pv, (f, _k, t) => f * ratios[t]));
+    }
+    const bh = binHz(pv);
+    if (mode === 'partials') return restoreEnvelope(pv, remap(pv, (f) => { const h = f * bh; return h < 30 ? f : target(h) / bh; }));
+    const fmin = num(v, 'fmin');
+    const fmax = Math.max(num(v, 'fmax'), fmin + 10);
+    let peak = 1e-9;
+    for (const m of pv.mag) for (let k = 0; k < m.length; k++) peak = Math.max(peak, m[k]);
+    const voices = pv.mag.map((m) => polyVoices(m, bh, fmin, fmax, num(v, 'voices'), peak * 0.05));
+    return restoreEnvelope(pv, remap(pv, (f, _k, t) => {
+      const hz = f * bh;
+      let bestRatio = 1; let bestDev = 0.2;
+      for (const f0 of voices[t]) {
+        const h = Math.round(hz / f0);
+        if (h < 1 || h > 16) continue;
+        const dev = Math.abs(hz - h * f0) / f0;
+        if (dev < bestDev) { bestDev = dev; bestRatio = target(f0) / f0; }
+      }
+      return f * bestRatio;
+    }));
   }, true),
 );
 
@@ -211,8 +274,8 @@ const spectralChord: ModuleDef = {
   tab: 'pitch',
   name: 'Spectral chord',
   blurb: 'turn a sound into a chord of itself',
-  about: 'Stacks transposed copies of the sound at chord intervals, each keeping the original formants so a voice stays a voice instead of becoming chipmunks. With "Follow the pitch" on, only the moments where a pitch is found (voiced) get the extra notes; with it off every moment does. Spread staggers each voice slightly in time and level so the chord breathes.',
-  params: [SEL('chord', 'Chord', 'triad', [['triad', 'major triad'], ['minortriad', 'minor triad'], ['seventh', 'major seventh'], ['minorseventh', 'minor seventh'], ['sus', 'suspended fourth'], ['fifths', 'stacked fifths'], ['octaves', 'octaves'], ['cluster', 'cluster (semitones)']]), P('inv', 'Inversion (notes moved up an octave)', 0, 3, 1, 0), P('mix', 'Chord level', 0, 100, 1, 70, pct), P('spread', 'Spread (stagger and level)', 0, 100, 1, 25, pct), SEL('follow', 'Follow the pitch', 'yes', [['yes', 'yes: voiced moments only'], ['no', 'no: every moment']]), ...RANGE, SIZE],
+  about: 'Stacks transposed copies of the sound at chord intervals, each keeping the original formants so a voice stays a voice instead of becoming chipmunks. "Add chord notes where" decides which moments get the extra notes: wherever a pitch is found even in a chord or ensemble (several voices), only where one clear melody pitch is found, or everywhere including noise. Spread staggers each voice slightly in time and level so the chord breathes.',
+  params: [SEL('chord', 'Chord', 'triad', [['triad', 'major triad'], ['minortriad', 'minor triad'], ['seventh', 'major seventh'], ['minorseventh', 'minor seventh'], ['sus', 'suspended fourth'], ['fifths', 'stacked fifths'], ['octaves', 'octaves'], ['cluster', 'cluster (semitones)']]), P('inv', 'Inversion (notes moved up an octave)', 0, 3, 1, 0), P('mix', 'Chord level', 0, 100, 1, 70, pct), P('spread', 'Spread (stagger and level)', 0, 100, 1, 25, pct), SEL('follow', 'Add chord notes where', 'poly', [['poly', 'any pitch is found (also chords and ensembles)'], ['yes', 'one clear melody pitch is found'], ['no', 'everywhere (also noise)']]), ...RANGE, SIZE],
   summary: (v) => [str(v, 'chord'), pct(num(v, 'mix'))],
   process(a, v) {
     const sets: Record<string, number[]> = { triad: [4, 7], minortriad: [3, 7], seventh: [4, 7, 11], minorseventh: [3, 7, 10], sus: [5, 7], fifths: [7, 14], octaves: [12, -12], cluster: [1, 2, 3] };
@@ -223,11 +286,21 @@ const spectralChord: ModuleDef = {
     const ch: Channels = a.ch.map((d) => {
       const pv = analysePV(d, a.sr, N);
       const th = Math.max(64, pv.hop);
-      const track = str(v, 'follow') === 'yes' ? trackOf(d, a.sr, v, th) : null;
+      const follow = str(v, 'follow');
+      const track = follow === 'yes' ? trackOf(d, a.sr, v, th) : null;
+      let gate: boolean[] | null = null;
+      if (follow === 'poly') {
+        let peak = 1e-9;
+        for (const m of pv.mag) for (let k = 0; k < m.length; k++) peak = Math.max(peak, m[k]);
+        gate = pv.mag.map((m) => polyVoices(m, a.sr / N, num(v, 'fmin'), Math.max(num(v, 'fmax'), num(v, 'fmin') + 10), 1, peak * 0.05).length > 0);
+      }
       const out = d.slice();
       iv.forEach((semi, vi) => {
         const ratio = Math.pow(2, semi / 12);
         const moved = restoreEnvelope(pv, remap(pv, (f) => f * ratio));
+        if (gate) {
+          for (let t = 0; t < moved.mag.length; t++) if (!gate[t]) moved.mag[t] = new Float32Array(moved.mag[t].length);
+        }
         if (track) {
           for (let t = 0; t < moved.mag.length; t++) {
             const i = Math.min(track.length - 1, Math.round((t * pv.hop) / th));
@@ -276,22 +349,67 @@ function formantsOf(x: Float32Array, start: number, len: number, order: number, 
   return top.map((p) => ({ ...p, a: p.a / mx }));
 }
 
+
+/** classic sung-vowel formant tables (centre Hz, level dB, bandwidth Hz), five formants each */
+const VOWEL_TABLE: Record<string, Record<string, [number, number, number][]>> = {
+  soprano: {
+    a: [[800, 0, 80], [1150, -6, 90], [2900, -32, 120], [3900, -20, 130], [4950, -50, 140]],
+    e: [[350, 0, 60], [2000, -20, 100], [2800, -15, 120], [3600, -40, 150], [4950, -56, 200]],
+    i: [[270, 0, 60], [2140, -12, 90], [2950, -26, 100], [3900, -26, 120], [4950, -44, 120]],
+    o: [[450, 0, 40], [800, -11, 80], [2830, -22, 100], [3800, -22, 120], [4950, -50, 120]],
+    u: [[325, 0, 50], [700, -16, 60], [2700, -35, 170], [3800, -40, 180], [4950, -60, 200]],
+  },
+  alto: {
+    a: [[800, 0, 80], [1150, -4, 90], [2800, -20, 120], [3500, -36, 130], [4950, -60, 140]],
+    e: [[400, 0, 60], [1600, -24, 80], [2700, -30, 120], [3300, -35, 150], [4950, -60, 200]],
+    i: [[350, 0, 50], [1700, -20, 100], [2700, -30, 120], [3700, -36, 150], [4950, -60, 200]],
+    o: [[450, 0, 70], [800, -9, 80], [2830, -16, 100], [3500, -28, 130], [4950, -55, 135]],
+    u: [[325, 0, 50], [700, -12, 60], [2530, -30, 170], [3500, -40, 180], [4950, -64, 200]],
+  },
+  tenor: {
+    a: [[650, 0, 80], [1080, -6, 90], [2650, -7, 120], [2900, -8, 130], [3250, -22, 140]],
+    e: [[400, 0, 70], [1700, -14, 80], [2600, -12, 100], [3200, -14, 120], [3580, -20, 120]],
+    i: [[290, 0, 40], [1870, -15, 90], [2800, -18, 100], [3250, -20, 120], [3540, -30, 120]],
+    o: [[400, 0, 40], [800, -10, 80], [2600, -12, 100], [2800, -12, 120], [3000, -26, 120]],
+    u: [[350, 0, 40], [600, -20, 80], [2700, -17, 100], [2900, -14, 120], [3300, -26, 120]],
+  },
+  bass: {
+    a: [[600, 0, 60], [1040, -7, 70], [2250, -9, 110], [2450, -9, 120], [2750, -20, 130]],
+    e: [[400, 0, 40], [1620, -12, 80], [2400, -9, 100], [2800, -12, 120], [3100, -18, 120]],
+    i: [[250, 0, 60], [1750, -30, 90], [2600, -16, 100], [3050, -22, 120], [3340, -28, 120]],
+    o: [[400, 0, 40], [750, -11, 80], [2400, -21, 100], [2600, -20, 120], [2900, -40, 120]],
+    u: [[350, 0, 40], [600, -20, 80], [2400, -32, 100], [2675, -28, 120], [2950, -36, 120]],
+  },
+};
+const VOWELS: [string, string][] = [['a', 'a (father)'], ['e', 'e (bed)'], ['i', 'i (see)'], ['o', 'o (go)'], ['u', 'u (moon)']];
+const tableFormants = (voice: string, v1: string, v2: string, u: number, count: number) => {
+  const A = VOWEL_TABLE[voice][v1];
+  const B = VOWEL_TABLE[voice][v2];
+  return A.slice(0, count).map((fa, i) => {
+    const fb = B[i];
+    const f = fa[0] + (fb[0] - fa[0]) * u;
+    const db = fa[1] + (fb[1] - fa[1]) * u;
+    return { f, a: Math.pow(10, db / 20), bw: fa[2] + (fb[2] - fa[2]) * u };
+  });
+};
+
 const fofTransplant: ModuleDef = {
   id: 'pt-fof',
   tab: 'spectral',
   name: 'FOF transplant',
   blurb: 'sing the second sound\'s vowels at this sound\'s pitch',
-  about: 'Tracks the pitch of this sound, finds the formants (vocal-tract resonances) of the second sound, and builds a new voice from scratch: one short FOF burst per formant per pitch period, the way speech and singing synthesisers work. The result has this sound\'s melody and rhythm and the second sound\'s vowel colour. Where this sound has no pitch it falls back on the fixed pitch below, so noise comes out whispered or buzzing.',
-  params: [OTHER, P('formants', 'Formants', 2, 6, 1, 4), P('order', 'Model order', 8, 32, 1, 18), P('fallback', 'Pitch where there is none', 50, 400, 1, 110, hzF), P('bw', 'Bandwidth scale', 0.3, 3, 0.05, 1, (x) => `×${x.toFixed(2)}`), P('attack', 'FOF attack', 0.5, 8, 0.1, 2.5, (x) => `${x} ms`), P('tone', 'Dry sound mixed in', 0, 100, 1, 0, pct), ...RANGE],
-  summary: (v) => [`${num(v, 'formants')} formants`],
+  about: 'Tracks the pitch of this sound, takes formants (vocal-tract resonances) either measured from a second sound or from a hand-set table of sung vowels (soprano, alto, tenor, bass; a e i o u, with an optional glide from one vowel to another over the sound), and builds a new voice from scratch: one short FOF burst per formant per pitch period, the way speech and singing synthesisers work. The result has this sound\'s melody and rhythm and the second sound\'s vowel colour. Where this sound has no pitch it falls back on the fixed pitch below, so noise comes out whispered or buzzing.',
+  params: [SEL('formSrc', 'Formants come from', 'lpc', [['lpc', 'the second sound (measured)'], ['table', 'a vowel table (set by hand)']]), OTHER, SEL('voice', 'Table voice', 'alto', [['soprano', 'soprano'], ['alto', 'alto'], ['tenor', 'tenor'], ['bass', 'bass']]), SEL('vowel1', 'Table vowel', 'a', VOWELS), SEL('vowel2', 'Glide to vowel', 'a', VOWELS), P('formants', 'Formants', 2, 6, 1, 4), P('order', 'Model order', 8, 32, 1, 18), P('fallback', 'Pitch where there is none', 50, 400, 1, 110, hzF), P('bw', 'Bandwidth scale', 0.3, 3, 0.05, 1, (x) => `×${x.toFixed(2)}`), P('attack', 'FOF attack', 0.5, 8, 0.1, 2.5, (x) => `${x} ms`), P('tone', 'Dry sound mixed in', 0, 100, 1, 0, pct), ...RANGE],
+  summary: (v) => [str(v, 'formSrc') === 'table' ? `${str(v, 'voice')} ${str(v, 'vowel1')}→${str(v, 'vowel2')}` : `${num(v, 'formants')} formants`],
   async process(a, v, env): Promise<Audio> {
+    const useTable = str(v, 'formSrc') === 'table';
     const id = str(v, 'other');
-    const B0 = id ? await env.getAudio(id) : null;
-    if (!B0) throw new Error('FOF transplant: choose the second sound');
+    const B0 = !useTable && id ? await env.getAudio(id) : null;
+    if (!useTable && !B0) throw new Error('FOF transplant: choose the second sound, or switch to a vowel table');
     const sr = a.sr;
-    const rb = B0.sr / sr;
-    const bm = new Float32Array(Math.floor(B0.ch[0].length / rb));
-    for (let i = 0; i < bm.length; i++) bm[i] = cubic(B0.ch[0], i * rb);
+    const rb = B0 ? B0.sr / sr : 1;
+    const bm = B0 ? new Float32Array(Math.floor(B0.ch[0].length / rb)) : new Float32Array(1);
+    if (B0) for (let i = 0; i < bm.length; i++) bm[i] = cubic(B0.ch[0], i * rb);
     const x = a.ch.length > 1 ? a.ch[0].map((s, i) => (s + a.ch[1][i]) / 2) : a.ch[0];
     const n = x.length;
     const TH = 128;
@@ -312,12 +430,13 @@ const fofTransplant: ModuleDef = {
       const period = Math.max(16, Math.round(sr / f));
       const bi = Math.floor((pos / n) * Math.max(1, bm.length - L));
       const key = Math.round(bi / 2048);
-      let fm = cache.get(key);
-      if (!fm) { fm = formantsOf(bm, Math.max(0, key * 2048), L, num(v, 'order'), sr, num(v, 'formants')); cache.set(key, fm); }
+      let fm = useTable ? undefined : cache.get(key);
+      if (useTable) fm = tableFormants(str(v, 'voice'), str(v, 'vowel1'), str(v, 'vowel2'), pos / Math.max(1, n), Math.min(5, num(v, 'formants')));
+      else if (!fm) { fm = formantsOf(bm, Math.max(0, key * 2048), L, num(v, 'order'), sr, num(v, 'formants')); cache.set(key, fm); }
       const amp = loud[ti] * 3;
       const dur = Math.min(Math.round(0.025 * sr), period * 4);
       const att = Math.max(2, Math.round((num(v, 'attack') / 1000) * sr));
-      for (const fo of fm) {
+      for (const fo of fm ?? []) {
         const alpha = Math.PI * fo.bw * num(v, 'bw');
         for (let i = 0; i < dur && pos + i < out.length; i++) {
           const tt = i / sr;
