@@ -23,6 +23,7 @@ export function BreathView() {
   const [playing, setPlaying] = useState(false);
   const [size, setSize] = useState(1); // 0..1 on a log scale between the smallest loop and the whole sound
   const [pos, setPos] = useState(0); // anchor position, 0..1 of the sound
+  const [zone, setZone] = useState<[number, number]>([0, 1]); // the part of the sound being played with, 0..1
   const [anchor, setAnchor] = useState<Anchor>('start');
   const [followX, setFollowX] = useState(false);
   const [minMs, setMinMs] = useState(4);
@@ -45,14 +46,17 @@ export function BreathView() {
   const dragging = useRef(false);
 
   const dur = buf?.duration ?? 0;
-  /** region in seconds for the current size, position and anchor */
+  const zoneS = zone[0] * dur;
+  const zoneE = zone[1] * dur;
+  /** region in seconds for the current size, position and anchor, always inside the chosen zone */
   const region = (sz = size, ps = pos) => {
-    const full = dur * (maxPct / 100);
+    const zl = Math.max(0.005, zoneE - zoneS);
+    const full = zl * (maxPct / 100);
     const min = Math.min(full, minMs / 1000);
     const len = min * Math.pow(full / Math.max(min, 1e-6), sz);
-    const at = ps * dur;
+    const at = zoneS + ps * zl;
     let a = anchor === 'start' ? at : anchor === 'centre' ? at - len / 2 : at - len;
-    a = Math.max(0, Math.min(dur - len, a));
+    a = Math.max(zoneS, Math.min(zoneE - len, a));
     return { a, b: a + len, len };
   };
   const send = (m: object) => node.current?.port.postMessage(m);
@@ -81,6 +85,7 @@ export function BreathView() {
   useEffect(() => {
     let dead = false;
     setBuf(null);
+    setZone([0, 1]);
     peaks.current = null;
     if (!sound) return;
     void getBuffer(sound.id).then((b) => {
@@ -109,7 +114,7 @@ export function BreathView() {
   }, [buf]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // push controls
-  useEffect(() => { const r = region(); send({ type: 'set', a: r.a, b: r.b }); }, [size, pos, anchor, minMs, maxPct, dur]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const r = region(); send({ type: 'set', a: r.a, b: r.b }); }, [size, pos, anchor, minMs, maxPct, dur, zone]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { send({ type: 'set', fi: fadeIn / 1000, fo: fadeOut / 1000, rate, rev, gain, smooth: smooth / 1000 }); }, [fadeIn, fadeOut, rate, rev, gain, smooth]);
   useEffect(() => { send({ type: 'set', playing }); }, [playing]);
   useEffect(() => () => { send({ type: 'set', playing: false }); window.cancelAnimationFrame(springRaf.current); }, []);
@@ -125,28 +130,74 @@ export function BreathView() {
     return () => window.removeEventListener('keydown', kd);
   }, []);
 
-  // picture
-  useEffect(() => {
-    const c = canvas.current;
+  // pictures: the whole sound with the zone, and the zone enlarged as the playing surface
+  const sel = useRef<HTMLCanvasElement>(null);
+  const drawWave = (c: HTMLCanvasElement | null, v0: number, v1: number, showZone: boolean) => {
     const g = c?.getContext('2d');
     if (!c || !g) return;
     const W = c.width;
     const H = c.height;
     g.fillStyle = '#000';
     g.fillRect(0, 0, W, H);
-    const p = peaks.current;
-    if (p && dur) {
-      g.fillStyle = '#2a2a2a';
-      for (let x = 0; x < W; x++) { const v = p[Math.floor((x / W) * p.length)] * H * 0.45; g.fillRect(x, H / 2 - v, 1, v * 2); }
-      const r = region();
-      g.fillStyle = 'rgba(0,255,156,0.22)';
-      g.fillRect((r.a / dur) * W, 0, Math.max(1, (r.len / dur) * W), H);
-      g.fillStyle = '#00ff9c';
-      g.fillRect((r.a / dur) * W, 0, 2, H);
-      g.fillRect((r.b / dur) * W - 1, 0, 2, H);
-      if (playing) { g.fillStyle = '#fff'; g.fillRect((head / dur) * W, 0, 1, H); }
+    const d = buf?.getChannelData(0);
+    if (!d || !dur) return;
+    const x2s = (x: number) => v0 + (x / W) * (v1 - v0);
+    const s2x = (t: number) => ((t - v0) / (v1 - v0)) * W;
+    g.fillStyle = '#2a2a2a';
+    for (let x = 0; x < W; x++) {
+      const i0 = Math.max(0, Math.floor(x2s(x) * buf!.sampleRate));
+      const i1 = Math.min(d.length, Math.max(i0 + 1, Math.floor(x2s(x + 1) * buf!.sampleRate)));
+      const step = Math.max(1, Math.floor((i1 - i0) / 64));
+      let m = 0;
+      for (let i = i0; i < i1; i += step) m = Math.max(m, Math.abs(d[i]));
+      const h = m * H * 0.46;
+      g.fillRect(x, H / 2 - h, 1, h * 2);
     }
-  }, [buf, size, pos, anchor, minMs, maxPct, head, playing, dur]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (showZone) {
+      g.fillStyle = 'rgba(0,0,0,0.62)';
+      g.fillRect(0, 0, s2x(zoneS), H);
+      g.fillRect(s2x(zoneE), 0, W - s2x(zoneE), H);
+      g.fillStyle = '#ffb000';
+      g.fillRect(s2x(zoneS), 0, 2, H);
+      g.fillRect(s2x(zoneE) - 2, 0, 2, H);
+    }
+    const r = region();
+    g.fillStyle = 'rgba(0,255,156,0.22)';
+    g.fillRect(s2x(r.a), 0, Math.max(1, s2x(r.b) - s2x(r.a)), H);
+    g.fillStyle = '#00ff9c';
+    g.fillRect(s2x(r.a), 0, 2, H);
+    g.fillRect(s2x(r.b) - 1, 0, 2, H);
+    if (playing && head >= v0 && head <= v1) { g.fillStyle = '#fff'; g.fillRect(s2x(head), 0, 1, H); }
+  };
+  useEffect(() => {
+    drawWave(sel.current, 0, dur, true);
+    drawWave(canvas.current, zoneS, Math.max(zoneS + 0.005, zoneE), false);
+  }, [buf, size, pos, anchor, minMs, maxPct, head, playing, dur, zone]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // choosing the zone: drag on the whole sound to select; drag a yellow edge to adjust it; double-click for everything
+  const selDrag = useRef<null | { kind: 'new' | 'l' | 'r'; at: number }>(null);
+  const selT = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+  };
+  const selDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dur) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const t = selT(e);
+    const px = 10 / e.currentTarget.getBoundingClientRect().width;
+    if (Math.abs(t - zone[0]) < px) selDrag.current = { kind: 'l', at: t };
+    else if (Math.abs(t - zone[1]) < px) selDrag.current = { kind: 'r', at: t };
+    else { selDrag.current = { kind: 'new', at: t }; setZone([t, Math.min(1, t + 0.002)]); }
+  };
+  const selMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const d = selDrag.current;
+    if (!d) return;
+    const t = selT(e);
+    const gap = Math.min(0.5, 0.01 / Math.max(0.05, dur));
+    if (d.kind === 'l') setZone(([, z1]) => [Math.min(t, z1 - gap), z1]);
+    else if (d.kind === 'r') setZone(([z0]) => [z0, Math.max(t, z0 + gap)]);
+    else setZone([Math.min(d.at, t), Math.max(d.at, t, Math.min(d.at, t) + gap)]);
+  };
 
   const fromPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -207,8 +258,21 @@ export function BreathView() {
           {!sound && <div style={{ color: 'var(--danger)', fontSize: 13 }}>select a sound in the library first</div>}
           {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
           <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
-            Press on the waveform and drag: up opens the loop region, down closes it (with "Position follows pointer" left and right moves it too). A short region repeats fast, so an impact speeds up as you shrink it and slows as you open it again; at a few milliseconds it turns into a tone. The fades soften both edges of the region.
+            Choose any zone of the sound by dragging on the upper waveform, then press on the large one and drag: up opens the loop region, down closes it (with "Position follows pointer" left and right moves it inside the zone too). A short region repeats fast, so an impact speeds up as you shrink it and slows as you open it again; at a few milliseconds it turns into a tone. The fades soften both edges of the region.
           </span>
+          <span className="label">1 · choose the zone to play with: drag on the sound (drag a yellow edge to adjust, double-click for the whole sound)</span>
+          <canvas
+            ref={sel}
+            width={1200}
+            height={110}
+            onPointerDown={selDown}
+            onPointerMove={selMove}
+            onPointerUp={() => { selDrag.current = null; }}
+            onDoubleClick={() => setZone([0, 1])}
+            style={{ width: '100%', height: 110, border: '1px solid var(--line-strong)', touchAction: 'none', cursor: 'col-resize' }}
+          />
+          <div style={{ fontSize: 12 }}>zone {zoneS.toFixed(3)} s to {zoneE.toFixed(3)} s ({Math.round((zoneE - zoneS) * 1000)} ms)</div>
+          <span className="label">2 · play the zone: press and drag, up opens the loop region, down closes it</span>
           <canvas
             ref={canvas}
             width={1200}
@@ -228,7 +292,7 @@ export function BreathView() {
               <Button small active={followX} onClick={() => setFollowX(!followX)}>{followX ? 'Position follows pointer' : 'Position stays put'}</Button>
             </div>
             <Slider label="Smallest loop" value={minMs} min={1} max={300} step={1} format={(v) => `${v} ms`} onChange={setMinMs} />
-            <Slider label="Largest loop (share of the sound)" value={maxPct} min={5} max={100} step={1} format={(v) => `${v}%`} onChange={setMaxPct} />
+            <Slider label="Largest loop (share of the zone)" value={maxPct} min={5} max={100} step={1} format={(v) => `${v}%`} onChange={setMaxPct} />
             <Slider label="Release: spring back to the largest loop" value={spring} min={0} max={4000} step={50} format={(v) => (v === 0 ? 'stay where you let go' : `${v} ms`)} onChange={setSpring} />
           </Panel>
           <Panel title="Fades and smoothing">
