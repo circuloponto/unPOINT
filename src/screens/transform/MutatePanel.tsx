@@ -69,7 +69,7 @@ export function MutatePanel() {
   return (
     <Panel title="Random chain">
       <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
-        Builds a random chain from the families you choose. The live chain plays it at once; keep it by carrying on, or discard it to get your previous chain back. Modules that need a second sound or that can blow up in length are left out.
+        Builds a random chain of processors from the families you choose. The live chain plays it at once; keep it by carrying on, or discard it to get your previous chain back. Modules that need a second sound or that can blow up in length are left out.
       </span>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {FAMILIES.map((f) => (

@@ -224,7 +224,7 @@ export function TextureEngine() {
                 if (r) setTexture(r.make(useApp.getState().texture));
               }}
             >
-              <option value="">Recipes…</option>
+              <option value="">Recipe (a starting setting for this instrument)…</option>
               {TEXTURE_RECIPES.map((r) => (
                 <option key={r.id} value={r.id}>{r.label}: {r.about}</option>
               ))}

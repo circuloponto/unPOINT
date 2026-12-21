@@ -199,7 +199,7 @@ export function ParticleEngine() {
                 if (r) setParticle(r.make(useApp.getState().particle));
               }}
             >
-              <option value="">Recipes…</option>
+              <option value="">Recipe (a starting setting for this instrument)…</option>
               {PARTICLE_RECIPES.map((r) => (
                 <option key={r.id} value={r.id} title={r.about}>{r.label}: {r.about}</option>
               ))}

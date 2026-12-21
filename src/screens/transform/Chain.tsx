@@ -25,10 +25,10 @@ export function Chain({ sourceName, sourceInfo, onAdd }: { sourceName: string; s
 
   return (
     <Panel
-      title={`Chain ${chain.length} module${chain.length === 1 ? '' : 's'} · drag to reorder`}
+      title={`Chain · ${chain.length} processor${chain.length === 1 ? '' : 's'} · drag to reorder`}
       aside={
         <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <span className="label">runs top to bottom on render</span>
+          <span className="label">processed in order, offline, when the preview is rendered</span>
           <Button onClick={() => rollRandomChain()}>Random chain</Button>
           <Button disabled={!useApp.getState().mutateUndo} onClick={() => useApp.getState().discardMutation()}>Undo</Button>
         </span>

@@ -4,18 +4,19 @@ import type { PaletteTab } from '../../dsp/types';
 import { Panel, Tab } from '../../components/ui';
 import { useApp } from '../../state/store';
 
-const TABS: { id: PaletteTab; label: string; phase?: string }[] = [
-  { id: 'generate', label: 'Generate', phase: 'phase 5' },
-  { id: 'tradition', label: 'Tradition' },
-  { id: 'time', label: 'Time', phase: 'phase 4' },
-  { id: 'pitch', label: 'Pitch', phase: 'phase 4' },
-  { id: 'spectral', label: 'Spectral', phase: 'phase 4' },
-  { id: 'filter', label: 'Filter', phase: 'phase 4' },
-  { id: 'space', label: 'Space', phase: 'phase 4' },
-  { id: 'distort', label: 'Distort', phase: 'phase 4' },
-  { id: 'dynamics', label: 'Dynamics', phase: 'phase 4' },
-  { id: 'mod', label: 'Mod', phase: 'phase 4' },
-  { id: 'modules', label: 'Modules' },
+/** What each family is, in one line. Instruments make sound; every other family holds processors that transform a sound you already have. */
+const TABS: { id: PaletteTab; label: string; about: string }[] = [
+  { id: 'generate', label: 'Instruments', about: 'Instruments make sound from nothing, or from a recording used as raw material. Their results are saved as new sound objects.' },
+  { id: 'tradition', label: 'Tape & Concrete', about: 'Processors from the tape studio and musique concrète: speed, reversal, cutting, splicing, looping.' },
+  { id: 'time', label: 'Time', about: 'Processors that rearrange or stretch time: cutting, scrambling, granular reconstruction.' },
+  { id: 'pitch', label: 'Pitch', about: 'Processors that move pitch: shifting, harmonising, glides.' },
+  { id: 'spectral', label: 'Spectral', about: 'Processors that work on the sound\'s spectrum: freezing, blurring, morphing, cross-synthesis.' },
+  { id: 'filter', label: 'Filter & Resonance', about: 'Processors that remove or ring parts of the spectrum: filters, combs, resonators, formants.' },
+  { id: 'space', label: 'Space', about: 'Processors that place a sound in a space: delays, echoes, reverbs.' },
+  { id: 'distort', label: 'Distortion', about: 'Processors that break a waveform: saturation, folding, bit reduction, waveset operations.' },
+  { id: 'dynamics', label: 'Dynamics', about: 'Processors that shape loudness over time: envelopes, compression, gating, ducking.' },
+  { id: 'mod', label: 'Modulation', about: 'Processors that vary one thing with another: ring modulation, FM, chorus, phasing, tremolo-like motion.' },
+  { id: 'modules', label: 'Devices', about: 'Processors inspired by tape machines and experimental hardware. Each is a processor with its own controls; a saved setting of it would be a preset.' },
 ];
 
 export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) {
@@ -27,7 +28,7 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
 
   return (
     <div ref={ref}>
-      <Panel title="Palette">
+      <Panel title="Processors and instruments" aside={<span className="label">add to the chain below</span>}>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {TABS.map((t) => (
             <Tab key={t.id} active={tab === t.id} onClick={() => setTab(t.id)}>
@@ -35,6 +36,7 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
             </Tab>
           ))}
         </div>
+        <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>{info.about}</span>
         {tab === 'generate' && (
           <button
             className="btn primary"
@@ -42,7 +44,7 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
             onClick={() => setView('particle')}
             title="Grain cloud, granulator, pulsar and trainlet. Every parameter runs start to end, random, or a drawn curve."
           >
-            <span style={{ textTransform: 'uppercase', letterSpacing: '0.1em' }}>Particle engine →</span>
+            <span style={{ textTransform: 'uppercase', letterSpacing: '0.1em' }}>Instrument · Particle engine →</span>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>grain cloud, granulator, pulsar, trainlet with drawn envelopes; opens its own view</span>
           </button>
         )}
@@ -53,12 +55,12 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
             onClick={() => setView('texture')}
             title="Streams of textons and filaments with state, propagation, spectrum and space. Opens its own view."
           >
-            <span style={{ textTransform: 'uppercase', letterSpacing: '0.1em' }}>Texture engine →</span>
+            <span style={{ textTransform: 'uppercase', letterSpacing: '0.1em' }}>Instrument · Texture engine →</span>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>streams of tiny sounds between order and chaos; opens its own view</span>
           </button>
         )}
-        {items.length === 0 && tab !== 'generate' ? (
-          <div className="placeholder">{info.label.toLowerCase()} effects arrive in {info.phase}</div>
+        {items.length === 0 ? (
+          tab === 'generate' ? null : <div className="placeholder">no processors in this family yet</div>
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 10 }}>
             {items.map((m) => (

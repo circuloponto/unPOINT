@@ -4,6 +4,15 @@ Source of truth: "Acousmatic composition app concept notes.md" (spec), [EFFECTS.
 
 **Working rule: Claude never runs tests, test runners or the app. The owner tests. Each phase ends with a "How to check" list for the owner.**
 
+## Vocabulary (used in every label and description)
+- **Instrument:** a sound-generating system (Particle engine, Texture engine, generators).
+- **Processor:** a tool that transforms an existing sound. An **effect** is a processor with one specific sonic function.
+- **Chain:** an ordered sequence of processors, rendered offline.
+- **Recipe:** a curated starting setting that initialises an *instrument*. All its parameters stay editable.
+- **Preset:** a setting the user saved. Not built yet; the architecture keeps room for it.
+- **Sound object:** a recorded, imported, generated or transformed sound in the library.
+A recipe is not an effect; a preset is not an instrument; a chain is not a recipe.
+
 ## Decisions to start with (change any of them)
 
 - **Stack:** Vite + TypeScript + React, plain CSS with design tokens. Web Audio API, AudioWorklet for custom DSP, WebAssembly (Rust or C) later for CDP ports.

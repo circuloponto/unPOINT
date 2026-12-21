@@ -28,7 +28,7 @@ export function ModulePanel() {
         accent
         aside={
           <Button small active={inst.enabled} onClick={() => setModuleEnabled(inst.uid, !inst.enabled)}>
-            {inst.enabled ? 'On' : 'Off'}
+            {inst.enabled ? 'Active' : 'Bypassed'}
           </Button>
         }
       >
