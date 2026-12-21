@@ -16,6 +16,7 @@ import { SPECTRAL2_MODULES } from './spectral2';
 import { MORE_MODULES } from './more';
 import { PITCH_MODULES } from './pitchmods';
 import { CDP_MODULES } from './cdp';
+import { LPG_MODULES } from './lpg';
 import { PITCH_MODULES } from './pitchmods';
 import {
   clamp,
@@ -406,6 +407,7 @@ export const MODULES: ModuleDef[] = [
   ...DISTORT_MODULES,
   ...PITCH_MODULES,
   ...CDP_MODULES,
+  ...LPG_MODULES,
   ...SEGMENT_MODULES,
   ...SPECTRAL_MODULES,
   ...GRANULAR_MODULES,
