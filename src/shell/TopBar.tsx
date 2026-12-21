@@ -2,7 +2,7 @@ import { Slider, Tab, Button } from '../components/ui';
 import { STAGES } from '../lib/types';
 import { useApp } from '../state/store';
 
-export function TopBar({ onDiary, onCredits }: { onDiary: () => void; onCredits: () => void }) {
+export function TopBar({ onDiary, onCredits, onTree, onSettings }: { onDiary: () => void; onCredits: () => void; onTree: () => void; onSettings: () => void }) {
   const { stage, setStage, pieceTitle, setPieceTitle, warmth, setWarmth } = useApp();
   return (
     <header className="topbar">
@@ -21,7 +21,9 @@ export function TopBar({ onDiary, onCredits }: { onDiary: () => void; onCredits:
         <span className="label">Warmth</span>
         <Slider inline value={warmth} onChange={setWarmth} format={(v) => `${v}%`} />
       </div>
+      <Button onClick={onTree}>Family tree</Button>
       <Button onClick={onDiary}>Diary</Button>
+      <Button onClick={onSettings}>Settings</Button>
       <Button onClick={onCredits}>Credits</Button>
     </header>
   );

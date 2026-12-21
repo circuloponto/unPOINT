@@ -34,6 +34,7 @@ export function Transform() {
   const audioRev = useApp((s) => s.audioRev);
   const chain = useApp((s) => s.chain);
   const warmth = useApp((s) => s.warmth);
+  const lowCpu = useApp((s) => s.lowCpu);
   const view = useApp((s) => s.view);
 
   const [live, setLive] = useState(true);
@@ -111,7 +112,7 @@ export function Transform() {
     }
     const wantChain = live && head.length > 0;
     // tweaking a slider while already previewing this sound: wait for the hand to stop
-    const delay = wantChain && id && deckKey.current.includes(`:${id}:`) ? 180 : 0;
+    const delay = wantChain && id && deckKey.current.includes(`:${id}:`) ? (lowCpu ? 700 : 180) : 0;
 
     const timer = window.setTimeout(async () => {
       await deck.init();
@@ -142,7 +143,9 @@ export function Transform() {
       try {
         setBusy('rendering the preview');
         const t0 = performance.now();
-        const out = await renderChain(bufferToAudio(src), head, warmth / 100, (_f, label) => !cancelled && setBusy(`rendering ${label}`), ac.signal);
+        // low-CPU previews use fewer renders for modulated settings; committed renders never do
+        const cheap = lowCpu ? head.map((m) => (m.mods && Object.keys(m.mods).length ? { ...m, modSteps: Math.min(m.modSteps ?? 5, 3) } : m)) : head;
+        const out = await renderChain(bufferToAudio(src), cheap, warmth / 100, (_f, label) => !cancelled && setBusy(`rendering ${label}`), ac.signal);
         if (cancelled) return;
         const buf = await toBuffer(out);
         if (cancelled) return;
@@ -165,7 +168,7 @@ export function Transform() {
       ac.abort(); // stop a render nobody is waiting for any more
       window.clearTimeout(timer);
     };
-  }, [sound?.id, audioRev, chainKey, warmth, live, view]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sound?.id, audioRev, chainKey, warmth, live, view, lowCpu]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * Loop points on the deck: a live Loop module (last in the chain) takes over, with its own

@@ -72,3 +72,36 @@ export function makeZip(entries: ZipEntry[]): Blob {
   parts.push(...central, new Uint8Array(end.buffer));
   return new Blob(parts as BlobPart[], { type: 'application/zip' });
 }
+
+/** Reads a ZIP made by makeZip (stored entries only). Returns name → bytes. */
+export function readZip(buf: ArrayBuffer): Map<string, Uint8Array> {
+  const v = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  let end = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 70000); i--) {
+    if (v.getUint32(i, true) === 0x06054b50) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) throw new Error('this is not a zip file');
+  const count = v.getUint16(end + 10, true);
+  let p = v.getUint32(end + 16, true);
+  const dec = new TextDecoder();
+  const out = new Map<string, Uint8Array>();
+  for (let n = 0; n < count; n++) {
+    if (v.getUint32(p, true) !== 0x02014b50) throw new Error('damaged zip');
+    const method = v.getUint16(p + 10, true);
+    const size = v.getUint32(p + 24, true);
+    const nameLen = v.getUint16(p + 28, true);
+    const extraLen = v.getUint16(p + 30, true);
+    const commentLen = v.getUint16(p + 32, true);
+    const local = v.getUint32(p + 42, true);
+    const name = dec.decode(bytes.subarray(p + 46, p + 46 + nameLen));
+    if (method !== 0) throw new Error('this zip is compressed; only unPOINT session files can be loaded');
+    const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+    out.set(name, bytes.subarray(start, start + size));
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  return out;
+}

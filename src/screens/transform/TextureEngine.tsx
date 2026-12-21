@@ -55,7 +55,7 @@ function SpectrumView({ plan, streams, selected }: { plan: Plan; streams: Stream
   const fy = (f: number) => H - ((Math.log2(f) - Math.log2(50)) / (Math.log2(18000) - Math.log2(50))) * H;
   const step = Math.max(1, Math.ceil(plan.events.length / 1800));
   return (
-    <svg viewBox={`0 0 ${W + 34} ${H + 4}`} style={{ width: '100%', background: '#050505', border: '1px solid var(--line, #222)' }}>
+    <svg viewBox={`0 0 ${W + 34} ${H + 4}`} style={{ width: '100%', background: 'var(--bg-raised)', border: '1px solid var(--line, #222)' }}>
       {[60, 250, 1000, 4000, 16000].map((f) => (
         <g key={f}>
           <line x1={34} x2={W + 34} y1={fy(f)} y2={fy(f)} stroke="#1c1c1c" />
@@ -82,7 +82,7 @@ function SpaceView({ plan, selected }: { plan: Plan; selected: number }) {
   const step = Math.max(1, Math.ceil(plan.events.length / 900));
   const pos = (theta: number, r: number) => [c + Math.sin(theta) * r * R, c - Math.cos(theta) * r * R];
   return (
-    <svg viewBox={`0 0 ${S} ${S}`} style={{ width: '100%', maxHeight: 220, background: '#050505', border: '1px solid var(--line, #222)' }}>
+    <svg viewBox={`0 0 ${S} ${S}`} style={{ width: '100%', maxHeight: 220, background: 'var(--bg-raised)', border: '1px solid var(--line, #222)' }}>
       <circle cx={c} cy={c} r={R} fill="none" stroke="#222" />
       <circle cx={c} cy={c} r={R * 0.5} fill="none" stroke="#1a1a1a" />
       <circle cx={c} cy={c} r={2} fill="#666" />
@@ -318,7 +318,7 @@ export function TextureEngine() {
               ))}
             </div>
             <Slider label={stream.kind === 'texton' ? 'Density' : 'Lines (density ÷ 50)'} min={5} max={1500} step={5} value={stream.density} format={(v) => (stream.kind === 'texton' ? `${v} /s` : `${Math.max(1, Math.min(16, Math.round(v / 50)))} lines`)} onChange={(v) => patchStream({ density: v })} />
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, borderTop: '1px solid #1c1c1c', paddingTop: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, borderTop: '1px solid var(--line)', paddingTop: 8 }}>
               <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>
                 Variation · entropy {d2(stream.entropy)} · periodicity {d2(stream.periodicity)} · deviation {d2(stream.deviation)}
               </span>

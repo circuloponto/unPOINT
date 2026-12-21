@@ -148,7 +148,7 @@ function ManageTerms({ onClose }: { onClose: () => void }) {
       style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', display: 'grid', placeItems: 'center', zIndex: 10 }}
       onClick={onClose}
     >
-      <div style={{ width: 520, maxHeight: '80vh', overflow: 'auto', background: '#000' }} onClick={(e) => e.stopPropagation()}>
+      <div style={{ width: 520, maxHeight: '80vh', overflow: 'auto', background: 'var(--bg)' }} onClick={(e) => e.stopPropagation()}>
         <Panel title="Manage terms" accent aside={<Button small onClick={onClose}>Close</Button>}>
           <span className="label">rename a term to change it everywhere · renaming onto an existing term merges them</span>
           {vocabulary.map((t) => (

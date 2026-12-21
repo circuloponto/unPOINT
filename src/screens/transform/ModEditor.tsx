@@ -43,7 +43,7 @@ export function ModParam({ inst, p, seconds }: { inst: ModuleInstance; p: NumPar
       </div>
       {mod && (
         <div style={{ borderLeft: '2px solid var(--accent)', paddingLeft: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <svg viewBox="0 0 100 30" preserveAspectRatio="none" style={{ width: '100%', height: 40, background: '#050505', border: '1px solid #1c1c1c' }}>
+          <svg viewBox="0 0 100 30" preserveAspectRatio="none" style={{ width: '100%', height: 40, background: 'var(--bg-raised)', border: '1px solid var(--line)' }}>
             <polyline points={pts.join(' ')} fill="none" stroke="#00ff9c" strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
           </svg>
           <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>value over the {T.toFixed(1)} s sound, swinging around the slider</span>
@@ -88,7 +88,7 @@ export function ModMatrix() {
         const def = moduleById(m.moduleId);
         const p = def?.params.find((q) => q.id === pid);
         return (
-          <div key={`${m.uid}:${pid}`} style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', borderTop: '1px solid #1c1c1c', paddingTop: 6 }}>
+          <div key={`${m.uid}:${pid}`} style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', borderTop: '1px solid var(--line)', paddingTop: 6 }}>
             <Button small onClick={() => selectModule(m.uid)}>{def?.name ?? m.moduleId}</Button>
             <span>{p?.label ?? pid}</span>
             <span className="label">{spec.shape} · {spec.shape === 'ramp' ? 'once' : spec.sync === 'hz' ? `${spec.rate} Hz` : `${spec.cycles} cycles`} · depth {Math.round(spec.depth * 100)}%</span>

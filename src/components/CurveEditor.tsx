@@ -27,7 +27,7 @@ export function CurveEditor({ value, onChange }: { value: string; onChange: (v: 
     <svg
       ref={svg}
       viewBox={`0 0 ${W} ${H}`}
-      style={{ width: '100%', height: H, border: '1px solid var(--line, #333)', background: '#050505', touchAction: 'none', cursor: 'crosshair' }}
+      style={{ width: '100%', height: H, border: '1px solid var(--line, #333)', background: 'var(--bg-raised)', touchAction: 'none', cursor: 'crosshair' }}
       onPointerDown={(e) => {
         if (drag !== null) return;
         const [x, y] = toXY(e);

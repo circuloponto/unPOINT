@@ -48,6 +48,8 @@ export interface SessionData {
   texture?: TextureProject;
   particle?: ParticleProject;
   build?: BuildProject;
+  theme?: 'dark' | 'light';
+  lowCpu?: boolean;
   sketch?: SketchProject;
   selectedModule?: string | null;
   stage: Stage;

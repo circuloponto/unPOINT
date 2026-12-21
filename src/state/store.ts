@@ -31,6 +31,11 @@ interface State extends SessionData {
   setPieceTitle: (t: string) => void;
   setWarmth: (w: number) => void;
   setAccent: (c: string) => void;
+  theme: 'dark' | 'light';
+  setTheme: (t: 'dark' | 'light') => void;
+  /** cheaper previews: slower re-render, fewer modulation renders, calmer meters */
+  lowCpu: boolean;
+  setLowCpu: (on: boolean) => void;
   setLibraryTab: (k: LibraryKind) => void;
   setTagFilter: (t: string) => void;
   select: (id: string | null) => void;
@@ -116,6 +121,8 @@ export const useApp = create<State>((set, get) => ({
       ready: true,
     });
     applyAccent(get().accent);
+    document.documentElement.dataset.theme = get().theme ?? 'dark';
+    set({ theme: get().theme ?? 'dark', lowCpu: get().lowCpu ?? false });
   },
 
   setStage: (stage) => set({ stage }),
@@ -125,6 +132,13 @@ export const useApp = create<State>((set, get) => ({
     applyAccent(accent);
     set({ accent });
   },
+  theme: 'dark',
+  setTheme: (theme) => {
+    document.documentElement.dataset.theme = theme;
+    set({ theme });
+  },
+  lowCpu: false,
+  setLowCpu: (lowCpu) => set({ lowCpu }),
   setLibraryTab: (libraryTab) => set({ libraryTab }),
   setTagFilter: (tagFilter) => set({ tagFilter }),
   select: (selectedId) => set({ selectedId }),
@@ -259,7 +273,36 @@ export const useApp = create<State>((set, get) => ({
 }));
 
 function applyAccent(c: string) {
-  document.documentElement.style.setProperty('--accent', c);
+  const r = document.documentElement.style;
+  r.setProperty('--accent', c);
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c);
+  if (m) {
+    const [R, G, B] = [m[1], m[2], m[3]].map((h) => parseInt(h, 16));
+    r.setProperty('--accent-dim', `rgba(${R}, ${G}, ${B}, 0.07)`);
+    r.setProperty('--accent-mid', `rgba(${R}, ${G}, ${B}, 0.35)`);
+  }
+}
+
+/** The session fields as they are saved (autosave and session files use the same shape). */
+export function snapshotSession(): SessionData {
+  const s = useApp.getState();
+  return {
+    stage: s.stage,
+    pieceTitle: s.pieceTitle,
+    warmth: s.warmth,
+    accent: s.accent,
+    vocabulary: s.vocabulary,
+    diary: s.diary,
+    selectedId: s.selectedId,
+    chain: s.chain,
+    selectedModule: s.selectedModule,
+    texture: s.texture,
+    particle: s.particle,
+    build: s.build,
+    sketch: s.sketch,
+    theme: s.theme,
+    lowCpu: s.lowCpu,
+  };
 }
 
 /** Persist the session fields (not sounds, those save themselves) shortly after any change. */
@@ -283,6 +326,8 @@ export function startAutosave() {
         particle: s.particle,
         build: s.build,
         sketch: s.sketch,
+        theme: s.theme,
+        lowCpu: s.lowCpu,
       };
       void db.saveSession(data);
     }, 300);

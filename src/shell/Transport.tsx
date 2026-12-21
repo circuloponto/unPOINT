@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { engine } from '../audio/engine';
 import { Button } from '../components/ui';
 import { timecode } from '../lib/format';
+import { useApp } from '../state/store';
 
 export function Transport({ status }: { status?: string }) {
   const [playing, setPlaying] = useState(false);
@@ -14,7 +15,13 @@ export function Transport({ status }: { status?: string }) {
   // light polling loop for the clock and the output meter
   useEffect(() => {
     let raf = 0;
-    const tick = () => {
+    let last = 0;
+    const tick = (now = performance.now()) => {
+      if (useApp.getState().lowCpu && now - last < 120) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      last = now;
       setPlaying(engine.isPlaying());
       setLooping(engine.isLooping());
       setPos(engine.position());

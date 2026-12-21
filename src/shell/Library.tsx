@@ -6,6 +6,7 @@ import { secs } from '../lib/format';
 import { confirmDeleteSound } from '../lib/ingest';
 import type { LibraryKind } from '../lib/types';
 import { useApp } from '../state/store';
+import { TYPOMORPHOLOGY } from './Settings';
 
 const KINDS: LibraryKind[] = ['RAW', 'TRANSF', 'OBJ'];
 
@@ -36,6 +37,12 @@ export function Library({ footer }: { footer?: ReactNode }) {
           value={tagFilter}
           onChange={(e) => setTagFilter(e.target.value)}
         />
+        <select className="select" value="" aria-label="typomorphology filter" onChange={(e) => e.target.value && setTagFilter(e.target.value)} style={{ marginTop: 6 }}>
+          <option value="">Typomorphology…</option>
+          {TYPOMORPHOLOGY.map((t) => (
+            <option key={t} value={t}>{t}</option>
+          ))}
+        </select>
       </div>
       <div className="library-list">
         {list.length === 0 && (

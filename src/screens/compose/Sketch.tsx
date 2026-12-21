@@ -320,7 +320,7 @@ export function Sketch({ modeSwitch }: { modeSwitch: React.ReactNode }) {
                   height: NH,
                   boxSizing: 'border-box',
                   padding: '6px 8px',
-                  background: '#000',
+                  background: 'var(--bg)',
                   border: `1px solid ${on || pending === n.id ? 'var(--accent)' : 'var(--line-strong)'}`,
                   boxShadow: pending === n.id ? '0 0 0 1px var(--accent)' : undefined,
                   cursor: 'grab',

@@ -6,6 +6,9 @@ import { Compose } from './screens/Compose';
 import { Export } from './screens/Export';
 import { Transform } from './screens/Transform';
 import { CreditsOverlay } from './shell/Credits';
+import { FamilyTreeOverlay } from './shell/FamilyTree';
+import { SettingsOverlay } from './shell/Settings';
+import { TourOverlay } from './shell/Tour';
 import { TopBar } from './shell/TopBar';
 import { Transport } from './shell/Transport';
 import { startAutosave, useApp } from './state/store';
@@ -20,7 +23,7 @@ function DiaryOverlay({ onClose }: { onClose: () => void }) {
       style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', display: 'grid', placeItems: 'center', zIndex: 10 }}
       onClick={onClose}
     >
-      <div style={{ width: 560, maxHeight: '80vh', overflow: 'auto', background: '#000' }} onClick={(e) => e.stopPropagation()}>
+      <div style={{ width: 560, maxHeight: '80vh', overflow: 'auto', background: 'var(--bg)' }} onClick={(e) => e.stopPropagation()}>
         <Panel title="Composition diary" accent aside={<Button small onClick={onClose}>Close</Button>}>
           <textarea className="field" placeholder="write an entry" value={text} onChange={(e) => setText(e.target.value)} />
           <Button
@@ -49,6 +52,9 @@ export function App() {
   const { ready, hydrate, stage, warmth } = useApp();
   const [diaryOpen, setDiaryOpen] = useState(false);
   const [creditsOpen, setCreditsOpen] = useState(false);
+  const [treeOpen, setTreeOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
 
   useEffect(() => {
     void hydrate();
@@ -83,6 +89,19 @@ export function App() {
     };
   }, [selectedId, audioRev]);
 
+  // first visit with an empty library: offer the tour once
+  useEffect(() => {
+    if (!ready) return;
+    try {
+      if (!localStorage.getItem('unpoint-tour-seen') && useApp.getState().sounds.length === 0) {
+        localStorage.setItem('unpoint-tour-seen', '1');
+        setTourOpen(true);
+      }
+    } catch {
+      /* storage blocked: skip the first-run tour */
+    }
+  }, [ready]);
+
   if (!ready) return null;
 
   const screen = {
@@ -95,11 +114,14 @@ export function App() {
 
   return (
     <div className="app" onPointerDown={() => void engine.ensure()}>
-      <TopBar onDiary={() => setDiaryOpen(true)} onCredits={() => setCreditsOpen(true)} />
+      <TopBar onDiary={() => setDiaryOpen(true)} onCredits={() => setCreditsOpen(true)} onTree={() => setTreeOpen(true)} onSettings={() => setSettingsOpen(true)} />
       {screen}
       <Transport />
       {diaryOpen && <DiaryOverlay onClose={() => setDiaryOpen(false)} />}
       {creditsOpen && <CreditsOverlay onClose={() => setCreditsOpen(false)} />}
+      {treeOpen && <FamilyTreeOverlay onClose={() => setTreeOpen(false)} />}
+      {settingsOpen && <SettingsOverlay onClose={() => setSettingsOpen(false)} onTour={() => setTourOpen(true)} />}
+      {tourOpen && <TourOverlay onClose={() => setTourOpen(false)} />}
     </div>
   );
 }

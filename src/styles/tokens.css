@@ -21,3 +21,15 @@
   --left-w: 260px;
   --right-w: 320px;
 }
+
+/* light theme: set from Settings; the accent stays whatever you picked */
+:root[data-theme='light'] {
+  --bg: #f3f1ec;
+  --bg-raised: #ffffff;
+  --fg: #151515;
+  --fg-dim: #5a5a5a;
+  --fg-faint: #9a9a9a;
+  --line: #dcd9d1;
+  --line-strong: #b9b5aa;
+  color-scheme: light;
+}

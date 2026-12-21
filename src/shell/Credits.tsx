@@ -19,13 +19,13 @@ export function CreditsOverlay({ onClose }: { onClose: () => void }) {
       style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', display: 'grid', placeItems: 'center', zIndex: 10 }}
       onClick={onClose}
     >
-      <div style={{ width: 680, maxHeight: '85vh', overflow: 'auto', background: '#000' }} onClick={(e) => e.stopPropagation()}>
+      <div style={{ width: 680, maxHeight: '85vh', overflow: 'auto', background: 'var(--bg)' }} onClick={(e) => e.stopPropagation()}>
         <Panel title="Credits and licences" accent aside={<Button small onClick={onClose}>Close</Button>}>
           <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.6 }}>
             unPOINT stands on a long tradition of electroacoustic research and software. This list says where the ideas come from and what is, and is not, included.
           </span>
           {ITEMS.map((i) => (
-            <div key={i.name} style={{ borderTop: '1px solid #1c1c1c', paddingTop: 8 }}>
+            <div key={i.name} style={{ borderTop: '1px solid var(--line)', paddingTop: 8 }}>
               <div style={{ color: 'var(--accent)' }}>{i.name}</div>
               <div className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.6 }}>{i.what}</div>
             </div>
