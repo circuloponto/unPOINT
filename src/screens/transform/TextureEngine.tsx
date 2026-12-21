@@ -107,6 +107,8 @@ export function TextureEngine() {
   const setTexture = useApp((s) => s.setTexture);
   const setView = useApp((s) => s.setView);
   const sounds = useApp((s) => s.sounds);
+  const [showVar, setShowVar] = useState(false);
+  const [showAdv, setShowAdv] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [partials, setPartials] = useState<number[] | null>(null);
@@ -236,7 +238,7 @@ export function TextureEngine() {
           </div>
           {message && <div style={{ color: message.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{message.text}</div>}
 
-          <Panel title="Streams">
+          <Panel title="Instrument · streams">
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10 }}>
               {project.streams.map((s, i) => (
                 <div
@@ -281,7 +283,7 @@ export function TextureEngine() {
             </label>
           </Panel>
 
-          <Panel title="State">
+          <Panel title="Instrument · state">
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>where the whole texture sits between order and chaos</span>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 8 }}>
               {STATES.map((s) => (
@@ -294,7 +296,7 @@ export function TextureEngine() {
             <Slider label="Ordered ↔ entropic" min={0} max={1} step={0.01} value={project.entropy} format={d2} onChange={(v) => setTexture({ entropy: v })} />
           </Panel>
 
-          <Panel title={`Propagation · stream ${LETTERS[sIdx]}`} accent>
+          <Panel title={`Texture · propagation · stream ${LETTERS[sIdx]}`} accent>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>how {stream.kind === 'texton' ? 'textons follow each other in time' : 'the lines breathe over time'}</span>
             <div style={{ display: 'flex', gap: 6 }}>
               <Button small active={stream.curve === 'curved'} onClick={() => patchStream({ curve: 'curved' })}>Curved</Button>
@@ -310,13 +312,23 @@ export function TextureEngine() {
               ))}
             </div>
             <Slider label={stream.kind === 'texton' ? 'Density' : 'Lines (density ÷ 50)'} min={5} max={1500} step={5} value={stream.density} format={(v) => (stream.kind === 'texton' ? `${v} /s` : `${Math.max(1, Math.min(16, Math.round(v / 50)))} lines`)} onChange={(v) => patchStream({ density: v })} />
-            <Slider label="Entropy (timing randomness)" min={0} max={1} step={0.01} value={stream.entropy} format={d2} onChange={(v) => patchStream({ entropy: v })} />
-            <Slider label="Periodicity (rate of the pattern)" min={0} max={1} step={0.01} value={stream.periodicity} format={d2} onChange={(v) => patchStream({ periodicity: v })} />
-            <Slider label="Local deviation" min={0} max={1} step={0.01} value={stream.deviation} format={d2} onChange={(v) => patchStream({ deviation: v })} />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, borderTop: '1px solid #1c1c1c', paddingTop: 8 }}>
+              <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>
+                Variation · entropy {d2(stream.entropy)} · periodicity {d2(stream.periodicity)} · deviation {d2(stream.deviation)}
+              </span>
+              <Button small active={showVar} onClick={() => setShowVar(!showVar)}>{showVar ? 'Hide ▴' : 'Variation ▾'}</Button>
+            </div>
+            {showVar && (
+              <>
+                <Slider label="Entropy (timing randomness)" min={0} max={1} step={0.01} value={stream.entropy} format={d2} onChange={(v) => patchStream({ entropy: v })} />
+                <Slider label="Periodicity (rate of the pattern)" min={0} max={1} step={0.01} value={stream.periodicity} format={d2} onChange={(v) => patchStream({ periodicity: v })} />
+                <Slider label="Local deviation" min={0} max={1} step={0.01} value={stream.deviation} format={d2} onChange={(v) => patchStream({ deviation: v })} />
+              </>
+            )}
           </Panel>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 12 }}>
-            <Panel title="Spectrum">
+            <Panel title="Texture · spectrum">
               <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>frequency × time, {project.seconds} s</span>
               <SpectrumView plan={plan} streams={project.streams} selected={sIdx} />
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -327,7 +339,7 @@ export function TextureEngine() {
               <Slider label="Width" min={0} max={1} step={0.01} value={stream.width} format={(v) => (v < 0.2 ? 'narrow' : v > 0.7 ? 'wide' : 'medium')} onChange={(v) => patchStream({ width: v })} />
               <Slider label="Bias" min={-1} max={1} step={0.05} value={stream.bias} format={(v) => (v > 0.1 ? 'up' : v < -0.1 ? 'down' : 'none')} onChange={(v) => patchStream({ bias: v })} />
             </Panel>
-            <Panel title="Space">
+            <Panel title="Texture · space">
               <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>pan × depth, seen from above</span>
               <SpaceView plan={plan} selected={sIdx} />
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -341,13 +353,26 @@ export function TextureEngine() {
       }
       right={
         <>
-          <Panel title={`Texton shape · ${LETTERS[sIdx]}`}>
+          <Panel title={`Texture · texton shape · ${LETTERS[sIdx]}`}>
             <Slider label="Definition" min={0} max={1} step={0.01} value={stream.definition} format={(v) => (v < 0.34 ? 'sharp' : v > 0.67 ? 'soft' : 'medium')} onChange={(v) => patchStream({ definition: v })} />
             <Slider label={stream.kind === 'texton' ? 'Duration' : 'Duration (unused for lines)'} min={2} max={1500} step={1} value={stream.durMs} format={(v) => `${v} ms`} onChange={(v) => patchStream({ durMs: v })} />
             <Slider label="Glide per texton" min={-1200} max={1200} step={10} value={stream.glideCents} format={(v) => `${v > 0 ? '+' : ''}${v} c`} onChange={(v) => patchStream({ glideCents: v })} />
             <Slider label="Level" min={0} max={1} step={0.01} value={stream.level} format={d2} onChange={(v) => patchStream({ level: v })} />
           </Panel>
-          <Panel title="Coordination & motion">
+          <Panel title="Instrument · length and seed" accent>
+            <Slider label="Length" min={2} max={120} step={1} value={project.seconds} format={(v) => `${v} s`} onChange={(v) => setTexture({ seconds: v })} />
+            <Slider label="Random seed" min={1} max={999} step={1} value={project.seed} onChange={(v) => setTexture({ seed: v })} />
+          </Panel>
+          <Panel
+            title="Advanced · coordination & motion"
+            aside={<Button small active={showAdv} onClick={() => setShowAdv(!showAdv)}>{showAdv ? 'Hide ▴' : 'Show ▾'}</Button>}
+          >
+            {!showAdv && (
+              <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
+                How the streams move together: {project.shared ? 'shared envelopes' : 'independent envelopes'} · perturbation {d2(project.perturbAmount)} · {project.growth} · {project.motion}
+              </span>
+            )}
+            {showAdv && (<>
             <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <input type="checkbox" checked={project.shared} onChange={(e) => setTexture({ shared: e.target.checked })} />
               <span className="label">shared envelopes on all streams</span>
@@ -362,8 +387,7 @@ export function TextureEngine() {
               <span className="label">Motion</span>
               <Select value={project.motion} options={[{ value: 'still', label: 'still' }, { value: 'flow', label: 'flow · laminar' }, { value: 'turbulent', label: 'turbulent' }, { value: 'morph', label: 'laminar → turbulent' }]} onChange={(v) => setTexture({ motion: v as TextureProject['motion'] })} />
             </label>
-            <Slider label="Length" min={2} max={120} step={1} value={project.seconds} format={(v) => `${v} s`} onChange={(v) => setTexture({ seconds: v })} />
-            <Slider label="Random seed" min={1} max={999} step={1} value={project.seed} onChange={(v) => setTexture({ seed: v })} />
+            </>)}
           </Panel>
           <Panel title="Forming">
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
