@@ -77,6 +77,25 @@ export function Sketch({ modeSwitch }: { modeSwitch: React.ReactNode }) {
     setSketch({ nodes: rest, links: sketch.links.filter((l) => l.from !== id && l.to !== id), selNode: null });
   };
 
+  // Delete / Backspace removes the selected card or link (not while typing in a field)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const sk = latest.current.sketch;
+      if (sk.selNode) {
+        e.preventDefault();
+        setSketch({ nodes: sk.nodes.filter((n) => n.id !== sk.selNode), links: sk.links.filter((l) => l.from !== sk.selNode && l.to !== sk.selNode), selNode: null });
+      } else if (sk.selLink) {
+        e.preventDefault();
+        setSketch({ links: sk.links.filter((l) => l.id !== sk.selLink), selLink: null });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   // ---- clicking a node does what the tool says
   const nodeClick = (id: string) => {
     const s = latest.current.sketch;
@@ -331,6 +350,15 @@ export function Sketch({ modeSwitch }: { modeSwitch: React.ReactNode }) {
                   gap: 2,
                 }}
               >
+                <button
+                  className="btn small"
+                  title="remove this card (Delete key also works on the selected card)"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.stopPropagation(); removeNode(n.id); }}
+                  style={{ position: 'absolute', top: 2, right: 2, padding: '0 6px', lineHeight: '16px', zIndex: 2 }}
+                >
+                  ×
+                </button>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span className="label">{s?.kind ?? 'OBJ'}{n.key !== null ? ` · key ${noteName(n.key)}` : ''}</span>
                   <button className="btn small" style={{ padding: '0 6px' }} title="trigger this object and what it sets off" onPointerDown={(e) => e.stopPropagation()} onClick={() => trigger(n.id)}>▶</button>
