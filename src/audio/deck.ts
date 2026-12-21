@@ -119,6 +119,10 @@ export class ScrubDeck implements ExtPlayer {
   speed() {
     return this.vel;
   }
+  /** The deck's own speed slider (without the chain's live Varispeed). */
+  baseSpeed() {
+    return this.baseMotor;
+  }
   /** The motor speed set by the deck's own slider. */
   setMotor(v: number) {
     this.baseMotor = v;

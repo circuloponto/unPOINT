@@ -70,6 +70,11 @@ class Engine {
     return this.ctx;
   }
 
+  /** What reaches the speakers (after master gain and limiter): the thing to record to capture what is heard. */
+  get heard(): AudioNode | null {
+    return this.limiter;
+  }
+
   get input(): AudioNode | null {
     return this.masterGain;
   }

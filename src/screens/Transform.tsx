@@ -29,6 +29,25 @@ async function toBuffer(a: Audio): Promise<AudioBuffer> {
   return b;
 }
 
+/** Applies, offline, what the deck does live at the end of the chain: the endless loop of a region, then the playback speed. */
+function bakeLive(a: Audio, speed: number, loop: { params: Record<string, number | string> } | null): Audio {
+  let out = a;
+  if (loop) {
+    const def = moduleById('loop-region');
+    const total = out.ch[0].length;
+    const st = Math.min(total - 1, Math.round(((loop.params.start as number) / 100) * total));
+    const L = Math.min(Math.round(((loop.params.length as number) / 1000) * out.sr), total - st);
+    const region: Audio = { ch: out.ch.map((d) => d.slice(st, st + L)), sr: out.sr };
+    // the deck keeps looping while you listen: bake the region repeated "Repeats" times, seam-crossfaded
+    out = def ? (def.process({ ...region }, { start: 0, length: (L / out.sr) * 1000, repeats: loop.params.repeats ?? 8, xfade: loop.params.xfade ?? 8 }, { warmth: 0, getAudio: async () => null }) as Audio) : region;
+  }
+  if (Math.abs(speed - 1) > 1e-6) {
+    const vs = moduleById('varispeed');
+    if (vs) out = vs.process(out, { speed }, { warmth: 0, getAudio: async () => null }) as Audio;
+  }
+  return out;
+}
+
 export function Transform() {
   const sound = useApp((s) => s.sounds.find((x) => x.id === s.selectedId));
   const peaks = useApp((s) => (s.selectedId ? s.peaks[s.selectedId] : undefined));
@@ -52,6 +71,8 @@ export function Transform() {
   const palette = useRef<HTMLDivElement>(null);
   /** what is currently on the deck: "src:<id>:<rev>" or "prev:<id>:<rev>:<chain>" */
   const deckKey = useRef('');
+  /** the audio of the current preview, so a commit can reuse exactly what was heard */
+  const previewAudio = useRef<{ key: string; audio: Audio } | null>(null);
 
   // the deck owns the transport while this screen is open
   useEffect(() => {
@@ -151,6 +172,7 @@ export function Transform() {
         const buf = await toBuffer(out);
         if (cancelled) return;
         put(buf);
+        previewAudio.current = { key: `${sound.id}:${audioRev}:${chainKey}:${warmth}`, audio: out };
         deckKey.current = `prev:${sound.id}:${audioRev}:${chainKey}:${warmth}`;
         setPreview({ peaks: computePeaks(buf), duration: buf.duration });
         setPreviewKey(`${sound.id}:${audioRev}:${chainKey}:${warmth}`);
@@ -212,9 +234,10 @@ export function Transform() {
   const toggleRec = async () => {
     if (!sound) return;
     if (!recording) {
-      if (!deck.output) return;
+      const tap = engine.heard ?? deck.output;
+      if (!tap) return;
       const r = new TapRecorder();
-      await r.start(deck.output);
+      await r.start(tap);
       recorder.current = r;
       setRecSeconds(0);
       setRecording(true);
@@ -252,7 +275,15 @@ export function Transform() {
     try {
       const src = await getBuffer(sound.id);
       if (!src) throw new Error('sound not available');
-      const out = await renderChain(bufferToAudio(src), chain, warmth / 100, (_f, label) => setBusy(`rendering ${label}`), ac.signal);
+      // what you hear = the chain up to the live Varispeed / Loop, then the deck's own playback.
+      // Reuse the preview audio if it is current, otherwise render the same head again.
+      const key = `${sound.id}:${audioRev}:${chainKey}:${warmth}`;
+      let out: Audio;
+      if (!live) out = await renderChain(bufferToAudio(src), chain, warmth / 100, (_f, label) => setBusy(`rendering ${label}`), ac.signal); // auto-preview off: nothing was being heard, so render the whole chain
+      else if (head.length > 0 && previewAudio.current?.key === key) out = previewAudio.current.audio;
+      else if (head.length > 0) out = await renderChain(bufferToAudio(src), head, warmth / 100, (_f, label) => setBusy(`rendering ${label}`), ac.signal);
+      else out = bufferToAudio(src);
+      if (live) out = bakeLive(out, rate * deck.baseSpeed(), liveLoop);
       const names = active.map((m) => moduleById(m.moduleId)?.id.replace(/-/g, '_') ?? 'x');
       const s = await addRendered({
         channels: out.ch,
