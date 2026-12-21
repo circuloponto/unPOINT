@@ -41,10 +41,18 @@ export const store = {
   },
   async deleteSound(id: string) {
     const d = await db();
-    await Promise.all([d.delete('sounds', id), d.delete('audio', id), d.delete('peaks', id)]);
+    await Promise.all([d.delete('sounds', id), d.delete('audio', id), d.delete('audio', `orig:${id}`), d.delete('peaks', id)]);
   },
   async saveAudio(id: string, blob: Blob) {
     await (await db()).put('audio', blob, id);
+  },
+  /** the untouched original of a sound that was edited in place; written once, never overwritten */
+  async saveOriginal(id: string, blob: Blob) {
+    const d = await db();
+    if (!(await d.get('audio', `orig:${id}`))) await d.put('audio', blob, `orig:${id}`);
+  },
+  async loadOriginal(id: string) {
+    return (await db()).get('audio', `orig:${id}`);
   },
   async loadAudio(id: string) {
     return (await db()).get('audio', id);

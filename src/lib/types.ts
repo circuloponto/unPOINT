@@ -34,6 +34,10 @@ export interface Sound {
   parents: string[];
   /** how a transformed sound was made: module names with the parameters used */
   recipe?: { module: string; params: Record<string, number | string> }[];
+  /** true when this sound's audio was changed in place and the untouched original is kept (see Restore original) */
+  edited?: boolean;
+  /** the loop region the sound had before it was edited in place */
+  originalLoop?: { start: number; end: number } | null;
   createdAt: number;
 }
 

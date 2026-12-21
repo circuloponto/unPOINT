@@ -5,7 +5,7 @@ import { Button, Chip, Panel } from '../components/ui';
 import { WaveEditor, type Region, type Tool } from '../components/WaveEditor';
 import { secs } from '../lib/format';
 import { confirmDeleteSound } from '../lib/ingest';
-import { trimSound } from '../lib/trim';
+import { restoreOriginal, trimSound } from '../lib/trim';
 import type { PhaseRole, Sound } from '../lib/types';
 import { useApp } from '../state/store';
 import { ScreenFrame } from './ScreenFrame';
@@ -74,8 +74,9 @@ function TrimPanel({
     if (!trim) return;
     if (
       mode === 'replace' &&
+      sound.kind !== 'RAW' &&
       !confirm(
-        `Trim ${sound.name} to ${f2(trim.start)} → ${f2(trim.end)} s?\n\nThe audio outside this region is discarded and this cannot be undone. Use "Save as new" to keep the original.`,
+        `Trim ${sound.name} to ${f2(trim.start)} → ${f2(trim.end)} s?\n\nThe audio outside this region is discarded from this sound, but the untouched original is kept and "Restore original" brings it back.`,
       )
     )
       return;
@@ -84,7 +85,7 @@ function TrimPanel({
     try {
       const id = await trimSound(sound.id, trim.start, trim.end, mode);
       setTrim(null);
-      if (mode === 'copy') useApp.getState().select(id);
+      if (id !== sound.id) useApp.getState().select(id);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'trim failed');
     }
@@ -130,7 +131,10 @@ function TrimPanel({
       </div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <Button disabled={!trim} onClick={audition}>▶ Audition trim</Button>
-        <Button primary disabled={!trim || busy} onClick={() => apply('replace')}>Apply trim</Button>
+        <Button primary disabled={!trim || busy} onClick={() => apply('replace')} title={sound.kind === 'RAW' ? 'raw sounds are never changed: this saves a trimmed copy instead' : 'trims this sound; the original is kept and can be restored'}>{sound.kind === 'RAW' ? 'Apply trim → new copy' : 'Apply trim'}</Button>
+        {sound.edited && (
+          <Button disabled={busy} onClick={async () => { setBusy(true); try { await restoreOriginal(sound.id); } catch (e) { setError(e instanceof Error ? e.message : 'restore failed'); } setBusy(false); }} title="put back the sound exactly as it was before it was trimmed">↺ Restore original</Button>
+        )}
         <Button disabled={!trim || busy} onClick={() => apply('copy')}>Save as new</Button>
       </div>
       {error && <div style={{ color: 'var(--danger)', fontSize: 13 }}>{error}</div>}

@@ -21,6 +21,8 @@ export async function saveSessionFile(): Promise<{ name: string; bytes: number; 
   for (const s of app.sounds) {
     const blob = await db.loadAudio(s.id);
     if (blob) entries.push({ name: `audio/${s.id}.wav`, data: new Uint8Array(await blob.arrayBuffer()) });
+    const orig = s.edited ? await db.loadOriginal(s.id) : undefined;
+    if (orig) entries.push({ name: `original/${s.id}.wav`, data: new Uint8Array(await orig.arrayBuffer()) });
   }
   const zip = makeZip(entries);
   const base = (app.pieceTitle.replace(/[\[\]]/g, '').trim() || 'unpoint').replace(/[^\w.-]+/g, '_');
@@ -51,6 +53,8 @@ export async function loadSessionFile(f: File, onStep: (t: string) => void): Pro
     onStep(`restoring ${++n} of ${file.sounds.length}: ${s.name}`);
     const bytes = zip.get(`audio/${s.id}.wav`);
     await db.saveSound(s);
+    const ob = zip.get(`original/${s.id}.wav`);
+    if (ob) await db.saveOriginal(s.id, new Blob([ob as BlobPart], { type: 'audio/wav' }));
     if (bytes) {
       const blob = new Blob([bytes as BlobPart], { type: 'audio/wav' });
       await db.saveAudio(s.id, blob);
