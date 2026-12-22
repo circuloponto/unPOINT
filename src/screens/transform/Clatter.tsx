@@ -66,7 +66,11 @@ function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
     f.type = kind;
     f.frequency.value = p[0];
     f.Q.value = p[1];
-    return { input: f, output: f, nodes: [f], osc: [], tail: 0.05 };
+    // resonance (Q is in dB for low/high-pass) piles up gain at the cutoff: pull it back
+    const comp = ctx.createGain();
+    comp.gain.value = kind === 'bandpass' ? 1 : Math.pow(10, -(p[1] * 0.75) / 20);
+    f.connect(comp);
+    return { input: f, output: comp, nodes: [f, comp], osc: [], tail: 0.05 };
   }
   if (kind === 'echo') {
     const input = ctx.createGain();
@@ -77,6 +81,8 @@ function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
     d.delayTime.value = p[0];
     fb.gain.value = p[1];
     wet.gain.value = p[2];
+    // the feedback tail adds energy on top of the dry signal: scale by the summed power
+    output.gain.value = 1 / Math.sqrt(1 + (p[2] * p[2]) / Math.max(0.05, 1 - p[1] * p[1]));
     input.connect(output);
     input.connect(d);
     d.connect(fb).connect(d);
@@ -91,7 +97,8 @@ function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
     else { const q = Math.pow(2, p[0]); for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.round(x * q) / q; } }
     w.curve = c;
     const out = ctx.createGain();
-    out.gain.value = 0.5;
+    // heavy drive squares the wave up, so it gets louder as the drive rises
+    out.gain.value = kind === 'distort' ? 0.6 / (1 + 0.14 * p[0]) : 0.5;
     w.connect(out);
     return { input: w, output: out, nodes: [w, out], osc: [], tail: 0.05 };
   }
@@ -157,6 +164,14 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   src.connect(g);
   let node: AudioNode = g;
   for (const f of chain) { node.connect(f.input); node = f.output; }
+  // stacked effects can still add up: a fast limiter catches whatever the per-effect compensation misses
+  const guard = ctx.createDynamicsCompressor();
+  guard.threshold.value = -4;
+  guard.knee.value = 3;
+  guard.ratio.value = 20;
+  guard.attack.value = 0.002;
+  guard.release.value = 0.08;
+  if (chain.length > 1) { node.connect(guard); node = guard; }
   node.connect(pan);
   pan.connect(dg).connect(dry);
   pan.connect(send).connect(wetIn);
@@ -164,7 +179,7 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   oscs.forEach((o) => o.stop(when + plan.dur + plan.tail + 0.1));
   if (plan.sliced) src.start(when, plan.off, plan.span);
   else src.start(when);
-  return { src, oscs, nodes: [src, g, pan, dg, send, ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
+  return { src, oscs, nodes: [src, g, pan, dg, send, guard, ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
 }
 
 /** the shape of the reverb: how long it lasts, how fast highs and lows die away, early reflections, and the tone of its return */
