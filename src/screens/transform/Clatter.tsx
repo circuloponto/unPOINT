@@ -270,6 +270,25 @@ function setRevEq(eq: RevEq, p: RevP, ctx: BaseAudioContext) {
   lp.Q.value = 0.6;
 }
 
+/** master band-pass over everything Clatter makes (sounds and reverb): two high-pass and two low-pass stages, 24 dB per octave each side */
+interface Band { input: AudioNode; nodes: BiquadFilterNode[] }
+interface BandP { on: boolean; f: number; w: number }
+function makeBand(ctx: BaseAudioContext, dest: AudioNode, p: BandP): Band {
+  const input = ctx.createGain();
+  const mk = (type: BiquadFilterType) => { const f = ctx.createBiquadFilter(); f.type = type; f.Q.value = 0.707; return f; };
+  const nodes = [mk('highpass'), mk('highpass'), mk('lowpass'), mk('lowpass')];
+  input.connect(nodes[0]).connect(nodes[1]).connect(nodes[2]).connect(nodes[3]).connect(dest);
+  const b = { input, nodes };
+  setBand(b, p, ctx, true);
+  return b;
+}
+function setBand(b: Band, p: BandP, ctx: BaseAudioContext, now = false) {
+  const lo = p.on ? p.f / Math.pow(2, p.w / 2) : 10;
+  const hi = p.on ? Math.min(ctx.sampleRate * 0.45, p.f * Math.pow(2, p.w / 2)) : Math.min(ctx.sampleRate * 0.45, 22000);
+  const t = ctx.currentTime;
+  b.nodes.forEach((n, i) => { const v = i < 2 ? lo : hi; if (now) n.frequency.value = v; else n.frequency.setTargetAtTime(v, t, 0.03); });
+}
+
 // ---- every Transform processor can be drawn at random, with random settings, and baked into the sound before it plays
 const UNIQUE: ModuleDef[] = [...new Map(MODULES.map((m) => [m.id, m])).values()].filter((m) => !m.id.startsWith('cdp-'));
 const TAB_LABEL = (t: PaletteTab) => TABS.find((x) => x.id === t)?.label ?? t;
@@ -334,6 +353,9 @@ export function ClatterView() {
   const [sliceMin, setSliceMin] = useState(60);
   const [sliceMax, setSliceMax] = useState(600);
   const [fadeOn, setFadeOn] = useState(false);
+  const [bandOn, setBandOn] = useState(false);
+  const [bandF, setBandF] = useState(1200);
+  const [bandW, setBandW] = useState(3);
   const [fadeMin, setFadeMin] = useState(5);
   const [fadeMax, setFadeMax] = useState(120);
   const [fxOn, setFxOn] = useState<Record<Fx, boolean>>({ lowpass: true, highpass: true, bandpass: true, echo: true, distort: true, crush: true, tremolo: true, ring: true });
@@ -363,6 +385,7 @@ export function ClatterView() {
   const rec = useRef<TapRecorder | null>(null);
   const voices = useRef(0);
   const live = useRef(new Set<AudioBufferSourceNode>());
+  const band = useRef<Band | null>(null);
   const reverb = useRef<{ conv: ConvolverNode; sig: string; ir: AudioBuffer; eq: RevEq } | null>(null);
   const events = useRef<Ev[]>([]);
   const bad = useRef(new Set<string>());
@@ -370,8 +393,8 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -402,12 +425,24 @@ export function ClatterView() {
     setMsg({ text: `bank ${bank}: added ${out.length} library sounds` });
   };
 
+  /** the master band-pass everything is routed through */
+  const getBand = (ctx: AudioContext) => {
+    const l = L.current;
+    const p = { on: l.bandOn, f: l.bandF, w: l.bandW };
+    if (!band.current) band.current = makeBand(ctx, engine.input ?? ctx.destination, p);
+    else setBand(band.current, p, ctx);
+    return band.current;
+  };
+  useEffect(() => {
+    if (band.current) getBand(band.current.input.context as AudioContext);
+  }, [bandOn, bandF, bandW]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const getReverb = (ctx: AudioContext) => {
     const p = L.current.rev;
     const sig = revSig(p);
     if (!reverb.current) {
       const conv = ctx.createConvolver();
-      const eq = makeRevEq(ctx, p, engine.input ?? ctx.destination);
+      const eq = makeRevEq(ctx, p, getBand(ctx).input);
       conv.connect(eq.input);
       const ir = makeIr(ctx, p);
       conv.buffer = ir;
@@ -543,7 +578,7 @@ export function ClatterView() {
     if (L.current.modChance > 0 && Math.random() * 100 < L.current.modChance) plan = await bake(plan);
     const ctx = await engine.ensure();
     const t0 = ctx.currentTime + 0.004;
-    const dest = engine.input ?? ctx.destination;
+    const dest = getBand(ctx).input;
     const conv = getReverb(ctx);
     const v = playPlan(ctx, plan, t0, dest, conv);
     if (recStart.current !== null) events.current.push({ t: Math.max(0, t0 - recStart.current), plan });
@@ -584,6 +619,7 @@ export function ClatterView() {
     for (const n of [...live.current]) { try { n.stop(); } catch { /* already stopped */ } }
     live.current.clear();
     if (reverb.current) { reverb.current.conv.disconnect(); reverb.current.eq.nodes.forEach((n) => n.disconnect()); reverb.current = null; }
+    if (band.current) { band.current.input.disconnect(); band.current.nodes.forEach((n) => n.disconnect()); band.current = null; }
     deck.release();
     deck.pause();
   };
@@ -643,12 +679,13 @@ export function ClatterView() {
       const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects'];
       const render = async (items: { t: number; plan: Plan }[], seconds: number) => {
         const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
-        let wetIn: AudioNode = oc.destination;
-        if (withReverb) { const cv = oc.createConvolver(); cv.buffer = ir; const eq = makeRevEq(oc, revP, oc.destination); cv.connect(eq.input); wetIn = cv; }
+        const bus = makeBand(oc, oc.destination, { on: L.current.bandOn, f: L.current.bandF, w: L.current.bandW }).input;
+        let wetIn: AudioNode = bus;
+        if (withReverb) { const cv = oc.createConvolver(); cv.buffer = ir; const eq = makeRevEq(oc, revP, bus); cv.connect(eq.input); wetIn = cv; }
         const none = oc.createGain();
         none.gain.value = 0;
-        none.connect(oc.destination);
-        for (const it of items) playPlan(oc, it.plan, it.t, oc.destination, withReverb ? wetIn : none);
+        none.connect(bus);
+        for (const it of items) playPlan(oc, it.plan, it.t, bus, withReverb ? wetIn : none);
         const out = await oc.startRendering();
         return Array.from({ length: 2 }, (_, c) => out.getChannelData(c));
       };
@@ -762,6 +799,11 @@ export function ClatterView() {
             <Slider label="Timing looseness" value={loose} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setLoose} />
             <Slider label="Share drawn from bank Q (when both are loaded)" value={mix} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setMix} />
             <Slider label="Maximum overlapping sounds" value={maxVoices} min={1} max={64} step={1} onChange={setMaxVoices} />
+          </Panel>
+          <Panel title="Band-pass on everything" aside={<Button small active={bandOn} onClick={() => setBandOn(!bandOn)}>{bandOn ? 'on' : 'off'}</Button>}>
+            <Slider label="Centre frequency" value={Math.round(Math.log2(bandF / 40) * 100)} min={0} max={Math.round(Math.log2(16000 / 40) * 100)} step={1} format={() => `${bandF >= 1000 ? (bandF / 1000).toFixed(2) + ' kHz' : Math.round(bandF) + ' Hz'}`} onChange={(v) => setBandF(40 * Math.pow(2, v / 100))} />
+            <Slider label="Width" value={bandW} min={0.2} max={8} step={0.05} format={(v) => `${v.toFixed(2)} oct`} onChange={setBandW} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>One band-pass over the whole output: every sound and the reverb pass through it, and it moves while you play. Narrow it to hear only a slice of the spectrum. It is also applied to the DAW export.</span>
           </Panel>
           <Panel title="Fade of each sound" aside={<Button small active={fadeOn} onClick={() => setFadeOn(!fadeOn)}>{fadeOn ? 'on' : 'off: short default'}</Button>}>
             <Slider label="Shortest fade (in and out)" value={fadeMin} min={1} max={2000} step={1} format={(v) => `${v} ms`} onChange={(v) => { setFadeMin(v); if (v > fadeMax) setFadeMax(v); }} />
