@@ -1,0 +1,41 @@
+# Clatter Sonic Memory — Stage 1 audit (no code changed)
+
+Verified against the current source, branch `clatter-sonic-memory`, from main at `3f6fc44`.
+
+## Where things live (all in `src/screens/transform/Clatter.tsx`)
+
+| Concern | Current state |
+|---|---|
+| Sources | `Item { name, buf, peak, rms }`, held in `banks {P, Q}` (React state). Items from uploaded folders have **no id**. Items added from the library (`addFromLibrary`, ~l.421) are decoded copies and **drop the library sound id** — only the file name survives. |
+| Selection | `draw(y)` (~l.440): picks bank P/Q by the `mix` slider, then a uniform random Item. Fully independent per event. No history anywhere. |
+| Randomisation | `draw` also rolls pitch, portion (off/span), trajectory, reverb amount, level/tame, fade in/out, FX chain; `bake()` may replace the item with a Transform-processed buffer (`mods`). All stored as numbers in `Plan`. |
+| Plan | `Plan` = every random choice for one sound. `Ev { t, plan }`. Plan has **no event id, parent, generation or family**. |
+| Playback | `trigger()` → `draw` → optional `bake` → `playPlan(ctx, plan, when, dry, wetIn)`. Same `playPlan` is used by the offline stem export. |
+| Scheduling | Not a scheduler: a `setTimeout` loop (`rate` ± `loose`) calls `trigger()`; events are decided at the moment they play. There is no future event list. |
+| Recording | `recStart` + `events.current: Ev[]` (React ref, in memory only). "Record performance" → `addRendered({ parents: [], tags: [], recipe: [{module:'Clatter (played)'...}] })`. **Parents are empty**: the saved take has no ancestry. Events are lost on reload; they only live for stem export. |
+| Export | `exportStems` re-renders `events.current` via `playPlan`; writes `sounds.csv` (file,start,source name,semis,traj,reverb,tamed,effects). No ids/relationships. |
+| Lineage model | `Sound.parents: string[]` (library ids) and `Sound.recipe`; `Sound.tags: string[]`. No family field, no event concept. |
+
+## Consequences for the brief
+
+1. **Event-count recurrence is feasible without a new scheduler.** Because events are decided at trigger time, "return after N..M intervening events" is a history list plus a pending list checked inside `draw`: when an event becomes eligible and the probability roll passes, `draw` is told to reuse that identity instead of picking at random. No future-time scheduling needed; "not beyond the end" is moot in live mode (there is no composition end) and only matters if a length is added.
+2. **Source ids must be added.** `Item` needs `sourceId` (library id when known, otherwise a stable id made at load, e.g. `file:<bank>:<name>:<size>`), otherwise "preserve the original source ID" cannot be satisfied for folders.
+3. **Families:** the lightest fit is a `family:<name>` entry in the existing `Sound.tags` for library sounds, plus an in-memory family map for dropped files. Avoids a new library subsystem or a schema change. Assignment UI = a small chip row in the existing Clatter library picker. (Decision needed: see below.)
+4. **Event metadata** (`id, identity, parentEventId, generation, relation, transformation`) is added to `Plan` — which survives into `events.current` and export automatically — and written as extra CSV columns. The saved library take can set `parents` to the distinct source library ids (so the existing lineage tree works) and put the event list in `recipe`/notes. Per-event full history is **not** persisted in the library today; keeping it across reloads would need a new stored field (affects saved data → confirm first).
+5. **Behaviours map onto existing code:** echo = small pitch/offset/pan deltas around the parent Plan; mutation = larger deltas, optional reverse/slice, optionally re-`bake`; distant relative = pick another Item with the same family. No new DSP.
+6. **High-level controls vs existing ones.** Proposed grouping (the existing sliders stay, moved under "Advanced", and the three controls scale their ranges, never overwrite them):
+   - **Variation** scales: pitch range, portion length spread, reverb min–max spread, fade spread, tame chance, FX chance/length, trajectory variety.
+   - **Identity** scales how much of the *parent's* Plan is inherited on a recurrence (source/family, level, portion offset, pitch, FX chain, pan kind) and the size of the deltas applied to it. Independent of Variation (high+high = large deltas on some axes, parent's source and character kept on others).
+   - **Recurrence** = probability that an eligible past identity returns, with min/max intervening events, max depth, max pending.
+   Stay independent: fade, band-pass, reverb preset/EQ, level matching, voice cap, bank mix, trigger rate/looseness, baked Transform palette.
+7. **Mode switch** `Independent | Memory`, default Independent, is trivial and backward compatible (no saved Clatter config exists today — all Clatter state is component state).
+8. **Visual feedback:** a compact event list under the performance panel (time, source, family, ●first / ↺echo / ≈mutation / ◇relative, parent #, generation), built from the stored `Plan` metadata.
+
+## Conflict with the brief (needs a decision)
+
+Stage 7 asks me to run `tsc`, the production build and browser tests. The standing rule for this project is that **I never run tests, builds, type-checks or the app; Nuno tests**. I will follow the project rule, so every stage ships with a "How to check" list, and nothing is reported as verified.
+
+## Questions before Stage 2
+
+- Family storage: `family:<name>` tags on library sounds (+ in-memory for dropped files) — OK?
+- Persisting the memory/event list into the library on "Record performance": minimal (set `parents` + summarise in recipe) or add a new stored field?
