@@ -37,6 +37,8 @@ function measure(buf: AudioBuffer) {
   }
   return { peak, rms: Math.sqrt(sum / Math.max(1, n)) };
 }
+/** a family is a `family:<name>` tag on a library sound */
+const famOf = (tags: string[]) => tags.find((t) => t.startsWith('family:'))?.slice(7);
 const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
 
 type Fx = 'lowpass' | 'highpass' | 'bandpass' | 'echo' | 'distort' | 'crush' | 'tremolo' | 'ring';
@@ -361,6 +363,8 @@ export function ClatterView() {
   const [sliceMin, setSliceMin] = useState(60);
   const [sliceMax, setSliceMax] = useState(600);
   const [fadeOn, setFadeOn] = useState(false);
+  const [famName, setFamName] = useState('');
+  const [famOnly, setFamOnly] = useState('');
   const [bandOn, setBandOn] = useState(false);
   const [bandF, setBandF] = useState(1200);
   const [bandW, setBandW] = useState(3);
@@ -402,8 +406,8 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -427,7 +431,7 @@ export function ClatterView() {
     for (let i = 0; i < chosen.length; i++) {
       setLoading(`bank ${bank}: loading ${i + 1} / ${chosen.length}`);
       const buf = await getBuffer(chosen[i].id);
-      if (buf) out.push({ name: chosen[i].name, buf, sourceId: chosen[i].id, ...measure(buf) });
+      if (buf) out.push({ name: chosen[i].name, buf, sourceId: chosen[i].id, familyId: famOf(chosen[i].tags), ...measure(buf) });
     }
     setLoading(null);
     setBanks((b) => ({ ...b, [bank]: [...b[bank], ...out] }));
@@ -478,8 +482,13 @@ export function ClatterView() {
     const hasP = l.banks.P.length > 0;
     const hasQ = l.banks.Q.length > 0;
     if (!hasP && !hasQ) return null;
-    const pickQ = hasQ && (!hasP || Math.random() * 100 < l.mix);
-    const bank = pickQ ? l.banks.Q : l.banks.P;
+    // optionally only draw sounds of one family (all sounds when none is chosen)
+    const inFam = (i: Item) => !l.famOnly || i.familyId === l.famOnly;
+    const poolP = l.banks.P.filter(inFam);
+    const poolQ = l.banks.Q.filter(inFam);
+    if (!poolP.length && !poolQ.length) return null;
+    const pickQ = poolQ.length > 0 && (!poolP.length || Math.random() * 100 < l.mix);
+    const bank = pickQ ? poolQ : poolP;
     const item = bank[Math.floor(Math.random() * bank.length)];
     const semis = l.pitchOn ? (Math.random() * 2 - 1) * l.pitch : 0;
     const rateX = Math.pow(2, semis / 12);
@@ -739,6 +748,29 @@ export function ClatterView() {
     setExporting(null);
   };
 
+  /** gives the matching bank sounds a family (empty name clears it); library sounds also get the tag in the library */
+  const assignFamily = (match: (i: Item) => boolean, libIds: string[] = []) => {
+    const name = famName.trim();
+    const ids = new Set(libIds);
+    for (const b of ['P', 'Q'] as const) for (const i of banks[b]) if (match(i) && sounds.some((x) => x.id === i.sourceId)) ids.add(i.sourceId);
+    for (const id of ids) {
+      const x = sounds.find((y) => y.id === id);
+      if (!x) continue;
+      const tags = x.tags.filter((t) => !t.startsWith('family:'));
+      if (name) tags.push(`family:${name}`);
+      useApp.getState().updateSound(id, { tags });
+    }
+    setBanks((bk) => ({
+      P: bk.P.map((i) => (match(i) || ids.has(i.sourceId) ? { ...i, familyId: name || undefined } : i)),
+      Q: bk.Q.map((i) => (match(i) || ids.has(i.sourceId) ? { ...i, familyId: name || undefined } : i)),
+    }));
+    setFamOnly('');
+    setMsg({ text: name ? `family "${name}" assigned` : 'family cleared' });
+  };
+  const famCounts = new Map<string, number>();
+  for (const i of [...banks.P, ...banks.Q]) if (i.familyId) famCounts.set(i.familyId, (famCounts.get(i.familyId) ?? 0) + 1);
+  const libFams = [...new Set(sounds.map((x) => famOf(x.tags)).filter((f): f is string => !!f))];
+
   const bankPanel = (b: 'P' | 'Q') => (
     <Panel title={`Bank ${b} · ${banks[b].length} sounds`} aside={<Button small onClick={() => setBanks((x) => ({ ...x, [b]: [] }))}>Clear</Button>}>
       <label style={{ display: 'inline-block' }}>
@@ -804,6 +836,24 @@ export function ClatterView() {
           </Panel>
           {bankPanel('P')}
           {bankPanel('Q')}
+          <Panel title="Sound families" aside={<span className="label">{famCounts.size} in the banks</span>}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <input list="clatter-fams" value={famName} onChange={(e) => setFamName(e.target.value)} placeholder="family name (empty = clear)" style={{ background: '#000', color: 'var(--text)', border: '1px solid var(--line-strong)', padding: '4px 8px' }} />
+              <datalist id="clatter-fams">{[...new Set([...famCounts.keys(), ...libFams])].map((f) => <option key={f} value={f} />)}</datalist>
+              <Button small onClick={() => assignFamily((i) => banks.P.includes(i))}>→ all of bank P</Button>
+              <Button small onClick={() => assignFamily((i) => banks.Q.includes(i))}>→ all of bank Q</Button>
+              <Button small onClick={() => assignFamily(() => false, [...picked])} title="tags the ticked library sounds, whether or not they are in a bank">→ ticked library sounds ({picked.size})</Button>
+            </div>
+            <div style={{ fontSize: 12, lineHeight: 1.6 }}>{[...famCounts].map(([f, n]) => `${f} · ${n}`).join('   ') || 'no families yet'}</div>
+            <label style={{ fontSize: 12 }}>
+              Draw sounds from{' '}
+              <select value={famOnly} onChange={(e) => setFamOnly(e.target.value)} style={{ background: '#000', color: 'var(--text)', border: '1px solid var(--line-strong)', padding: '4px 8px' }}>
+                <option value="">all sounds</option>
+                {[...famCounts].map(([f, n]) => <option key={f} value={f}>family: {f} ({n})</option>)}
+              </select>
+            </label>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A family groups sounds that belong together (metal hits, water, clicks…). Library sounds keep it as a "family:name" tag, so it is remembered; sounds dropped from a folder keep it only until you leave. Choosing a family above restricts the random draw to it. Families are what the Memory mode will use to bring related sounds back.</span>
+          </Panel>
           <Panel title="Triggering">
             <Slider label="Triggers per second" value={rate} min={0.2} max={40} step={0.1} format={(v) => `${v}/s`} onChange={setRate} />
             <Slider label="Timing looseness" value={loose} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setLoose} />

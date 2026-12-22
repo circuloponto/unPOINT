@@ -46,3 +46,12 @@ Stage 7 asks me to run `tsc`, the production build and browser tests. The standi
 - `Plan` now has `eid`, `parent?`, `gen`, `relation` (`first | echo | mutation | relative`). All events are currently `first`/gen 0; Memory mode will fill the rest in Stage 4.
 - Stem-export `sounds.csv` gained columns: `event_id, source_id, family, parent_event, generation, relation`.
 - Unchanged: library data, saved lineage, scheduling, all audio behaviour.
+
+## Stage 3 — done (sound families)
+
+Decisions: family = `family:<name>` tag on a library sound (no new storage format); dropped-folder sounds keep their family only in memory.
+
+- `Item.familyId` is read from the library tag when a library sound is added to a bank, and set by the new **Sound families** panel in Clatter: name field → "all of bank P / Q" or "ticked library sounds". Library sounds also get/lose the tag in the library. An empty name clears the family.
+- "Draw sounds from: all sounds | family X" restricts the random draw to one family (default: all, so existing behaviour is unchanged).
+- Event source id and family are already in each event (`sounds.csv`).
+- Not done yet: family-based recurrence (Stage 4).
