@@ -55,3 +55,12 @@ Decisions: family = `family:<name>` tag on a library sound (no new storage forma
 - "Draw sounds from: all sounds | family X" restricts the random draw to one family (default: all, so existing behaviour is unchanged).
 - Event source id and family are already in each event (`sounds.csv`).
 - Not done yet: family-based recurrence (Stage 4).
+
+## Compose from a Clatter export (added on request, outside the stages)
+
+- `src/lib/roles.ts`: `analyse` measures a sound's envelope (active duration, onset ms, peak position, tail/head ratio, peak dB); `roleFrom` turns that into attack / continuation / ending; `parseCsv` reads sounds.csv.
+- Clatter's "one file per sound" export writes those measurements into `sounds.csv` (`dur_s, onset_ms, peak_pos, tail_ratio, peak_db, role, portion_start_pct, portion_end_pct`), measured on the sound itself without the reverb tail. Packed-track exports leave the measurement columns empty.
+- Compose → Auto: drop the export folder with its csv. Roles come from the csv measurements (so thresholds can be changed later without re-exporting); without them the audio is measured. Family, event id, parent event and source id are read too.
+- "Build new sound objects": attack + up to N continuations + ending, crossfaded, with related parts (descendant > same source > same family) preferred; saved as OBJ with parents/family tag.
+- "Compose in phrases": Auto places phrases instead of single sounds.
+- "Save the parts, marked by role": dropped sounds go to the library with `phaseRole`, which Build already uses.

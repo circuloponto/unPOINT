@@ -15,6 +15,8 @@ import type { Audio, ModuleDef, PaletteTab, Values } from '../../dsp/types';
 import { TABS } from './Palette';
 import { save } from '../../lib/exportSounds';
 import { addRendered } from '../../lib/ingest';
+import { analyse, roleFrom } from '../../lib/roles';
+import type { Feat } from '../../lib/roles';
 import { makeZip } from '../../lib/zip';
 import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
@@ -694,7 +696,7 @@ export function ClatterView() {
       const lenOf = (pl: Plan) => pl.dur + pl.tail + (withReverb && pl.wet > 0 ? revT : 0) + 0.1;
       const ir = reverb.current && reverb.current.sig === revSig(revP) ? reverb.current.ir : makeIr(ctx0, revP);
       const files: { name: string; data: Uint8Array }[] = [];
-      const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects,event_id,source_id,family,parent_event,generation,relation'];
+      const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects,event_id,source_id,family,parent_event,generation,relation,dur_s,onset_ms,peak_pos,tail_ratio,peak_db,role,portion_start_pct,portion_end_pct'];
       const render = async (items: { t: number; plan: Plan }[], seconds: number) => {
         const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
         const bus = makeBand(oc, oc.destination, { on: L.current.bandOn, f: L.current.bandF, w: L.current.bandW }).input;
@@ -710,14 +712,25 @@ export function ClatterView() {
       const wav = async (ch: Float32Array[], title: string) => new Uint8Array(await encodeWav(ch, sr, [], { bits, info: { INAM: title, ISFT: 'unPOINT' } }).arrayBuffer());
       const clean = (n: string) => n.replace(/\.[^.]+$/, '').replace(/[^\w-]+/g, '_').slice(0, 40);
       const relCols = (pl: Plan) => [pl.eid, pl.item.sourceId, pl.item.familyId ?? '', pl.parent ?? '', pl.gen, pl.relation].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',');
+      /** envelope measurements that let Compose tell an attack from a continuation or an ending; only measured when the sound has its own file */
+      const featCols = (pl: Plan, f: Feat | null) => {
+        const tot = Math.max(1e-6, pl.item.buf.duration);
+        const a = pl.sliced ? (pl.off / tot) * 100 : 0;
+        const b = pl.sliced ? ((pl.off + pl.span) / tot) * 100 : 100;
+        const m = f ? [f.dur.toFixed(3), f.onsetMs.toFixed(0), f.peakPos.toFixed(3), f.tailRatio.toFixed(3), f.peakDb.toFixed(1), roleFrom(f)] : ['', '', '', '', '', ''];
+        return [...m, a.toFixed(1), b.toFixed(1)].join(',');
+      };
       const fxText = (pl: Plan) => [...pl.mods, ...pl.fx.map((f) => f.text)].join(' > ');
       if (exportMode === 'each') {
         for (let i = 0; i < evs.length; i++) {
           setExporting(`rendering ${i + 1} / ${evs.length}`);
           const e = evs[i];
           const name = `${String(i + 1).padStart(3, '0')}_t${e.t.toFixed(3)}s_${clean(e.plan.item.name)}.wav`;
-          files.push({ name, data: await wav(await render([{ t: 0, plan: e.plan }], lenOf(e.plan)), name) });
-          csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)}`);
+          const ch = await render([{ t: 0, plan: e.plan }], lenOf(e.plan));
+          // measured on the sound itself, not on the reverb tail that follows it
+          const feat = analyse(ch.map((c) => c.subarray(0, Math.min(c.length, Math.ceil((e.plan.dur + 0.05) * sr)))), sr);
+          files.push({ name, data: await wav(ch, name) });
+          csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, feat)}`);
         }
       } else {
         // greedy packing: a sound goes on the first track that is free at its start; when all tracks are busy it joins the one that frees up first
@@ -736,7 +749,7 @@ export function ClatterView() {
           setExporting(`rendering track ${i + 1} / ${tracks.length}`);
           const name = `track_${String(i + 1).padStart(2, '0')}.wav`;
           files.push({ name, data: await wav(await render(tracks[i].items.map((e) => ({ t: e.t, plan: e.plan })), end), name) });
-          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)}`);
+          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, null)}`);
         }
       }
       files.push({ name: 'sounds.csv', data: new TextEncoder().encode(csv.join('\n')) });

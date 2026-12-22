@@ -10,6 +10,8 @@ import { engine } from '../../audio/engine';
 import { Button, Panel, Slider } from '../../components/ui';
 import { save } from '../../lib/exportSounds';
 import { addRendered } from '../../lib/ingest';
+import { analyse, parseCsv, roleFrom } from '../../lib/roles';
+import type { PhaseRole } from '../../lib/types';
 import { encodeWav } from '../../lib/wav';
 import { makeZip } from '../../lib/zip';
 import { getBuffer } from '../../audio/buffers';
@@ -26,7 +28,9 @@ const FORMS: [Form, string, string][] = [
   ['sections', 'sections', 'random sections, some busy, some nearly empty'],
 ];
 const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
-interface Obj { name: string; buf: AudioBuffer; rms: number; peak: number; rev?: AudioBuffer }
+/** `role`, `fam`, `eid`, `parent`, `srcId` and `rel` come from a Clatter export's sounds.csv, when one was dropped with the sounds */
+interface Obj { name: string; buf: AudioBuffer; rms: number; peak: number; rev?: AudioBuffer; role?: PhaseRole; fam?: string; eid?: string; parent?: string; srcId?: string; rel?: string; dropped?: boolean }
+const ROLES: [PhaseRole, string][] = [['attack', 'attack'], ['continuation', 'continuation'], ['ending', 'ending']];
 interface Ev { t: number; obj: Obj; rate: number; reverse: boolean; dur: number; span: number; gain: number; curve: Float32Array; wet: number }
 
 function measure(b: AudioBuffer) {
@@ -80,6 +84,27 @@ function densityAt(form: Form, u: number, secs: number[]): number {
   return 1;
 }
 
+/** the attack with the continuations and the ending that follow it; with `coherent` the parts that are related to the attack in the csv (a descendant, the same source, the same family) are chosen first */
+function partsFor(r: () => number, pool: Obj[], atk: Obj, maxCont: number, coherent: boolean): Obj[] {
+  const used = new Set<Obj>([atk]);
+  const rank = (o: Obj) => (atk.eid && o.parent === atk.eid ? 4 : 0) + (atk.srcId && o.srcId === atk.srcId ? 2 : 0) + (atk.fam && o.fam === atk.fam ? 1 : 0);
+  const pick = (role: PhaseRole) => {
+    const c = pool.filter((o) => o.role === role && !used.has(o));
+    if (!c.length) return null;
+    let best = c;
+    if (coherent) { const mx = Math.max(...c.map(rank)); if (mx > 0) best = c.filter((o) => rank(o) === mx); }
+    const o = best[Math.floor(r() * best.length)];
+    used.add(o);
+    return o;
+  };
+  const parts = [atk];
+  const nc = Math.floor(r() * (maxCont + 1));
+  for (let i = 0; i < nc; i++) { const o = pick('continuation'); if (o) parts.push(o); }
+  const e = pick('ending');
+  if (e) parts.push(e);
+  return parts;
+}
+
 export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const sounds = useApp((s) => s.sounds);
   const selectedId = useApp((s) => s.selectedId);
@@ -111,34 +136,63 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const [bits, setBits] = useState<16 | 24 | 32>(24);
   const [exportMode, setExportMode] = useState<'each' | 'tracks'>('tracks');
   const [maxTracks, setMaxTracks] = useState(12);
+  const [phrases, setPhrases] = useState(false);
+  const [maxCont, setMaxCont] = useState(2);
+  const [coherent, setCoherent] = useState(true);
+  const [overlapMs, setOverlapMs] = useState(120);
+  const [nObjects, setNObjects] = useState(12);
   const src = useRef<AudioBufferSourceNode | null>(null);
 
-  const addBuffers = (items: { name: string; buf: AudioBuffer }[]) =>
-    setPool((p) => [...p, ...items.map((i) => ({ name: i.name, buf: i.buf, ...measure(i.buf) }))]);
+  const addObjs = (items: Obj[]) => setPool((p) => [...p, ...items]);
 
+  /** reads the sounds, and a Clatter sounds.csv when one is among them: its measurements say which sound is an attack, a continuation or an ending */
   const loadFiles = async (files: File[]) => {
     const list = files.filter((f) => AUDIO.test(f.name) || f.type.startsWith('audio/')).sort((a, b) => a.name.localeCompare(b.name));
     if (!list.length) { setMsg({ text: 'no audio files found', error: true }); return; }
-    const out: { name: string; buf: AudioBuffer }[] = [];
+    const csvFile = files.find((f) => /\.csv$/i.test(f.name) && /sounds/i.test(f.name)) ?? files.find((f) => /\.csv$/i.test(f.name));
+    const rows = new Map<string, Record<string, string>>();
+    if (csvFile) for (const r of parseCsv(await csvFile.text())) if (r.file) rows.set(r.file, r);
+    const out: Obj[] = [];
     let bad = 0;
+    let fromCsv = 0;
     for (let i = 0; i < list.length; i++) {
       setLoading(`decoding ${i + 1} / ${list.length}`);
-      try { out.push({ name: list[i].name.replace(/\.[^.]+$/, ''), buf: await decodeBlob(list[i]) }); } catch { bad++; }
+      try {
+        const buf = await decodeBlob(list[i]);
+        const row = rows.get(list[i].name);
+        const o: Obj = { name: list[i].name.replace(/\.[^.]+$/, ''), buf, ...measure(buf), dropped: true };
+        if (row) {
+          o.fam = row.family || undefined;
+          o.eid = row.event_id || undefined;
+          o.parent = row.parent_event || undefined;
+          o.srcId = row.source_id || undefined;
+          o.rel = row.relation || undefined;
+        }
+        // the csv's measurements decide the role; without them the audio itself is measured
+        const num = (k: string) => (row && row[k] !== undefined && row[k] !== '' ? Number(row[k]) : NaN);
+        const f = { dur: num('dur_s'), onsetMs: num('onset_ms'), peakPos: num('peak_pos'), tailRatio: num('tail_ratio'), peakDb: num('peak_db') };
+        if (Object.values(f).every((v) => Number.isFinite(v))) { o.role = roleFrom(f); fromCsv++; }
+        else { const m = analyse(Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c)), buf.sampleRate); if (m) o.role = roleFrom(m); }
+        out.push(o);
+      } catch { bad++; }
     }
     setLoading(null);
-    addBuffers(out);
-    setMsg({ text: `added ${out.length} sounds to the pool${bad ? `, ${bad} could not be decoded` : ''}` });
+    addObjs(out);
+    setMsg({ text: `added ${out.length} sounds to the pool${csvFile ? ` · read ${csvFile.name}, roles from its measurements for ${fromCsv}` : ''}${bad ? ` · ${bad} could not be decoded` : ''}` });
   };
   const fromLibrary = async (ids: string[]) => {
-    const out: { name: string; buf: AudioBuffer }[] = [];
+    const out: Obj[] = [];
     for (let i = 0; i < ids.length; i++) {
       setLoading(`loading ${i + 1} / ${ids.length}`);
       const b = await getBuffer(ids[i]);
       const s = sounds.find((x) => x.id === ids[i]);
-      if (b && s) out.push({ name: s.name, buf: b });
+      if (b && s) {
+        const m = analyse(Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c)), b.sampleRate);
+        out.push({ name: s.name, buf: b, ...measure(b), srcId: s.id, fam: s.tags.find((t) => t.startsWith('family:'))?.slice(7), role: s.phaseRole ?? (m ? roleFrom(m) : undefined) });
+      }
     }
     setLoading(null);
-    addBuffers(out);
+    addObjs(out);
     setMsg({ text: `added ${out.length} library sounds to the pool` });
   };
 
@@ -158,29 +212,40 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
     let t = r() * 1.5;
     let guard = 0;
     while (t < seconds && guard++ < 20000) {
-      if (!bag.length) bag = [...pool].sort(() => r() - 0.5);
-      const obj = bag.pop()!;
+      // phrase mode: every event is an attack that carries on into continuations and an ending, as one object
+      const atkPool = phrases ? pool.filter((o) => o.role === 'attack') : [];
+      const phrase = atkPool.length > 0;
+      if (!bag.length) bag = [...(phrase ? atkPool : pool)].sort(() => r() - 0.5);
+      const first = bag.pop()!;
+      const parts = phrase ? partsFor(r, pool, first, maxCont, coherent) : [first];
       active.splice(0, active.length, ...active.filter((e) => e > t));
       const rate = pitchOn ? Math.pow(2, ((r() * 2 - 1) * pitch) / 12) : 1;
-      const reverse = r() * 100 < reverseP;
-      const cap = maxObj > 0 ? Math.min(obj.buf.duration, maxObj) : obj.buf.duration;
-      const dur = cap / rate;
+      const reverse = !phrase && r() * 100 < reverseP;
+      const tameDb = r() * tame;
+      const kind = r() * 100 < panMove ? Math.floor(r() * 5) : 5;
+      const curve = new Float32Array(96);
+      const ph = r() * Math.PI * 2;
+      const fixed = r() * 2 - 1;
+      let w = r() * 2 - 1;
+      for (let i = 0; i < curve.length; i++) {
+        const x = i / (curve.length - 1);
+        const v = kind === 0 ? -1 + 2 * x : kind === 1 ? 1 - 2 * x : kind === 2 ? Math.sin(ph + x * Math.PI * 2) : kind === 3 ? Math.sin(ph + x * Math.PI * 4) : kind === 4 ? (w = Math.max(-1, Math.min(1, w + (r() * 2 - 1) * 0.2))) : fixed;
+        curve[i] = v * (width / 100);
+      }
+      const wet = (revMin + r() * Math.max(0, revMax - revMin)) / 100;
       if (active.length < layers) {
-        const pk = Math.max(1e-6, obj.peak);
-        const fix = matchLevel ? Math.min(Math.pow(10, -20 / 20) / Math.max(1e-6, obj.rms), 0.9 / pk) : 1;
-        const gain = fix * Math.pow(10, -(r() * tame) / 20);
-        const kind = r() * 100 < panMove ? Math.floor(r() * 5) : 5;
-        const curve = new Float32Array(96);
-        const ph = r() * Math.PI * 2;
-        const fixed = r() * 2 - 1;
-        let w = r() * 2 - 1;
-        for (let i = 0; i < curve.length; i++) {
-          const x = i / (curve.length - 1);
-          const v = kind === 0 ? -1 + 2 * x : kind === 1 ? 1 - 2 * x : kind === 2 ? Math.sin(ph + x * Math.PI * 2) : kind === 3 ? Math.sin(ph + x * Math.PI * 4) : kind === 4 ? (w = Math.max(-1, Math.min(1, w + (r() * 2 - 1) * 0.2))) : fixed;
-          curve[i] = v * (width / 100);
+        let tp = t;
+        let end = t;
+        for (const obj of parts) {
+          const cap = maxObj > 0 ? Math.min(obj.buf.duration, maxObj) : obj.buf.duration;
+          const dur = cap / rate;
+          const pk = Math.max(1e-6, obj.peak);
+          const fix = matchLevel ? Math.min(Math.pow(10, -20 / 20) / Math.max(1e-6, obj.rms), 0.9 / pk) : 1;
+          evs.push({ t: tp, obj, rate, reverse, dur, span: cap, gain: fix * Math.pow(10, -tameDb / 20), curve, wet });
+          end = Math.max(end, tp + dur);
+          tp += dur - Math.min(overlapMs / 1000, dur * 0.5);
         }
-        evs.push({ t, obj, rate, reverse, dur, span: cap, gain, curve, wet: (revMin + r() * Math.max(0, revMax - revMin)) / 100 });
-        active.push(t + dur);
+        active.push(end);
       }
       const rate2 = density * densityAt(form, t / seconds, secs);
       t += -Math.log(1 - r()) / Math.max(0.01, rate2);
@@ -247,6 +312,88 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       setMsg({ text: `composed ${evs.length} objects over ${out.duration.toFixed(1)} s from ${pool.length} sounds` });
     } catch (e) {
       setMsg({ text: e instanceof Error ? e.message : 'composing failed', error: true });
+    }
+    setBusy(null);
+  };
+
+  /** new sound objects, not time clusters: an attack, then continuations, then an ending, joined with a short crossfade and saved to the library */
+  const buildObjects = async () => {
+    const atk = pool.filter((o) => o.role === 'attack');
+    if (!atk.length) { setMsg({ text: 'no attacks in the pool: drop a Clatter export with its sounds.csv, or sounds that start abruptly', error: true }); return; }
+    setBusy('building objects…');
+    try {
+      const ctx = await engine.ensure();
+      const sr = ctx.sampleRate;
+      const r = rng(seed * 104729 + 7);
+      const x = overlapMs / 1000;
+      let bag: Obj[] = [];
+      for (let k = 0; k < nObjects; k++) {
+        setBusy(`building object ${k + 1} / ${nObjects}`);
+        if (!bag.length) bag = [...atk].sort(() => r() - 0.5);
+        const first = bag.pop()!;
+        const parts = partsFor(r, pool, first, maxCont, coherent);
+        let tp = 0;
+        const placed = parts.map((o) => {
+          const d = maxObj > 0 ? Math.min(o.buf.duration, maxObj) : o.buf.duration;
+          const e = { o, t: tp, d };
+          tp += d - Math.min(x, d * 0.5);
+          return e;
+        });
+        const total = Math.max(...placed.map((q) => q.t + q.d));
+        const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil((total + 0.05) * sr)), sr);
+        placed.forEach((q, i) => {
+          const s0 = oc.createBufferSource();
+          s0.buffer = q.o.buf;
+          const g = oc.createGain();
+          const fi = i === 0 ? 0.002 : Math.min(x, q.d * 0.5);
+          const fo = i === placed.length - 1 ? Math.min(0.03, q.d / 3) : Math.min(x, q.d * 0.5);
+          const lvl = Math.min(Math.pow(10, -20 / 20) / Math.max(1e-6, q.o.rms), 0.9 / Math.max(1e-6, q.o.peak));
+          g.gain.setValueAtTime(0, q.t);
+          g.gain.linearRampToValueAtTime(lvl, q.t + fi);
+          g.gain.setValueAtTime(lvl, q.t + Math.max(fi, q.d - fo));
+          g.gain.linearRampToValueAtTime(0, q.t + q.d);
+          s0.connect(g).connect(oc.destination);
+          s0.start(q.t, 0, q.d);
+        });
+        const out = await oc.startRendering();
+        let pk = 0;
+        for (let c = 0; c < 2; c++) { const d = out.getChannelData(c); for (let i = 0; i < d.length; i++) pk = Math.max(pk, Math.abs(d[i])); }
+        const kk = pk > 0 ? 0.89 / pk : 1;
+        const ch = [0, 1].map((c) => { const d = out.getChannelData(c).slice(); for (let i = 0; i < d.length; i++) d[i] *= kk; return d; });
+        const parents = [...new Set(parts.map((o) => o.srcId).filter((id): id is string => !!id && sounds.some((q) => q.id === id)))];
+        await addRendered({
+          channels: ch, sampleRate: sr, name: `obj_${first.fam ?? 'mix'}_${String(k + 1).padStart(2, '0')}`, parents, kind: 'OBJ',
+          tags: first.fam ? [`family:${first.fam}`] : [],
+          recipe: [{ module: 'Auto objects', params: { parts: parts.map((o) => `${o.role}: ${o.name}`).join(' + '), seed, crossfade_ms: overlapMs } }],
+        });
+      }
+      useApp.getState().setLibraryTab('OBJ');
+      setMsg({ text: `saved ${nObjects} new sound objects to the library (OBJ)` });
+    } catch (e) {
+      setMsg({ text: e instanceof Error ? e.message : 'building failed', error: true });
+    }
+    setBusy(null);
+  };
+
+  /** the dropped sounds go into the library as they are, each marked attack / continuation / ending, so Build can use them */
+  const saveParts = async () => {
+    const mine = pool.filter((o) => o.dropped && o.role);
+    if (!mine.length) { setMsg({ text: 'no dropped sounds with a role to save', error: true }); return; }
+    setBusy('saving parts…');
+    try {
+      for (const o of mine) {
+        const ch = Array.from({ length: o.buf.numberOfChannels }, (_, c) => o.buf.getChannelData(c).slice());
+        const s0 = await addRendered({
+          channels: ch, sampleRate: o.buf.sampleRate, name: o.name, kind: 'OBJ', tags: o.fam ? [`family:${o.fam}`] : [],
+          parents: o.srcId && sounds.some((q) => q.id === o.srcId) ? [o.srcId] : [],
+          recipe: [{ module: 'Clatter export', params: { role: o.role ?? '', event: o.eid ?? '', relation: o.rel ?? '' } }],
+        });
+        useApp.getState().updateSound(s0.id, { phaseRole: o.role });
+      }
+      useApp.getState().setLibraryTab('OBJ');
+      setMsg({ text: `saved ${mine.length} sounds to the library, each marked attack / continuation / ending` });
+    } catch (e) {
+      setMsg({ text: e instanceof Error ? e.message : 'saving failed', error: true });
     }
     setBusy(null);
   };
@@ -367,7 +514,23 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
           <Button small disabled={!selectedId} onClick={() => selectedId && void fromLibrary([selectedId])}>+ the selected library sound</Button>
           <Button small onClick={() => void fromLibrary(sounds.map((s) => s.id))}>+ the whole library</Button>
         </div>
-        <div style={{ maxHeight: 90, overflow: 'auto', fontSize: 12, lineHeight: 1.5 }}>{pool.map((p) => p.name).join(' · ') || 'empty'}</div>
+        <div style={{ maxHeight: 90, overflow: 'auto', fontSize: 12, lineHeight: 1.5 }}>{pool.map((p) => `${p.role ? `[${p.role[0].toUpperCase()}] ` : ''}${p.name}`).join(' · ') || 'empty'}</div>
+      </Panel>
+      <Panel title="Attack · continuation · ending" aside={<span className="label">{ROLES.map(([k, l]) => `${pool.filter((o) => o.role === k).length} ${l}`).join(' · ')}</span>}>
+        <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
+          Drop a Clatter export folder together with its sounds.csv: the csv carries each sound's measurements (how abrupt its start is, where its weight falls, whether it dies away), and Compose reads from them whether it is an attack, a continuation or an ending. Without a csv the audio is measured directly. It also reads each sound's family and the event it descends from. [A] [C] [E] in the list above show the result.
+        </span>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Button small active={phrases} onClick={() => setPhrases(!phrases)} title="Compose then places phrases: an attack followed by continuations and an ending">{phrases ? 'Compose in phrases: on' : 'Compose in phrases: off'}</Button>
+          <Button small active={coherent} onClick={() => setCoherent(!coherent)} title="parts that descend from, or share the source or family of, the attack are chosen first">{coherent ? 'keep parts related' : 'parts at random'}</Button>
+        </div>
+        <Slider label="Most continuations after an attack" value={maxCont} min={0} max={4} step={1} onChange={setMaxCont} />
+        <Slider label="Crossfade between the parts" value={overlapMs} min={5} max={1500} step={5} format={(v) => `${v} ms`} onChange={setOverlapMs} />
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Slider label="New objects to build" value={nObjects} min={1} max={60} step={1} onChange={setNObjects} />
+          <Button disabled={!!busy || !pool.some((o) => o.role === 'attack')} onClick={() => void buildObjects()}>Build new sound objects → library</Button>
+          <Button small disabled={!!busy || !pool.some((o) => o.dropped && o.role)} onClick={() => void saveParts()} title="so that the Build tab can use them by role">Save the parts to the library, marked by role</Button>
+        </div>
       </Panel>
       <Panel title="Form">
         <Slider label="Length of the piece" value={seconds} min={10} max={600} step={5} format={(v) => `${Math.floor(v / 60)}:${String(v % 60).padStart(2, '0')}`} onChange={setSeconds} />
