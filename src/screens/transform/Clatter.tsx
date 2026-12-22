@@ -128,6 +128,8 @@ interface Plan {
   span: number;
   dur: number;
   sliced: boolean;
+  fadeIn: number;
+  fadeOut: number;
   level: number;
   tamed: number;
   kind: Traj;
@@ -146,11 +148,13 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   src.buffer = plan.item.buf;
   src.playbackRate.value = plan.rate;
   const g = ctx.createGain();
-  const fade = Math.min(0.02, plan.dur / 3);
+  // fades are drawn per sound; a sound never fades longer than half its own length
+  const fIn = Math.min(plan.fadeIn, plan.dur / 2);
+  const fOut = Math.min(plan.fadeOut, plan.dur / 2);
   g.gain.setValueAtTime(0, when);
-  g.gain.linearRampToValueAtTime(plan.level, when + (plan.sliced ? fade : 0.002));
-  if (plan.sliced) {
-    g.gain.setValueAtTime(plan.level, when + Math.max(fade, plan.dur - fade));
+  g.gain.linearRampToValueAtTime(plan.level, when + Math.max(0.002, fIn));
+  if (fOut > 0.0005) {
+    g.gain.setValueAtTime(plan.level, when + Math.max(fIn, plan.dur - fOut));
     g.gain.linearRampToValueAtTime(0, when + plan.dur);
   }
   const pan = ctx.createStereoPanner();
@@ -329,6 +333,9 @@ export function ClatterView() {
   const [slice, setSlice] = useState(true);
   const [sliceMin, setSliceMin] = useState(60);
   const [sliceMax, setSliceMax] = useState(600);
+  const [fadeOn, setFadeOn] = useState(false);
+  const [fadeMin, setFadeMin] = useState(5);
+  const [fadeMax, setFadeMax] = useState(120);
   const [fxOn, setFxOn] = useState<Record<Fx, boolean>>({ lowpass: true, highpass: true, bandpass: true, echo: true, distort: true, crush: true, tremolo: true, ring: true });
   const [fxChance, setFxChance] = useState(50);
   const [fxMax, setFxMax] = useState(3);
@@ -363,8 +370,8 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -460,7 +467,11 @@ export function ClatterView() {
       for (const k of pool.slice(0, count)) fx.push(drawFx(k));
     }
     const tail = fx.reduce((m, f) => m + (f.kind === 'echo' ? Math.min(2.5, f.p[0] * (1 + 8 * f.p[1])) : 0.05), 0);
-    return { item, semis, rate: rateX, off, span, dur, sliced: l.slice, level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
+    // fade in / out: either the short default, or a random length per sound
+    const fd = () => (l.fadeOn ? (l.fadeMin + Math.random() * Math.max(0, l.fadeMax - l.fadeMin)) / 1000 : Math.min(0.02, dur / 3));
+    const fadeIn = l.slice || l.fadeOn ? fd() : 0.002;
+    const fadeOut = l.slice || l.fadeOn ? fd() : 0;
+    return { item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
   };
 
   /** bakes a random chain of Transform processors, with random settings, into this plan's slice of sound */
@@ -751,6 +762,11 @@ export function ClatterView() {
             <Slider label="Timing looseness" value={loose} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setLoose} />
             <Slider label="Share drawn from bank Q (when both are loaded)" value={mix} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setMix} />
             <Slider label="Maximum overlapping sounds" value={maxVoices} min={1} max={64} step={1} onChange={setMaxVoices} />
+          </Panel>
+          <Panel title="Fade of each sound" aside={<Button small active={fadeOn} onClick={() => setFadeOn(!fadeOn)}>{fadeOn ? 'on' : 'off: short default'}</Button>}>
+            <Slider label="Shortest fade (in and out)" value={fadeMin} min={1} max={2000} step={1} format={(v) => `${v} ms`} onChange={(v) => { setFadeMin(v); if (v > fadeMax) setFadeMax(v); }} />
+            <Slider label="Longest fade (in and out)" value={fadeMax} min={1} max={4000} step={1} format={(v) => `${v} ms`} onChange={(v) => { setFadeMax(v); if (v < fadeMin) setFadeMin(v); }} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Each sound gets its own random fade-in and fade-out between these two lengths (never longer than half the sound). Set both equal for one fixed fade.</span>
           </Panel>
           <Panel title="Portion of each sound" aside={<Button small active={slice} onClick={() => setSlice(!slice)}>{slice ? 'on' : 'off: whole sounds'}</Button>}>
             <Slider label="Shortest portion" value={sliceMin} min={10} max={3000} step={5} format={(v) => `${v} ms`} onChange={(v) => { setSliceMin(v); if (v > sliceMax) setSliceMax(v); }} />
