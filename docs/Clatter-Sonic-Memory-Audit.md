@@ -39,3 +39,10 @@ Stage 7 asks me to run `tsc`, the production build and browser tests. The standi
 
 - Family storage: `family:<name>` tags on library sounds (+ in-memory for dropped files) — OK?
 - Persisting the memory/event list into the library on "Record performance": minimal (set `parents` + summarise in recipe) or add a new stored field?
+
+## Stage 2 — done (event metadata, in-memory only)
+
+- `Item` now has `sourceId` (library id, or `file:<size>:<name>` for dropped files) and optional `familyId`; baked items inherit both from the original.
+- `Plan` now has `eid`, `parent?`, `gen`, `relation` (`first | echo | mutation | relative`). All events are currently `first`/gen 0; Memory mode will fill the rest in Stage 4.
+- Stem-export `sounds.csv` gained columns: `event_id, source_id, family, parent_event, generation, relation`.
+- Unchanged: library data, saved lineage, scheduling, all audio behaviour.

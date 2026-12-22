@@ -22,7 +22,8 @@ import { ScreenFrame } from '../ScreenFrame';
 
 type Traj = 'LR' | 'RL' | 'swing' | 'circle' | 'walk' | 'fixed';
 const TRAJ: [Traj, string][] = [['LR', 'left → right'], ['RL', 'right → left'], ['swing', 'swing back and forth'], ['circle', 'circling (2 turns)'], ['walk', 'random walk'], ['fixed', 'fixed random position']];
-interface Item { name: string; buf: AudioBuffer; peak: number; rms: number }
+/** `sourceId` is the library sound id when the sound came from the library, otherwise a stable id made from the file */
+interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string }
 type Norm = 'off' | 'peak' | 'loud';
 
 function measure(buf: AudioBuffer) {
@@ -120,7 +121,14 @@ function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
 }
 
 /** everything that was drawn at random for one triggered sound */
+/** how an event relates to the earlier ones: first appearance, or (Memory mode, later stages) a return of an earlier identity */
+type Relation = 'first' | 'echo' | 'mutation' | 'relative';
 interface Plan {
+  /** event identity and ancestry; the source id and family live on `item` */
+  eid: string;
+  parent?: string;
+  gen: number;
+  relation: Relation;
   item: Item;
   semis: number;
   rate: number;
@@ -385,6 +393,7 @@ export function ClatterView() {
   const rec = useRef<TapRecorder | null>(null);
   const voices = useRef(0);
   const live = useRef(new Set<AudioBufferSourceNode>());
+  const evSeq = useRef(0);
   const band = useRef<Band | null>(null);
   const reverb = useRef<{ conv: ConvolverNode; sig: string; ir: AudioBuffer; eq: RevEq } | null>(null);
   const events = useRef<Ev[]>([]);
@@ -404,7 +413,7 @@ export function ClatterView() {
     let bad = 0;
     for (let i = 0; i < list.length; i++) {
       setLoading(`bank ${bank}: decoding ${i + 1} / ${list.length}`);
-      try { const buf = await decodeBlob(list[i]); out.push({ name: list[i].name, buf, ...measure(buf) }); } catch { bad++; }
+      try { const buf = await decodeBlob(list[i]); out.push({ name: list[i].name, buf, sourceId: `file:${list[i].size}:${list[i].name}`, ...measure(buf) }); } catch { bad++; }
     }
     setLoading(null);
     setBanks((b) => ({ ...b, [bank]: [...b[bank], ...out] }));
@@ -418,7 +427,7 @@ export function ClatterView() {
     for (let i = 0; i < chosen.length; i++) {
       setLoading(`bank ${bank}: loading ${i + 1} / ${chosen.length}`);
       const buf = await getBuffer(chosen[i].id);
-      if (buf) out.push({ name: chosen[i].name, buf, ...measure(buf) });
+      if (buf) out.push({ name: chosen[i].name, buf, sourceId: chosen[i].id, ...measure(buf) });
     }
     setLoading(null);
     setBanks((b) => ({ ...b, [bank]: [...b[bank], ...out] }));
@@ -506,7 +515,7 @@ export function ClatterView() {
     const fd = () => (l.fadeOn ? (l.fadeMin + Math.random() * Math.max(0, l.fadeMax - l.fadeMin)) / 1000 : Math.min(0.02, dur / 3));
     const fadeIn = l.slice || l.fadeOn ? fd() : 0.002;
     const fadeOut = l.slice || l.fadeOn ? fd() : 0;
-    return { item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
+    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
   };
 
   /** bakes a random chain of Transform processors, with random settings, into this plan's slice of sound */
@@ -562,7 +571,7 @@ export function ClatterView() {
       }
       const m = measure(out);
       if (!(m.peak > 1e-5) || !Number.isFinite(m.peak)) return plan;
-      const item: Item = { name: `${plan.item.name} [${names.join(' > ')}]`, buf: out, ...m };
+      const item: Item = { name: `${plan.item.name} [${names.join(' > ')}]`, buf: out, sourceId: plan.item.sourceId, familyId: plan.item.familyId, ...m };
       const fix = l.norm === 'peak' ? 0.9 / m.peak : l.norm === 'loud' ? Math.min(Math.pow(10, l.target / 20) / Math.max(1e-6, m.rms), 0.95 / m.peak) : 1;
       const span = out.duration;
       return { ...plan, item, off: 0, span, dur: span / plan.rate, sliced: true, level: (0.45 + 0.55 * (1 - plan.y)) * fix * Math.pow(10, -plan.tamed / 20), mods: names };
@@ -676,7 +685,7 @@ export function ClatterView() {
       const lenOf = (pl: Plan) => pl.dur + pl.tail + (withReverb && pl.wet > 0 ? revT : 0) + 0.1;
       const ir = reverb.current && reverb.current.sig === revSig(revP) ? reverb.current.ir : makeIr(ctx0, revP);
       const files: { name: string; data: Uint8Array }[] = [];
-      const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects'];
+      const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects,event_id,source_id,family,parent_event,generation,relation'];
       const render = async (items: { t: number; plan: Plan }[], seconds: number) => {
         const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
         const bus = makeBand(oc, oc.destination, { on: L.current.bandOn, f: L.current.bandF, w: L.current.bandW }).input;
@@ -691,6 +700,7 @@ export function ClatterView() {
       };
       const wav = async (ch: Float32Array[], title: string) => new Uint8Array(await encodeWav(ch, sr, [], { bits, info: { INAM: title, ISFT: 'unPOINT' } }).arrayBuffer());
       const clean = (n: string) => n.replace(/\.[^.]+$/, '').replace(/[^\w-]+/g, '_').slice(0, 40);
+      const relCols = (pl: Plan) => [pl.eid, pl.item.sourceId, pl.item.familyId ?? '', pl.parent ?? '', pl.gen, pl.relation].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',');
       const fxText = (pl: Plan) => [...pl.mods, ...pl.fx.map((f) => f.text)].join(' > ');
       if (exportMode === 'each') {
         for (let i = 0; i < evs.length; i++) {
@@ -698,7 +708,7 @@ export function ClatterView() {
           const e = evs[i];
           const name = `${String(i + 1).padStart(3, '0')}_t${e.t.toFixed(3)}s_${clean(e.plan.item.name)}.wav`;
           files.push({ name, data: await wav(await render([{ t: 0, plan: e.plan }], lenOf(e.plan)), name) });
-          csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)}`);
+          csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)}`);
         }
       } else {
         // greedy packing: a sound goes on the first track that is free at its start; when all tracks are busy it joins the one that frees up first
@@ -717,7 +727,7 @@ export function ClatterView() {
           setExporting(`rendering track ${i + 1} / ${tracks.length}`);
           const name = `track_${String(i + 1).padStart(2, '0')}.wav`;
           files.push({ name, data: await wav(await render(tracks[i].items.map((e) => ({ t: e.t, plan: e.plan })), end), name) });
-          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)}`);
+          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)}`);
         }
       }
       files.push({ name: 'sounds.csv', data: new TextEncoder().encode(csv.join('\n')) });
