@@ -336,14 +336,17 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
         const L = Math.max(4, Math.floor(0.0004 * sr * (1 + ty * 20 * Math.random())));
         for (let j = 0; j < L && s0 + j < n; j++) d[s0 + j] += a * sgn * (Math.random() * 2 - 1) * Math.exp((-4 * j) / L) * 1.6;
       } else if (ty < 0.67) {
-        // a thump: the tip shorting the line, a step that falls away, with the cable ringing a little on top
-        const L = Math.floor((0.04 + 0.25 * Math.random()) * sr);
-        const tau = L / 5;
-        const f = 70 + 330 * Math.random();
-        for (let j = 0; j < L && s0 + j < n; j++) d[s0 + j] += a * sgn * (Math.exp(-j / tau) + 0.3 * Math.sin((2 * Math.PI * f * j) / sr) * Math.exp((-j * 1.6) / tau) + 0.05 * (Math.random() * 2 - 1));
+        // a thump: a live tip shorting a speaker. A step that falls away, and the cone booming at its own resonance, with a second, higher ring
+        const L = Math.floor((0.15 + 0.55 * Math.random()) * sr);
+        const tau = L / 4;
+        const f = 48 + 80 * Math.random();
+        for (let j = 0; j < L && s0 + j < n; j++) {
+          const e = Math.exp(-j / tau);
+          d[s0 + j] += a * sgn * (0.6 * e + 0.9 * Math.sin((2 * Math.PI * f * j) / sr) * Math.exp((-j * 1.3) / tau) + 0.3 * Math.sin((2 * Math.PI * f * 2.13 * j) / sr) * Math.exp((-j * 2.6) / tau) + 0.06 * (Math.random() * 2 - 1));
+        }
       } else if (ty >= 0.9) {
         // an arc: a burst of clipped, stuttering noise
-        const L = Math.floor((0.008 + 0.1 * Math.random()) * sr);
+        const L = Math.floor((0.012 + 0.22 * Math.random()) * sr);
         let g = 1;
         for (let j = 0; j < L && s0 + j < n; j++) {
           if (j % Math.max(8, Math.floor(sr * 0.002)) === 0) g = Math.random() < 0.3 ? 0 : 0.3 + 0.7 * Math.random();
@@ -351,11 +354,11 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
         }
       } else {
         // a pop: a burst of coloured noise with a hard edge
-        const L = Math.floor((0.002 + 0.03 * Math.random()) * sr);
+        const L = Math.floor((0.004 + 0.06 * Math.random()) * sr);
         const c = 0.08 + 0.9 * Math.random();
         let lp = 0;
         if (s0 < n) d[s0] += a * sgn;
-        for (let j = 0; j < L && s0 + j < n; j++) { lp += c * (Math.random() * 2 - 1 - lp); d[s0 + j] += a * sgn * lp * Math.exp((-4.5 * j) / L) * 2.2; }
+        for (let j = 0; j < L && s0 + j < n; j++) { lp += c * (Math.random() * 2 - 1 - lp); d[s0 + j] += a * sgn * lp * Math.exp((-4.5 * j) / L) * 3.4; }
       }
     }
     const s = ctx.createBufferSource();
@@ -434,6 +437,22 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     if (hiss > 0) white().connect(biq('highpass', 1200, 0.7)).connect(gain(hiss * 1.6)).connect(out);
     return out;
   };
+  /** an amp and its speaker: heavy asymmetric clipping, a boom at the speaker's resonance, a hard bite on top. This is what makes a live jack imposing */
+  const amp = (into: AudioNode, vio: number) => {
+    const drive = 5 + 12 * vio;
+    const head = gain(1);
+    const shelf = ctx.createBiquadFilter();
+    shelf.type = 'lowshelf';
+    shelf.frequency.value = 120;
+    shelf.gain.value = 9 + 6 * vio;
+    nodes.push(shelf);
+    const cab = biq('peaking', 85 + 55 * Math.random(), 4 + 3 * Math.random());
+    cab.gain.value = 10;
+    const bite = biq('peaking', 2200 + 2200 * Math.random(), 1.2);
+    bite.gain.value = 7;
+    head.connect(shaper((x) => Math.tanh(x * drive + 0.25) - 0.2)).connect(shelf).connect(cab).connect(bite).connect(shaper((x) => Math.max(-1, Math.min(1, x * 1.6)))).connect(biq('lowpass', 7500, 0.7)).connect(gain(0.8)).connect(into);
+    return head;
+  };
   /** the level of a signal thrown about at random: sudden drops and surges, as a contact makes and loses */
   const jolt = (from: AudioNode, vio: number) => {
     const g = gain(1);
@@ -445,8 +464,8 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
   /** random arcs (loud clipped bursts) for the jack kinds: more of them the more violent */
   const bursts = (vio: number) => {
     const out: number[] = [];
-    const n = Math.floor(dur * vio * 10 * Math.random());
-    for (let i = 0; i < n; i++) out.push(Math.random() * dur, 0.4 + 0.6 * Math.random(), 0.9 + 0.1 * Math.random());
+    const n = Math.floor(dur * (3 + 12 * vio) * Math.random());
+    for (let i = 0; i < n; i++) out.push(Math.random() * dur, 0.5 + 0.9 * Math.random(), 0.9 + 0.1 * Math.random());
     return out;
   };
   /** the little burst of noise that starts a feedback loop that has no input */
@@ -559,41 +578,44 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     // the tip scrapes in: broken contact, crackle, sparks and arcs; it seats with a thump and the line comes alive, still unstable
     const tc = p[1] * dur;
     const vio = p[6];
+    const bus = amp(proc, vio);
     const hum = jolt(humSrc(p[0], p[5], p[4], p[3]), vio);
     const scratch = gain(0);
     for (let i = 0; i < pat.length; i += 3) scratch.gain.setValueAtTime(pat[i + 1] * p[2], when + pat[i]);
     scratch.gain.setValueAtTime(0, when + Math.max(0, tc - 0.001));
-    chatter(0.9, hum).connect(scratch).connect(proc);
+    chatter(0.9, hum).connect(scratch).connect(bus);
     crackle(200 + 1200 * Math.random()).connect(biq('highpass', 1200, 0.7)).connect(gain(1.4)).connect(scratch);
     const solid = gain(0);
     solid.gain.setValueAtTime(0, when);
     solid.gain.setTargetAtTime(p[2], when + tc, 0.012);
-    chatter(0.2 + 0.4 * vio, hum).connect(solid).connect(proc);
+    chatter(0.2 + 0.4 * vio, hum).connect(solid).connect(bus);
     crackle(30 + 150 * Math.random() * (0.5 + vio)).connect(biq('highpass', 2000, 0.7)).connect(gain(0.6)).connect(solid);
     const list: number[] = bursts(vio);
     for (let i = 0; i < pat.length; i += 3) if (pat[i + 1] > 0 && (i === 0 || pat[i - 2] === 0)) list.push(pat[i], 0.25 + 0.7 * pat[i + 1], Math.random(), pat[i] + 0.003 * Math.random(), 0.25 * pat[i + 1], 0.67 + 0.33 * Math.random());
-    list.push(tc, 1, 0.34 + Math.random() * 0.32, tc + 0.002, 0.9, 0.7 + 0.3 * Math.random(), tc + 0.01 + 0.08 * Math.random(), 0.5, Math.random());
-    clicks(list).connect(gain(0.95)).connect(proc);
+    list.push(tc, 1.8, 0.34 + Math.random() * 0.32, tc + 0.002, 1.2, 0.7 + 0.3 * Math.random(), tc + 0.03 + 0.15 * Math.random(), 1, 0.34 + Math.random() * 0.3, tc + 0.01 + 0.08 * Math.random(), 0.7, Math.random());
+    clicks(list).connect(gain(0.95)).connect(bus);
   } else if (sp.kind === 'plugout') {
     // an unstable line; the plug moves and shorts with a thump and a pop; the contact sputters, rattles, arcs and is gone
     const tc = p[1] * dur;
     const vio = p[6];
+    const bus = amp(proc, vio);
     const hum = jolt(humSrc(p[0], p[5], p[4], p[3]), vio);
     const solid = gain(p[2]);
     solid.gain.setValueAtTime(p[2], when);
     solid.gain.setValueAtTime(0, when + tc);
-    chatter(0.2 + 0.3 * vio, hum).connect(solid).connect(proc);
+    chatter(0.2 + 0.3 * vio, hum).connect(solid).connect(bus);
     const scratch = gain(0);
     for (let i = 0; i < pat.length; i += 3) scratch.gain.setValueAtTime(pat[i + 1] * p[2], when + pat[i]);
     scratch.gain.setValueAtTime(0, when + dur);
-    chatter(0.95, hum).connect(scratch).connect(proc);
+    chatter(0.95, hum).connect(scratch).connect(bus);
     crackle(200 + 1400 * Math.random()).connect(biq('highpass', 1200, 0.7)).connect(gain(1.4)).connect(scratch);
-    const list: number[] = [...bursts(vio), tc, 1, 0.34 + Math.random() * 0.32, tc + 0.002, 0.95, 0.7 + 0.3 * Math.random(), Math.max(0, dur - 0.03), 0.6, 0.67 + 0.33 * Math.random()];
+    const list: number[] = [...bursts(vio), tc, 1.8, 0.34 + Math.random() * 0.32, tc + 0.002, 1.2, 0.7 + 0.3 * Math.random(), Math.max(0, dur - 0.05), 1, 0.34 + Math.random() * 0.33, Math.max(0, dur - 0.03), 0.8, 0.67 + 0.33 * Math.random()];
     for (let i = 0; i < pat.length; i += 3) if (pat[i + 1] > 0 && (i === 0 || pat[i - 2] === 0)) list.push(pat[i], 0.2 + 0.6 * pat[i + 1], Math.random());
-    clicks(list).connect(gain(0.95)).connect(proc);
+    clicks(list).connect(gain(0.95)).connect(bus);
   } else if (sp.kind === 'wiggle') {
     // a loose plug being moved: wild bursts of unstable hum and crackle, each break and make a spark, a thump, a pop or an arc
     const vio = p[6];
+    const bus = amp(proc, vio);
     const hum = jolt(humSrc(p[0], p[5], p[4], p[3]), vio);
     const body = gain(0);
     const list: number[] = bursts(vio);
@@ -601,18 +623,19 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
       body.gain.setValueAtTime(pat[i + 1] * p[2], when + pat[i]);
       list.push(pat[i], 0.3 + 0.7 * Math.max(pat[i + 1], 0.3), Math.random());
     }
-    chatter(0.55 + 0.4 * Math.random(), hum).connect(body).connect(proc);
+    chatter(0.55 + 0.4 * Math.random(), hum).connect(body).connect(bus);
     crackle(150 + 1000 * Math.random()).connect(biq('highpass', 1000, 0.7)).connect(gain(1.3)).connect(body);
-    clicks(list).connect(gain(0.95)).connect(proc);
+    clicks(list).connect(gain(0.95)).connect(bus);
   } else if (sp.kind === 'touch') {
     // a finger on the tip: the body picks up the mains, unstable, the hand making and breaking contact
     const vio = p[5];
+    const bus = amp(proc, vio);
     const env = gain(0.55);
     osc('sine', p[3]).connect(gain(0.45)).connect(env.gain);
-    chatter(0.3 + 0.5 * Math.random(), jolt(humSrc(p[0], p[1], p[2], p[4]), vio)).connect(env).connect(proc);
+    chatter(0.3 + 0.5 * Math.random(), jolt(humSrc(p[0], p[1], p[2], p[4]), vio)).connect(env).connect(bus);
     white().connect(biq('lowpass', 900, 0.7)).connect(gain(0.14)).connect(env);
     crackle(60 + 300 * Math.random()).connect(biq('highpass', 1800, 0.7)).connect(gain(0.7)).connect(env);
-    clicks([...pat, ...bursts(vio)]).connect(gain(0.9)).connect(proc);
+    clicks([...pat, ...bursts(vio)]).connect(gain(0.9)).connect(bus);
   } else if (sp.kind === 'brake') {
     // a bus braking: a very high, thin squeal that slides, jumps between modes, shudders with stick-slip and wobbles
     const f0 = p[0];
@@ -658,7 +681,7 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
   out.gain.setValueAtTime(1, when + dur);
   out.gain.linearRampToValueAtTime(0, when + dur + 0.2);
   const wet = gain(sp.mix * Math.pow(10, sp.lvl / 20));
-  proc.connect(biq('highpass', Math.max(20, sp.lo), 0.7)).connect(biq('lowpass', Math.max(500, sp.hi), 0.7)).connect(biq('highpass', 25, 0.7)).connect(wet).connect(out);
+  proc.connect(biq('highpass', Math.max(20, JACK.includes(sp.kind) ? Math.min(sp.lo, 30) : sp.lo), 0.7)).connect(biq('lowpass', Math.max(500, sp.hi), 0.7)).connect(biq('highpass', 25, 0.7)).connect(wet).connect(out);
   input.connect(gain(1 - sp.mix)).connect(out);
   nodes.push(input, proc, out, wet);
   return { input, output: out, nodes, osc: [], tail: 0.25 };
@@ -2106,7 +2129,7 @@ export function ClatterView() {
               </div>
             ))}
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The harsh end of Japanese noise, after Merzbow and Otomo Yoshihide. Wall: several stages of hard clipping and wave folding with a short feedback loop, resonant and dense. Cuts: the sound is gated into abrupt stutters with jumps of speed, then crushed. Scrape: wild jerks of speed like a hand on a turntable, with a hard drive. Howl: a resonant feedback loop that sings and sweeps. Static: the sound's own loudness opens a gate on white noise. Ring: harsh ring modulation. Fold: wave folding with a sweeping bias. Buzz: a clipped comb loop. A sound that gets noise gets one of the kinds at random, after its effect chain. The loudness balance (in Random effect chain) first brings the result to the sound's own level, then the noise level above sets it against that, so it can sit under the mix. The noise share lets some of the sound through; the low and high cuts take the edge off.</span>
-            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The no-input and jack kinds do not process the sound: they make their own, and the sound only gives them their length (so use longer portions for slow feedback) and, through "Noise against the sound", how much of it stays under them. For a pure no-input mixer set that to 100%. Mixer squeal: a feedback loop started by a speck of noise that sings where the EQ is, and the EQ is moved in steps and glides. Ride: the same loop with its gain pushed and pulled, so it swells, drops and is choked. Hum: mains (50 or 60 Hz) with harmonics, distorted, with hiss. Motorboat: a low tone gated by a slow, drifting pulse (lower the low cut to hear it). Hiss: gain-staging noise with a sweeping EQ and random pops. Clicks: switch and mute-button bursts with clicks, thumps and pops. Jack in: scratchy contact while the tip slides in, a thump as it seats, then hum and hiss come on. Jack out: steady hum, a thump and a pop, then sputtering contact that dies. Loose jack: contact coming and going, every change a click, thump or pop. Touching the tip: a finger on the plug, the body picks up the mains and the hum wobbles. The jack kinds also throw their level about at random and fire arcs, loud clipped bursts, more of them the more violent. Bus brake: a very high thin squeal (2 to 7 kHz) that slides, jumps between modes, shudders with stick-slip and wobbles; raise the High cut to let it through. The mixer squeal and ride now also reach into the very high register. The "How violent" and "Speed" sliders shape them.</span>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The no-input and jack kinds do not process the sound: they make their own, and the sound only gives them their length (so use longer portions for slow feedback) and, through "Noise against the sound", how much of it stays under them. For a pure no-input mixer set that to 100%. Mixer squeal: a feedback loop started by a speck of noise that sings where the EQ is, and the EQ is moved in steps and glides. Ride: the same loop with its gain pushed and pulled, so it swells, drops and is choked. Hum: mains (50 or 60 Hz) with harmonics, distorted, with hiss. Motorboat: a low tone gated by a slow, drifting pulse (lower the low cut to hear it). Hiss: gain-staging noise with a sweeping EQ and random pops. Clicks: switch and mute-button bursts with clicks, thumps and pops. Jack in: scratchy contact while the tip slides in, a thump as it seats, then hum and hiss come on. Jack out: steady hum, a thump and a pop, then sputtering contact that dies. Loose jack: contact coming and going, every change a click, thump or pop. Touching the tip: a finger on the plug, the body picks up the mains and the hum wobbles. The jack kinds go through a loud amp and speaker (heavy clipping, a boom around 90 to 140 Hz, a hard bite in the upper mids) and keep their low end whatever the Low cut says; their thumps are long and booming. They also throw their level about at random and fire arcs, loud clipped bursts, more of them the more violent. Bus brake: a very high thin squeal (2 to 7 kHz) that slides, jumps between modes, shudders with stick-slip and wobbles; raise the High cut to let it through. The mixer squeal and ride now also reach into the very high register. The "How violent" and "Speed" sliders shape them.</span>
           </Panel>
           <Panel title="Random dynamics" aside={<Button small active={tameOn} onClick={() => setTameOn(!tameOn)}>{tameOn ? 'on' : 'off'}</Button>}>
             <Slider label="Chance that a sound is tamed" value={tameChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setTameChance} />
