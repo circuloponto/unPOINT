@@ -71,6 +71,9 @@ async function filesOf(dt: DataTransfer): Promise<File[]> {
 }
 
 /** density multiplier over the piece, 0..1 along the time axis */
+/** 90 → "1:30" */
+const mmss = (v: number, d = 0) => `${Math.floor(v / 60)}:${(v % 60).toFixed(d).padStart(d ? d + 3 : 2, '0')}`;
+
 function densityAt(form: Form, u: number, secs: number[]): number {
   if (form === 'even') return 1;
   if (form === 'arc') return 0.12 + 0.88 * Math.sin(Math.PI * u);
@@ -102,6 +105,8 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const [rev, setRev] = useState<RevP>({ ...REV0, ...REV_PRESETS[0][1] });
   const [maxObj, setMaxObj] = useState(0);
   const [fadeMs, setFadeMs] = useState(80);
+  const [exact, setExact] = useState(true);
+  const [endFade, setEndFade] = useState(3);
   const [seed, setSeed] = useState(1);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
@@ -157,7 +162,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
     const active: number[] = [];
     let t = r() * 1.5;
     let guard = 0;
-    while (t < seconds && guard++ < 20000) {
+    while (t < seconds && guard++ < 60000) {
       if (!bag.length) bag = [...pool].sort(() => r() - 0.5);
       const obj = bag.pop()!;
       active.splice(0, active.length, ...active.filter((e) => e > t));
@@ -189,7 +194,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   };
 
   /** the same graph for the whole piece and for single tracks */
-  const render = async (items: Ev[], len: number, withRev = true): Promise<AudioBuffer> => {
+  const render = async (items: Ev[], len: number, withRev = true, fadeEnd = 0): Promise<AudioBuffer> => {
     const ctx = await engine.ensure();
     const sr = ctx.sampleRate;
     const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(len * sr)), sr);
@@ -221,7 +226,16 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       if (ev.reverse) s.start(ev.t, Math.max(0, ev.obj.buf.duration - ev.span), ev.span);
       else s.start(ev.t, 0, ev.span);
     }
-    return oc.startRendering();
+    const out = await oc.startRendering();
+    // a piece that must end exactly on its length: whatever is still sounding fades out over the last seconds
+    if (fadeEnd > 0) {
+      const n = Math.min(out.length, Math.floor(fadeEnd * out.sampleRate));
+      for (let c = 0; c < out.numberOfChannels; c++) {
+        const d = out.getChannelData(c);
+        for (let i = 0; i < n; i++) { const g = i / n; d[d.length - 1 - i] *= g * g * (3 - 2 * g); }
+      }
+    }
+    return out;
   };
   const irRef = useRef<AudioBuffer>(null as unknown as AudioBuffer);
   const tailOf = () => Math.min(14, rev.time * 1.15) + rev.pre / 1000;
@@ -235,8 +249,8 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       irRef.current = makeIr(ctx, rev);
       const evs = plan();
       if (!evs.length) throw new Error('nothing was placed: raise the density or the number of layers');
-      const end = Math.max(...evs.map((e) => e.t + e.dur)) + tailOf() + 0.2;
-      const out = await render(evs, end);
+      const end = exact ? seconds : Math.max(...evs.map((e) => e.t + e.dur)) + tailOf() + 0.2;
+      const out = await render(evs, end, true, exact ? Math.min(endFade, seconds / 2) : 0);
       // bring the whole piece to a safe level
       let pk = 0;
       for (let c = 0; c < 2; c++) { const d = out.getChannelData(c); for (let i = 0; i < d.length; i++) pk = Math.max(pk, Math.abs(d[i])); }
@@ -244,7 +258,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       for (let c = 0; c < 2; c++) { const d = out.getChannelData(c); for (let i = 0; i < d.length; i++) d[i] *= k; }
       setEvents(evs.map((e) => ({ ...e, gain: e.gain * k })));
       setPiece(out);
-      setMsg({ text: `composed ${evs.length} objects over ${out.duration.toFixed(1)} s from ${pool.length} sounds` });
+      setMsg({ text: `composed ${evs.length} objects over ${mmss(out.duration, 1)}${exact ? ' (the length you set)' : ` (you set ${mmss(seconds)})`} from ${pool.length} sounds` });
     } catch (e) {
       setMsg({ text: e instanceof Error ? e.message : 'composing failed', error: true });
     }
@@ -288,7 +302,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
     try {
       const ctx = await engine.ensure();
       const sr = ctx.sampleRate;
-      const end = Math.max(...events.map((e) => e.t + e.dur)) + tailOf() + 0.2;
+      const end = piece?.duration ?? Math.max(...events.map((e) => e.t + e.dur)) + tailOf() + 0.2;
       const files: { name: string; data: Uint8Array }[] = [];
       const csv = ['file,start_s,source,rate,reversed,reverb_pct'];
       const wav = async (b: AudioBuffer, title: string) => new Uint8Array(await encodeWav([b.getChannelData(0), b.getChannelData(1)], sr, [], { bits, info: { INAM: title, ISFT: 'unPOINT' } }).arrayBuffer());
@@ -314,7 +328,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
         for (let i = 0; i < tracks.length; i++) {
           setBusy(`rendering track ${i + 1} / ${tracks.length}`);
           const name = `track_${String(i + 1).padStart(2, '0')}.wav`;
-          files.push({ name, data: await wav(await render(tracks[i].items, end), name) });
+          files.push({ name, data: await wav(await render(tracks[i].items, end, true, exact ? Math.min(endFade, seconds / 2) : 0), name) });
           for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.obj.name},${e.rate.toFixed(3)},${e.reverse},${Math.round(e.wet * 100)}`);
         }
       }
@@ -370,7 +384,16 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
         <div style={{ maxHeight: 90, overflow: 'auto', fontSize: 12, lineHeight: 1.5 }}>{pool.map((p) => p.name).join(' · ') || 'empty'}</div>
       </Panel>
       <Panel title="Form">
-        <Slider label="Length of the piece" value={seconds} min={10} max={600} step={5} format={(v) => `${Math.floor(v / 60)}:${String(v % 60).padStart(2, '0')}`} onChange={setSeconds} />
+        <Slider label="Length of the piece" value={Math.min(seconds, 1800)} min={10} max={1800} step={1} format={() => mmss(seconds)} onChange={setSeconds} />
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span className="label">Exact length</span>
+          <input type="number" min={0} max={120} value={Math.floor(seconds / 60)} onChange={(e) => setSeconds(Math.max(5, Math.min(7200, (Number(e.target.value) || 0) * 60 + (seconds % 60))))} style={{ width: 64, background: '#000', color: 'var(--text)', border: '1px solid var(--line-strong)', padding: '4px 8px' }} />
+          <span className="label">min</span>
+          <input type="number" min={0} max={59} value={seconds % 60} onChange={(e) => setSeconds(Math.max(5, Math.min(7200, Math.floor(seconds / 60) * 60 + Math.max(0, Math.min(59, Number(e.target.value) || 0)))))} style={{ width: 64, background: '#000', color: 'var(--text)', border: '1px solid var(--line-strong)', padding: '4px 8px' }} />
+          <span className="label">s</span>
+          <Button small active={exact} onClick={() => setExact(!exact)} title="on: the rendered piece is exactly this long, and what still sounds at the end fades out. off: the piece ends when its last sound and reverb have died away, which can be longer">{exact ? 'ends exactly on this length' : 'ends when the last sound dies'}</Button>
+        </div>
+        {exact && <Slider label="Fade-out over the last" value={endFade} min={0.05} max={20} step={0.05} format={(v) => `${v.toFixed(2)} s`} onChange={setEndFade} />}
         <Slider label="Density (objects per second at the busiest)" value={density} min={0.05} max={4} step={0.05} format={(v) => `${v.toFixed(2)}/s`} onChange={setDensity} />
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {FORMS.map(([k, label, hint]) => <Button key={k} small active={form === k} title={hint} onClick={() => setForm(k)}>{label}</Button>)}
