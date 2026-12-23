@@ -457,6 +457,10 @@ export function ClatterView() {
   const [tameChance, setTameChance] = useState(50);
   const [tameMin, setTameMin] = useState(3);
   const [tameMax, setTameMax] = useState(18);
+  const [presets, setPresets] = useState<{ name: string; at: number; s: Record<string, unknown> }[]>(() => {
+    try { const a = JSON.parse(localStorage.getItem('unpoint.clatter.presets') ?? '[]'); return Array.isArray(a) ? a : []; } catch { return []; }
+  });
+  const [presetName, setPresetName] = useState('');
   const [evCount, setEvCount] = useState(0);
   const [exportMode, setExportMode] = useState<'each' | 'tracks'>('each');
   const [maxTracks, setMaxTracks] = useState(16);
@@ -950,6 +954,46 @@ export function ClatterView() {
     </Panel>
   );
 
+  /** every setting a preset holds (the sounds in the banks are not part of it) */
+  const settings: Record<string, [unknown, (v: never) => void]> = {
+    mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
+    trajOn: [trajOn, setTrajOn], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
+    slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
+    mode: [mode, setMode], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
+    recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
+    depthOn: [depthOn, setDepthOn], depth: [depth, setDepth], depthFx: [depthFx, setDepthFx], depthDb: [depthDb, setDepthDb], depthRev: [depthRev, setDepthRev],
+    bandOn: [bandOn, setBandOn], bandF: [bandF, setBandF], bandW: [bandW, setBandW],
+    fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
+    modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs],
+    norm: [norm, setNorm], target: [target, setTarget],
+  };
+  const keepPresets = (next: typeof presets) => { setPresets(next); try { localStorage.setItem('unpoint.clatter.presets', JSON.stringify(next)); } catch { setMsg({ text: 'the browser would not store the presets: use "export presets" to keep them', error: true }); } };
+  const savePreset = () => {
+    const name = presetName.trim();
+    if (!name) { setMsg({ text: 'give the preset a name first', error: true }); return; }
+    const snap = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v]));
+    keepPresets([...presets.filter((p) => p.name !== name), { name, at: Date.now(), s: snap }].sort((a, b) => a.name.localeCompare(b.name)));
+    setMsg({ text: `preset "${name}" stored` });
+  };
+  const loadPreset = (name: string) => {
+    const p = presets.find((x) => x.name === name);
+    if (!p) return;
+    for (const [k, v] of Object.entries(p.s)) if (k in settings && v !== undefined) settings[k][1](v as never);
+    setPresetName(name);
+    setMsg({ text: `preset "${name}" loaded` });
+  };
+  const exportPresets = () => save(new Blob([JSON.stringify({ unpointClatterPresets: 1, presets }, null, 1)], { type: 'application/json' }), 'clatter-presets.json');
+  const importPresets = async (f: File | undefined) => {
+    if (!f) return;
+    try {
+      const j = JSON.parse(await f.text());
+      const list = (Array.isArray(j) ? j : j.presets) as typeof presets;
+      if (!Array.isArray(list) || list.some((p) => typeof p?.name !== 'string' || typeof p?.s !== 'object')) throw new Error('not a Clatter presets file');
+      keepPresets([...presets.filter((p) => !list.some((q) => q.name === p.name)), ...list].sort((a, b) => a.name.localeCompare(b.name)));
+      setMsg({ text: `${list.length} presets imported` });
+    } catch (e) { setMsg({ text: e instanceof Error ? e.message : 'could not read that file', error: true }); }
+  };
+
   return (
     <ScreenFrame
       title="Clatter"
@@ -960,6 +1004,10 @@ export function ClatterView() {
             <Button onClick={() => setView('chain')}>← Chain</Button>
             <Button active={running} onClick={() => setRunning(!running)}>{running ? '❚❚ Pause triggering' : '▶ Start clattering'}</Button>
             <Button onClick={stopAll} title="Escape also does this">■ STOP ALL AUDIO</Button>
+            <select value="" onChange={(e) => e.target.value && loadPreset(e.target.value)} aria-label="load a preset" style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '8px 10px' }}>
+              <option value="">{presets.length ? 'Load a preset…' : 'no presets yet'}</option>
+              {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+            </select>
             <Button active={recording} onClick={toggleRec}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>
           </div>
           {loading && <div style={{ fontSize: 13 }}>{loading}</div>}
@@ -1016,6 +1064,21 @@ export function ClatterView() {
             <Slider label="Timing looseness" value={loose} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setLoose} />
             <Slider label="Share drawn from bank Q (when both are loaded)" value={mix} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setMix} />
             <Slider label="Maximum overlapping sounds" value={maxVoices} min={1} max={64} step={1} onChange={setMaxVoices} />
+          </Panel>
+          <Panel title={`Presets · ${presets.length}`} aside={<span className="label">every setting, not the sounds in the banks</span>}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <input value={presetName} onChange={(e) => setPresetName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && savePreset()} placeholder="preset name" style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '4px 8px' }} />
+              <Button small primary onClick={savePreset} title="stores the current settings under this name; an existing preset with the same name is replaced">Store</Button>
+              <Button small disabled={!presets.some((p) => p.name === presetName.trim())} onClick={() => loadPreset(presetName.trim())}>Load</Button>
+              <Button small disabled={!presets.some((p) => p.name === presetName.trim())} onClick={() => { keepPresets(presets.filter((p) => p.name !== presetName.trim())); setMsg({ text: `preset "${presetName.trim()}" deleted` }); }}>Delete</Button>
+              <Button small disabled={!presets.length} onClick={exportPresets}>export presets</Button>
+              <label style={{ display: 'inline-block' }}>
+                <input type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={(e) => { void importPresets(e.target.files?.[0]); e.target.value = ''; }} />
+                <span className="btn small" style={{ border: '1px solid var(--line-strong)', padding: '5px 10px', cursor: 'pointer', display: 'inline-block' }}>import presets</span>
+              </label>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{presets.map((p) => <Button key={p.name} small active={p.name === presetName.trim()} onClick={() => loadPreset(p.name)}>{p.name}</Button>)}</div>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A preset holds the rates, pitch, portions, fades, trajectories, reverb and its EQ, effects, dynamics, Transform processing, depth, band-pass, memory settings and the three master controls. They are kept in this browser; export them to back them up or to move them to another computer.</span>
           </Panel>
           <Panel title="Sonic memory" aside={<span style={{ display: 'flex', gap: 6 }}>
             <Button small active={mode === 'independent'} onClick={() => { setMode('independent'); mem.current = { n: 0, hist: [] }; }}>Independent</Button>
