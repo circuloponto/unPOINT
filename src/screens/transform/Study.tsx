@@ -13,6 +13,7 @@ import { store as db } from '../../lib/db';
 import { uid } from '../../lib/format';
 import { ingestBlob } from '../../lib/ingest';
 import { FEATURES_VERSION, FEATURE_SETTINGS, measureObject } from '../../lib/objectFeatures';
+import { DEFAULT_URL, health, separate, verify, type Check, type Health, type SepRequest, type SepResult } from '../../lib/separation';
 import { encodeWav } from '../../lib/wav';
 import { useCorpus, type ObjectProfile } from '../../state/corpus';
 import { useApp } from '../../state/store';
@@ -80,11 +81,58 @@ export function StudyView() {
   const [notes, setNotes] = useState('');
   const [keepAudio, setKeepAudio] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
+  // separation
+  const [sepUrl, setSepUrl] = useState(() => localStorage.getItem('unpoint.sepurl') ?? DEFAULT_URL);
+  const [sepHealth, setSepHealth] = useState<Health | null>(null);
+  const [sepPrompt, setSepPrompt] = useState('');
+  const [useSpan, setUseSpan] = useState(false);
+  const [spanA, setSpanA] = useState(0);
+  const [spanB, setSpanB] = useState(1);
+  const [predictSpans, setPredictSpans] = useState(false);
+  const [candidates, setCandidates] = useState(1);
+  const [running, setRunning] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [result, setResult] = useState<{ res: SepResult; checks: Check[]; prompt: string; settings: Record<string, number | string> } | null>(null);
+  const [sepInfo, setSepInfo] = useState<{ backend: string; model: string; prompt: string; settings: Record<string, number | string> } | null>(null);
+  const abort = useRef<AbortController | null>(null);
   const player = useRef<AudioBufferSourceNode | null>(null);
   const [playingKey, setPlayingKey] = useState('');
 
   useEffect(() => { void C.load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => stopPlay(), []);
+  useEffect(() => () => { stopPlay(); abort.current?.abort(); }, []);
+  useEffect(() => {
+    if (!running) return;
+    const t0 = Date.now();
+    const id = window.setInterval(() => setElapsed((Date.now() - t0) / 1000), 250);
+    return () => clearInterval(id);
+  }, [running]);
+
+  const checkServer = async () => { localStorage.setItem('unpoint.sepurl', sepUrl); setSepHealth(null); setSepHealth(await health(sepUrl)); };
+  const runSeparation = async () => {
+    if (!passage) { setMsg({ text: 'load a reference passage first', error: true }); return; }
+    if (!sepPrompt.trim() && !useSpan) { setMsg({ text: 'write a short prompt for the separator, or choose a time span', error: true }); return; }
+    const dur = passage.ch[0].length / passage.sr;
+    const req: SepRequest = { ch: passage.ch, sr: passage.sr, prompt: sepPrompt.trim(), span: useSpan ? [Math.max(0, Math.min(spanA, spanB)), Math.min(dur, Math.max(spanA, spanB))] : undefined, predictSpans, candidates };
+    localStorage.setItem('unpoint.sepurl', sepUrl);
+    const ac = new AbortController();
+    abort.current = ac;
+    setRunning(true); setElapsed(0); setResult(null); setMsg(null);
+    try {
+      const res = await separate(sepUrl, req, ac.signal);
+      setResult({ res, checks: verify(res, req), prompt: req.prompt, settings: { span: req.span ? `${req.span[0].toFixed(2)}–${req.span[1].toFixed(2)} s` : 'whole passage', predictSpans: predictSpans ? 'yes' : 'no', candidates } });
+    } catch (e) {
+      setMsg({ text: ac.signal.aborted ? 'cancelled: the server may still be working, but its answer will be ignored' : `separation failed: ${e instanceof Error ? e.message : 'unknown error'}`, error: !ac.signal.aborted });
+    }
+    setRunning(false);
+  };
+  const acceptResult = () => {
+    if (!result || !passage) return;
+    const { res } = result;
+    setTarget({ ch: res.target, sr: res.sr, label: `${passage.label} · isolated: ${result.prompt || 'time span'}`, workId: passage.workId, segId: passage.segId, start: passage.start, end: passage.end, rights: passage.rights, from: passage.from });
+    setSepInfo({ backend: res.backend, model: res.model ?? '', prompt: result.prompt, settings: result.settings });
+    setResult(null);
+    setMsg({ text: 'accepted as the target: it is an estimate, check it in the inspector' });
+  };
 
   function stopPlay() {
     try { player.current?.stop(); } catch { /* already stopped */ }
@@ -126,7 +174,7 @@ export function StudyView() {
     const b = await getBuffer(s.id);
     if (!b) return;
     const clip: Clip = { ch: slice(b, 0, b.duration), sr: b.sampleRate, label: s.name, rights: 'own library sound', from: 'library' };
-    if (as === 'passage') setPassage(clip); else setTarget(clip);
+    if (as === 'passage') setPassage(clip); else { setTarget(clip); setSepInfo(null); }
     setMsg(null);
   };
   const loadFile = async (f: File | undefined, as: 'passage' | 'target') => {
@@ -134,7 +182,7 @@ export function StudyView() {
     try {
       const b = await decodeBlob(f);
       const clip: Clip = { ch: slice(b, 0, b.duration), sr: b.sampleRate, label: f.name, rights: 'unknown', from: 'file' };
-      if (as === 'passage') setPassage(clip); else setTarget(clip);
+      if (as === 'passage') setPassage(clip); else { setTarget(clip); setSepInfo(null); }
       setMsg(null);
     } catch { setMsg({ text: `${f.name} could not be read`, error: true }); }
   };
@@ -175,7 +223,7 @@ export function StudyView() {
       id, name: name.trim(), createdAt: Date.now(),
       provenance: {
         referenceWorkId: passage?.workId, referenceSegmentId: passage?.segId, referenceStartTime: passage?.start, referenceEndTime: passage?.end,
-        sourceRecordingReference: passage?.label ?? subject.label, separationBackend: target ? 'supplied by the composer' : 'none', rightsStatus: subject.rights, notes: '',
+        sourceRecordingReference: passage?.label ?? subject.label, separationBackend: sepInfo ? sepInfo.backend : target ? 'supplied by the composer' : 'none', separationModelVersion: sepInfo?.model || undefined, separationPrompt: sepInfo?.prompt || undefined, separationSettings: sepInfo?.settings, rightsStatus: subject.rights, notes: '',
       },
       audio, perceptual,
       measured: { version: FEATURES_VERSION, settings: { ...FEATURE_SETTINGS }, of: measured.of, values: measured.values },
@@ -249,12 +297,58 @@ export function StudyView() {
             </div>
           </Panel>
 
+          <Panel title="2b · Isolate with a separator (experimental)" aside={<span className="label">local · nothing is uploaded</span>}>
+            <div style={row}>
+              <input className="field" style={{ flex: 1, minWidth: 200 }} value={sepUrl} onChange={(e) => setSepUrl(e.target.value)} aria-label="separation server address" />
+              <Button small onClick={() => void checkServer()}>check connection</Button>
+              {sepHealth && <span style={{ fontSize: 12, color: sepHealth.ok ? 'var(--accent)' : 'var(--danger)' }}>{sepHealth.ok ? `connected · ${sepHealth.backend}${sepHealth.model ? ' · ' + sepHealth.model : ''} · ${sepHealth.device}` : `no answer (${sepHealth.error}). See tools/separation/README.md`}</span>}
+            </div>
+            <input className="field" value={sepPrompt} placeholder="a short prompt for the separator, lowercase: metallic scrape" onChange={(e) => setSepPrompt(e.target.value)} />
+            <span className="label" style={lbl}>The separator understands a short noun or verb phrase better than a sentence; your own description above is kept separately.</span>
+            <div style={row}>
+              <label style={{ fontSize: 13, display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={useSpan} onChange={(e) => setUseSpan(e.target.checked)} />the object is only in part of the passage:</label>
+              <input className="field" type="number" step={0.05} min={0} style={{ width: 80 }} disabled={!useSpan} value={spanA} onChange={(e) => setSpanA(Number(e.target.value))} />
+              <span className="label">to</span>
+              <input className="field" type="number" step={0.05} min={0} style={{ width: 80 }} disabled={!useSpan} value={spanB} onChange={(e) => setSpanB(Number(e.target.value))} />
+              <span className="label">s</span>
+            </div>
+            <div style={row}>
+              <label style={{ fontSize: 13, display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={predictSpans} onChange={(e) => setPredictSpans(e.target.checked)} />let the model guess where it occurs (slower)</label>
+              <span className="label">candidates</span>
+              <Select value={String(candidates)} options={[1, 2, 4, 8].map((n) => ({ value: String(n), label: String(n) }))} onChange={(v) => setCandidates(Number(v))} />
+              {running ? <Button onClick={() => abort.current?.abort()}>■ cancel ({elapsed.toFixed(0)} s)</Button> : <Button primary disabled={!passage} onClick={() => void runSeparation()}>isolate</Button>}
+            </div>
+            {result && passage && (
+              <div style={{ border: '1px solid var(--accent)', padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span className="label" style={{ color: 'var(--accent)' }}>ESTIMATED: this is what the model returned, not a recovered original. Listen to all three before accepting.</span>
+                <div style={row}>
+                  <Button small active={playingKey === 'o'} onClick={() => void playClip(passage, 'o')}>▶ original</Button>
+                  <Button small active={playingKey === 'rt'} onClick={() => void playClip({ ...passage, ch: result.res.target, sr: result.res.sr }, 'rt')}>▶ target</Button>
+                  <Button small active={playingKey === 'rr'} onClick={() => void playClip({ ...passage, ch: result.res.residual, sr: result.res.sr }, 'rr')}>▶ residual</Button>
+                </div>
+                <span className="label" style={lbl}>original</span><Wave ch={passage.ch} color="#888" />
+                <span className="label" style={lbl}>target</span><Wave ch={result.res.target} />
+                <span className="label" style={lbl}>residual (everything else)</span><Wave ch={result.res.residual} color="#5ec8ff" />
+                <span className="label" style={lbl}>spectrogram of the target</span>
+                <Spectrogram ch={result.res.target} sr={result.res.sr} log={logF} height={150} />
+                {result.checks.map((c) => <div key={c.label} style={{ fontSize: 12, color: c.warn ? 'var(--danger)' : 'var(--fg)' }}>{c.warn ? '⚠ ' : ''}{c.label}: {c.value}</div>)}
+                <span className="label" style={lbl}>These checks describe what came back. None of them says the separation is right; that is for your ear.</span>
+                <div style={row}>
+                  <Button primary onClick={acceptResult}>accept as the target</Button>
+                  <Button onClick={() => void runSeparation()}>retry</Button>
+                  <Button onClick={() => document.querySelector<HTMLTextAreaElement>('textarea')?.focus()}>edit the description</Button>
+                  <Button onClick={() => setResult(null)}>reject (the passage stays)</Button>
+                </div>
+              </div>
+            )}
+          </Panel>
+
           <Panel title="3 · The isolated target" aside={<span className="label">estimated, never assumed</span>}>
             <div style={row}>
               <Button small onClick={() => void loadLibrary('target')}>the selected library sound</Button>
               {fileBtn('a file', 'target')}
-              {target && <Button small onClick={() => setTarget(null)}>clear</Button>}
-              <span className="label" style={lbl}>Isolate it in any tool you have and bring the result here. Automatic isolation comes in a later phase.</span>
+              {target && <Button small onClick={() => { setTarget(null); setSepInfo(null); }}>clear</Button>}
+              <span className="label" style={lbl}>Bring an isolated version from any tool, or isolate one above.</span>
             </div>
             {target && <span className="label" style={lbl}>target: {target.label} · {(target.ch[0].length / target.sr).toFixed(2)} s</span>}
           </Panel>
