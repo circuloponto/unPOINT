@@ -64,7 +64,7 @@ export function HachoirView() {
             src="/hachoir.html"
             title="Hachoir"
             allow="microphone; autoplay"
-            style={{ width: '100%', height: 'calc(100vh - 190px)', minHeight: 760, border: '1px solid var(--line-strong)', background: '#2140c8' }}
+            style={{ width: '100%', height: 'calc(100vh - 190px)', minHeight: 760, border: '1px solid var(--line-strong)', background: '#000' }}
           />
           <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
             Hachoir has its own sound engine. Use its "Record output" button to put what it plays into the library (Transform tab). Its sounds and settings are remembered by the browser; the library sounds you send are only kept inside Hachoir.
