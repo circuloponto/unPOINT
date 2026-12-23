@@ -201,5 +201,5 @@ Decision (owner): direct port under GPL-3, stereo only. unPOINT is now GPL-3.0-o
 
 ## Voice: a mouth take guides Compose
 - [x] Compose → Voice: record or open a mouth take; it is cut into gestures (loudness contour, timing); every sound of a dropped folder/zip is measured (duration, contour, onset, brightness, noisiness); gestures are matched to the closest sounds; the piece places them at the gestures' times with each sound's amplitude reshaped to the mouth's contour. Mouth takes can be saved to the library (tag `mouth`, `type:...`).
-- [ ] Clatter driven by a mouth take (onsets as triggers, loudness as level, brightness steering pitch/band-pass).
+- [x] Clatter driven by a mouth take: Mouth score panel; each gesture triggers a Clatter sound at its time, as loud and as long as the gesture, shaped by the mouth contour, brightness steering pitch.
 - [ ] Tune the descriptors and weights on real mouth takes and real matter.

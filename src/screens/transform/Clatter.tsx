@@ -16,6 +16,9 @@ import { TABS } from './Palette';
 import { save } from '../../lib/exportSounds';
 import { addRendered } from '../../lib/ingest';
 import { analyse, roleFrom } from '../../lib/roles';
+import { HOP, mono, rmsEnv } from '../../lib/voice';
+import { MouthScore } from './MouthScore';
+import type { Score } from './MouthScore';
 import type { Feat } from '../../lib/roles';
 import { makeZip } from '../../lib/zip';
 import { encodeWav } from '../../lib/wav';
@@ -128,6 +131,8 @@ function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
 /** how an event relates to the earlier ones: first appearance, or (Memory mode, later stages) a return of an earlier identity */
 type Relation = 'first' | 'echo' | 'mutation' | 'relative';
 interface Plan {
+  /** a loudness contour (10 ms steps) that shapes the sound over its length, from a mouth score */
+  shape?: Float32Array;
   /** event identity and ancestry; the source id and family live on `item` */
   eid: string;
   parent?: string;
@@ -154,6 +159,32 @@ interface Plan {
 }
 interface Ev { t: number; plan: Plan }
 
+/** a mouth gesture shapes the sound: the portion is as long as the gesture, and the amplitude follows the mouth's contour (after removing part of the sound's own) */
+function fitToScore(p: Plan, sc: Score): Plan {
+  const b = p.item.buf;
+  const sr = b.sampleRate;
+  const span = Math.min(b.duration, sc.dur * p.rate);
+  const off = Math.random() * Math.max(0, b.duration - span);
+  const dur = span / p.rate;
+  const a0 = Math.floor(off * sr);
+  const a1 = Math.min(b.length, a0 + Math.ceil(span * sr));
+  const own = rmsEnv(mono(Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c).subarray(a0, a1))), sr);
+  let omax = 1e-6;
+  for (const v of own) omax = Math.max(omax, v);
+  const n = Math.max(3, Math.ceil(dur / HOP) + 1);
+  const shape = new Float32Array(n);
+  for (let k = 0; k < n; k++) {
+    const m = sc.env[Math.min(sc.env.length - 1, k)] ?? 0;
+    const fn = (own[Math.min(own.length - 1, Math.round(k * p.rate))] ?? 0) / omax;
+    shape[k] = Math.min(6, 1 - sc.follow + (sc.follow * m) / Math.max(0.12, Math.pow(fn, sc.flat)));
+  }
+  const sm = Float32Array.from(shape);
+  for (let k = 1; k < n - 1; k++) sm[k] = (shape[k - 1] + 2 * shape[k] + shape[k + 1]) / 4;
+  sm[0] *= 0.3;
+  sm[n - 1] = 0;
+  return { ...p, off, span, dur, sliced: true, fadeIn: Math.min(0.01, dur / 4), fadeOut: 0.004, shape: sm };
+}
+
 /** the exact same voice graph for live playing and for offline stems: `dry` gets the sound, `wetIn` the reverb send */
 function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNode, wetIn: AudioNode) {
   const src = ctx.createBufferSource();
@@ -179,6 +210,13 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   const chain = plan.fx.map((f) => buildFx(ctx, f, when));
   src.connect(g);
   let node: AudioNode = g;
+  let shapeG: GainNode | null = null;
+  if (plan.shape && plan.shape.length >= 2) {
+    shapeG = ctx.createGain();
+    shapeG.gain.setValueCurveAtTime(plan.shape, when, Math.max(0.02, plan.dur));
+    node.connect(shapeG);
+    node = shapeG;
+  }
   for (const f of chain) { node.connect(f.input); node = f.output; }
   // stacked effects can still add up: a fast limiter catches whatever the per-effect compensation misses
   const guard = ctx.createDynamicsCompressor();
@@ -195,7 +233,7 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   oscs.forEach((o) => o.stop(when + plan.dur + plan.tail + 0.1));
   if (plan.sliced) src.start(when, plan.off, plan.span);
   else src.start(when);
-  return { src, oscs, nodes: [src, g, pan, dg, send, guard, ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
+  return { src, oscs, nodes: [src, g, pan, dg, send, guard, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
 }
 
 /** the shape of the reverb: how long it lasts, how fast highs and lows die away, early reflections, and the tone of its return */
@@ -409,6 +447,7 @@ export function ClatterView() {
   const voices = useRef(0);
   const live = useRef(new Set<AudioBufferSourceNode>());
   const evSeq = useRef(0);
+  const scoreStop = useRef<(() => void) | null>(null);
   /** what Memory mode remembers: every event so far, counted, with the ones that can still return */
   const mem = useRef<{ n: number; hist: { plan: Plan; n: number; done: boolean }[] }>({ n: 0, hist: [] });
   const band = useRef<Band | null>(null);
@@ -602,12 +641,12 @@ export function ClatterView() {
     }
   };
 
-  const trigger = async (y = Math.random()) => {
+  const trigger = async (y = Math.random(), sc?: Score) => {
     if (voices.current >= L.current.maxVoices) return;
     const l = L.current;
     let plan: Plan | null = null;
     let recurOf: { plan: Plan; n: number; done: boolean } | null = null;
-    if (l.mode === 'memory') {
+    if (l.mode === 'memory' && !sc) {
       const m = mem.current;
       const idx = ++m.n;
       // an event stays eligible from recMin intervening events until recMax, then it is forgotten
@@ -645,10 +684,11 @@ export function ClatterView() {
         }
       }
     }
-    if (!plan) plan = draw(y);
+    if (!plan) plan = draw(y, sc && sc.steer && l.pitchOn ? { semis: (sc.z / 1.5) * l.pitch } : undefined);
     if (!plan) return;
     // a returning sound keeps its identity: it is not re-processed at random
     if (plan.relation === 'first' && l.modChance > 0 && Math.random() * 100 < l.modChance) plan = await bake(plan);
+    if (sc) plan = fitToScore(plan, sc);
     if (l.mode === 'memory' && plan.gen < l.recDepth) {
       const m = mem.current;
       m.hist.push({ plan, n: m.n, done: false });
@@ -696,6 +736,7 @@ export function ClatterView() {
     setRunning(false);
     for (const n of [...live.current]) { try { n.stop(); } catch { /* already stopped */ } }
     live.current.clear();
+    scoreStop.current?.();
     mem.current = { n: 0, hist: [] };
     if (reverb.current) { reverb.current.conv.disconnect(); reverb.current.eq.nodes.forEach((n) => n.disconnect()); reverb.current = null; }
     if (band.current) { band.current.input.disconnect(); band.current.nodes.forEach((n) => n.disconnect()); band.current = null; }
@@ -952,6 +993,7 @@ export function ClatterView() {
               </>
             )}
           </Panel>
+          <MouthScore fire={(sc) => void trigger(sc.y, sc)} stopRef={scoreStop} />
           <Panel title="Band-pass on everything" aside={<Button small active={bandOn} onClick={() => setBandOn(!bandOn)}>{bandOn ? 'on' : 'off'}</Button>}>
             <Slider label="Centre frequency" value={Math.round(Math.log2(bandF / 40) * 100)} min={0} max={Math.round(Math.log2(16000 / 40) * 100)} step={1} format={() => `${bandF >= 1000 ? (bandF / 1000).toFixed(2) + ' kHz' : Math.round(bandF) + ' Hz'}`} onChange={(v) => setBandF(40 * Math.pow(2, v / 100))} />
             <Slider label="Width" value={bandW} min={0.2} max={8} step={0.05} format={(v) => `${v.toFixed(2)} oct`} onChange={setBandW} />
