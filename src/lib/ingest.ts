@@ -118,3 +118,16 @@ export function confirmDeleteSound(id: string): boolean {
   deleteSound(id);
   return true;
 }
+
+/** Asks once, then deletes every sound in the list. */
+export function confirmDeleteSounds(ids: string[]): boolean {
+  const app = useApp.getState();
+  const found = ids.filter((id) => app.sounds.some((s) => s.id === id));
+  if (!found.length) return false;
+  const gone = new Set(found);
+  const kids = app.sounds.filter((s) => !gone.has(s.id) && s.parents.some((p) => gone.has(p))).length;
+  const extra = kids ? `\n\n${kids} other sound(s) were made from them. They stay, but lose their link.` : '';
+  if (!confirm(`Delete ${found.length} sound(s)? This cannot be undone.${extra}`)) return false;
+  for (const id of found) deleteSound(id);
+  return true;
+}

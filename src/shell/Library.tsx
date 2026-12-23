@@ -4,7 +4,7 @@ import { LoadAudioButton } from '../components/LoadAudioButton';
 import { Tab, Button } from '../components/ui';
 import { Waveform } from '../components/Waveform';
 import { secs } from '../lib/format';
-import { confirmDeleteSound } from '../lib/ingest';
+import { confirmDeleteSound, confirmDeleteSounds } from '../lib/ingest';
 import type { LibraryKind } from '../lib/types';
 import { useApp } from '../state/store';
 import { TYPOMORPHOLOGY } from './Settings';
@@ -29,6 +29,20 @@ export function Library({ footer }: { footer?: ReactNode }) {
     else if (clash) setNote(`"${n}" is already used by another sound`);
     else if (n !== st.sounds.find((x) => x.id === id)?.name) { st.updateSound(id, { name: n }); setNote(`renamed to ${n}`); }
     setEditing(null);
+  };
+  // ticked rows, for deleting several at once; shift-click ticks a range
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [lastTick, setLastTick] = useState<string | null>(null);
+  const tick = (id: string, shift: boolean, ids: string[]) => {
+    setTicked((t) => {
+      const n = new Set(t);
+      const a = lastTick ? ids.indexOf(lastTick) : -1;
+      const b = ids.indexOf(id);
+      if (shift && a >= 0 && b >= 0) { const on = !t.has(id); for (let i = Math.min(a, b); i <= Math.max(a, b); i++) { if (on) n.add(ids[i]); else n.delete(ids[i]); } }
+      else if (n.has(id)) n.delete(id); else n.add(id);
+      return n;
+    });
+    setLastTick(id);
   };
   const list = sounds.filter((s) => s.kind === libraryTab && (!q || s.tags.some((t) => t.includes(q))));
 
@@ -59,6 +73,11 @@ export function Library({ footer }: { footer?: ReactNode }) {
           ))}
         </select>
       </div>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', padding: '4px 8px', flexWrap: 'wrap' }}>
+        <Button small onClick={() => setTicked(new Set(list.map((x) => x.id)))} disabled={!list.length} title="tick every sound listed here">tick all</Button>
+        <Button small onClick={() => setTicked(new Set())} disabled={!ticked.size}>untick</Button>
+        <Button small disabled={!ticked.size} onClick={() => { if (confirmDeleteSounds([...ticked])) setTicked(new Set()); }} title="deletes every ticked sound, asking once">delete ticked ({ticked.size})</Button>
+      </div>
       <div className="library-list">
         {list.length === 0 && (
           <div className="library-empty">{sounds.length === 0 ? 'library is empty · load or record a sound' : 'no sounds here'}</div>
@@ -78,6 +97,13 @@ export function Library({ footer }: { footer?: ReactNode }) {
             }}
           >
             <span className="name">
+              <input
+                type="checkbox"
+                checked={ticked.has(s.id)}
+                title="tick to delete several at once (shift-click ticks a range)"
+                onClick={(e) => { e.stopPropagation(); tick(s.id, e.shiftKey, list.map((x) => x.id)); }}
+                onChange={() => undefined}
+              />
               <span className={`origin ${s.origin}`}>{s.origin}</span>
               {editing === s.id ? (
                 <input
