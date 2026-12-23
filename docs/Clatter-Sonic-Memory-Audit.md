@@ -74,3 +74,15 @@ Decisions: family = `family:<name>` tag on a library sound (no new storage forma
 - Safeguards: `depth` (generations a chain may reach; 1 = only first appearances return), `most remembered at once`, one return per event, memory cleared by Stop all and when switching mode.
 - Every event's `parent`, `gen` and `relation` are filled and written to the export csv; the "last sound" line shows `↺ echo of e12 (gen 1)`.
 - Not done: Variation / Identity / Recurrence master controls (Stage 5), event list (Stage 6). There is no composition end in live mode, so "not beyond the end" does not apply.
+
+## Stage 5 — done (Variation, Identity, Recurrence)
+
+Three sliders in the Sonic memory panel; 50 means every detailed setting works exactly as set, so existing behaviour is unchanged at the defaults. They scale, and never overwrite, the detailed settings.
+
+| Control | Applies in | What it scales |
+|---|---|---|
+| Variation | Independent and Memory | the random ranges: pitch range, portion-length spread, reverb min–max spread, fade spread, chance of dynamics, chance of effects (0 = narrow, 100 = twice as wide) |
+| Identity | Memory | how far a returning sound moves from its parent (pitch, portion jitter, level, reverb deltas, echo/mutation/relative alike), and how likely its effects are kept (always at 50 and above, never at 0) |
+| Recurrence | Memory | the chance an eligible sound returns, and how many sounds are remembered |
+
+Variation and Identity are independent axes: Variation widens what fresh choices (portion, path, space) can be, Identity governs what is carried over from the parent (source, effects, size of the pitch/level moves). The detailed return settings sit under "Advanced".

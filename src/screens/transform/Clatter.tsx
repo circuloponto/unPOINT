@@ -404,6 +404,10 @@ export function ClatterView() {
   const [sliceMax, setSliceMax] = useState(600);
   const [fadeOn, setFadeOn] = useState(false);
   const [mode, setMode] = useState<'independent' | 'memory'>('independent');
+  // the three high-level controls: 50 leaves the detailed settings exactly as they are, less narrows them, more widens them
+  const [vary, setVary] = useState(50);
+  const [ident, setIdent] = useState(50);
+  const [recur, setRecur] = useState(50);
   const [recProb, setRecProb] = useState(60);
   const [recMin, setRecMin] = useState(4);
   const [recMax, setRecMax] = useState(12);
@@ -458,8 +462,8 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -530,7 +534,14 @@ export function ClatterView() {
 
   /** draws everything random about one sound */
   const draw = (y: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }): Plan | null => {
-    const l = L.current;
+    // Variation: widens or narrows the random ranges the detailed settings give (50 = as they are)
+    const l0 = L.current;
+    const vs = l0.vary / 50;
+    const spread = (a: number, b: number, lo: number, hi: number): [number, number] => { const m = (a + b) / 2; const h = ((b - a) / 2) * vs; return [Math.max(lo, m - h), Math.min(hi, m + h)]; };
+    const [sMin, sMax] = spread(l0.sliceMin, l0.sliceMax, 10, 5000);
+    const [rMin, rMax] = spread(l0.revMin, l0.revMax, 0, 100);
+    const [fMin, fMax] = spread(l0.fadeMin, l0.fadeMax, 1, 4000);
+    const l = { ...l0, pitch: Math.min(48, l0.pitch * vs), sliceMin: sMin, sliceMax: sMax, revMin: rMin, revMax: rMax, fadeMin: fMin, fadeMax: fMax, tameChance: Math.min(100, l0.tameChance * vs), fxChance: Math.min(100, l0.fxChance * vs) };
     const hasP = l.banks.P.length > 0;
     const hasQ = l.banks.Q.length > 0;
     if (!opt?.item && !hasP && !hasQ) return null;
@@ -652,30 +663,34 @@ export function ClatterView() {
       // an event stays eligible from recMin intervening events until recMax, then it is forgotten
       m.hist = m.hist.filter((h) => !h.done && idx - h.n - 1 <= l.recMax);
       const elig = m.hist.filter((h) => idx - h.n - 1 >= l.recMin);
-      recurOf = elig.find(() => Math.random() * 100 < l.recProb) ?? null;
+      recurOf = elig.find(() => Math.random() * 100 < Math.min(100, l.recProb * (l.recur / 50))) ?? null;
       if (recurOf) {
         const pp = recurOf.plan;
         const tot = Math.max(1, l.wEcho + l.wMut + l.wRel);
         const roll = Math.random() * tot;
         let how: Relation = roll < l.wEcho ? 'echo' : roll < l.wEcho + l.wMut ? 'mutation' : 'relative';
-        const rr2 = (a: number, b: number) => a + Math.random() * (b - a);
+        // Identity: the lower it is, the further a returning sound moves from its parent, and the more likely its effects are redrawn
+        const k = (100 - l.ident) / 50;
+        const rr2 = (a: number, b: number) => (a + Math.random() * (b - a)) * k;
+        const rf = (c: number, w: number) => c + (Math.random() * 2 - 1) * w * k;
+        const keepFx = Math.random() * 100 < l.ident * 2;
         if (how === 'relative') {
           // a different sound of the same family, carrying the parent's effect character
           const kin = pp.item.familyId ? [...l.banks.P, ...l.banks.Q].filter((i) => i.familyId === pp.item.familyId && i.sourceId !== pp.item.sourceId) : [];
-          if (kin.length) plan = draw(y, { item: kin[Math.floor(Math.random() * kin.length)], semis: pp.semis + rr2(-2, 2), fx: pp.fx });
+          if (kin.length) plan = draw(y, { item: kin[Math.floor(Math.random() * kin.length)], semis: pp.semis + rr2(-2, 2), fx: keepFx ? pp.fx : undefined });
           else how = 'mutation';
         }
-        if (!plan && how === 'mutation') plan = draw(y, { item: pp.item, semis: pp.semis + rr2(-7, 7), fx: pp.fx });
+        if (!plan && how === 'mutation') plan = draw(y, { item: pp.item, semis: pp.semis + rr2(-7, 7), fx: keepFx ? pp.fx : undefined });
         if (!plan && how === 'echo') {
           const p = draw(y, { item: pp.item, semis: pp.semis + rr2(-0.4, 0.4), fx: pp.fx });
           if (p) {
             // the same sound back, nearly the same portion, level, path and space
             const tot2 = pp.item.buf.duration;
-            const span = pp.sliced ? Math.min(tot2, pp.span * rr2(0.92, 1.08)) : tot2;
-            const off = pp.sliced ? Math.max(0, Math.min(tot2 - span, pp.off + rr2(-0.03, 0.03) * span)) : 0;
+            const span = pp.sliced ? Math.min(tot2, pp.span * rf(1, 0.08)) : tot2;
+            const off = pp.sliced ? Math.max(0, Math.min(tot2 - span, pp.off + rf(0, 0.03) * span)) : 0;
             const curve = trajectory(pp.kind, 128);
             for (let i = 0; i < curve.length; i++) curve[i] *= l.width / 100;
-            plan = { ...p, off, span, dur: span / p.rate, sliced: pp.sliced, level: pp.level * rr2(0.9, 1.1), tamed: pp.tamed, kind: pp.kind, curve, wet: Math.max(0, Math.min(1, pp.wet + rr2(-0.05, 0.05))), fadeIn: pp.fadeIn, fadeOut: pp.fadeOut };
+            plan = { ...p, off, span, dur: span / p.rate, sliced: pp.sliced, level: pp.level * rf(1, 0.1), tamed: pp.tamed, kind: pp.kind, curve, wet: Math.max(0, Math.min(1, pp.wet + rr2(-0.05, 0.05))), fadeIn: pp.fadeIn, fadeOut: pp.fadeOut };
           }
         }
         if (plan) {
@@ -692,7 +707,7 @@ export function ClatterView() {
     if (l.mode === 'memory' && plan.gen < l.recDepth) {
       const m = mem.current;
       m.hist.push({ plan, n: m.n, done: false });
-      while (m.hist.length > l.recPending) m.hist.shift();
+      while (m.hist.length > Math.max(1, Math.round(l.recPending * (l.recur / 50)))) m.hist.shift();
     }
     const ctx = await engine.ensure();
     const t0 = ctx.currentTime + 0.004;
@@ -980,8 +995,17 @@ export function ClatterView() {
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
               {mode === 'independent' ? 'Independent: every sound is drawn on its own, as before.' : 'Memory: a sound that has been heard can come back later, after a stretch of other sounds. It returns as an echo (the same sound, nearly unchanged), a mutation (the same sound, much changed) or a distant relative (another sound of the same family, with the same effect character). Families are set in "Sound families".'}
             </span>
+            <Slider label="Variation: how different one sound can be from the next" value={vary} min={0} max={100} step={1} format={(v) => (v === 50 ? 'as set below' : v < 50 ? 'narrower' : 'wider')} onChange={setVary} />
             {mode === 'memory' && (
               <>
+                <Slider label="Identity: how much a returning sound keeps of its source" value={ident} min={0} max={100} step={1} format={(v) => (v === 50 ? 'as set below' : v < 50 ? 'freer' : 'closer')} onChange={setIdent} />
+                <Slider label="Recurrence: how often earlier sounds come back" value={recur} min={0} max={100} step={1} format={(v) => (v === 50 ? 'as set below' : v < 50 ? 'rarer' : 'more often')} onChange={setRecur} />
+                <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
+                  The three work together, not against each other: high Variation with high Identity changes pitch, portion, space and path a lot while the returning sound keeps its source and its effects. At 50 every detailed setting works exactly as it is set; the controls only widen or narrow it.
+                  Variation scales the random ranges of pitch, portion length, reverb, fades, chance of dynamics and of effects. Identity scales how far a returning sound moves from its parent (pitch, portion, level, space) and how likely its effects are kept. Recurrence scales the chance of a return and how many sounds are remembered.
+                </span>
+                <details>
+                  <summary className="label" style={{ cursor: 'pointer' }}>Advanced: the detailed settings for returns</summary>
                 <Slider label="Chance that an eligible sound returns, per new sound" value={recProb} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setRecProb} />
                 <Slider label="Earliest return: after at least" value={recMin} min={0} max={40} step={1} format={(v) => `${v} other sounds`} onChange={(v) => { setRecMin(v); if (v > recMax) setRecMax(v); }} />
                 <Slider label="Latest return: forgotten after" value={recMax} min={0} max={80} step={1} format={(v) => `${v} other sounds`} onChange={(v) => { setRecMax(v); if (v < recMin) setRecMin(v); }} />
@@ -990,6 +1014,7 @@ export function ClatterView() {
                 <Slider label="How it returns: distant relative (needs families)" value={wRel} min={0} max={100} step={5} format={(v) => `${v}`} onChange={setWRel} />
                 <Slider label="Depth: how many returns in a chain (1 = only first appearances return)" value={recDepth} min={1} max={4} step={1} onChange={setRecDepth} />
                 <Slider label="Most sounds remembered at once" value={recPending} min={1} max={40} step={1} onChange={setRecPending} />
+                </details>
               </>
             )}
           </Panel>
