@@ -8,18 +8,28 @@ interface UnpointDB extends DBSchema {
   audio: { key: string; value: Blob };
   /** precomputed min/max peaks for waveform drawing */
   peaks: { key: string; value: Float32Array };
+  /** the corpus (works, segments, relationships, observations, models, profiles) as one record */
+  corpus: { key: string; value: unknown };
+  /** reference recordings used for study: kept apart from the playable library */
+  refaudio: { key: string; value: Blob };
 }
 
 let dbp: Promise<IDBPDatabase<UnpointDB>> | null = null;
 
 function db() {
   if (!dbp) {
-    dbp = openDB<UnpointDB>('unpoint', 1, {
-      upgrade(d) {
-        d.createObjectStore('session');
-        d.createObjectStore('sounds', { keyPath: 'id' });
-        d.createObjectStore('audio');
-        d.createObjectStore('peaks');
+    dbp = openDB<UnpointDB>('unpoint', 2, {
+      upgrade(d, old) {
+        if (old < 1) {
+          d.createObjectStore('session');
+          d.createObjectStore('sounds', { keyPath: 'id' });
+          d.createObjectStore('audio');
+          d.createObjectStore('peaks');
+        }
+        if (old < 2) {
+          d.createObjectStore('corpus');
+          d.createObjectStore('refaudio');
+        }
       },
     });
   }
@@ -64,6 +74,21 @@ export const store = {
     const d = await db();
     const [keys, vals] = await Promise.all([d.getAllKeys('peaks'), d.getAll('peaks')]);
     return Object.fromEntries(keys.map((k, i) => [k, vals[i]]));
+  },
+  async loadCorpus(): Promise<unknown> {
+    return (await db()).get('corpus', 'data');
+  },
+  async saveCorpus(v: unknown) {
+    await (await db()).put('corpus', v, 'data');
+  },
+  async saveRef(id: string, blob: Blob) {
+    await (await db()).put('refaudio', blob, id);
+  },
+  async loadRef(id: string) {
+    return (await db()).get('refaudio', id);
+  },
+  async deleteRef(id: string) {
+    await (await db()).delete('refaudio', id);
   },
   async loadPeaks(id: string) {
     return (await db()).get('peaks', id);
