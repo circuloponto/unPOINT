@@ -14,6 +14,7 @@ import { MicromontageView, PhonogeneView, WavesetView } from './transform/Instru
 import { MorphView } from './transform/Morph';
 import { LpgView } from './transform/LowPassGate';
 import { BreathView } from './transform/Breath';
+import { HachoirView } from './transform/Hachoir';
 import { ClatterView } from './transform/Clatter';
 import { Chain } from './transform/Chain';
 import { Deck } from './transform/Deck';
@@ -317,6 +318,7 @@ export function Transform() {
   if (view === 'lpg') return <LpgView />;
   if (view === 'clatter') return <ClatterView />;
   if (view === 'breath') return <BreathView />;
+  if (view === 'hachoir') return <HachoirView />;
 
   if (!sound) {
     return (
