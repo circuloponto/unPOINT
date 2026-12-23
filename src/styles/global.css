@@ -205,6 +205,7 @@ button {
 }
 
 .sound-row {
+  user-select: none;
   border: 1px solid var(--line-strong);
   padding: 8px 10px;
   cursor: pointer;

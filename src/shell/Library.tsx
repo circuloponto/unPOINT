@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { exportSound, exportSounds, type Bits } from '../lib/exportSounds';
 import { LoadAudioButton } from '../components/LoadAudioButton';
 import { Tab, Button } from '../components/ui';
@@ -30,21 +30,22 @@ export function Library({ footer }: { footer?: ReactNode }) {
     else if (n !== st.sounds.find((x) => x.id === id)?.name) { st.updateSound(id, { name: n }); setNote(`renamed to ${n}`); }
     setEditing(null);
   };
-  // ticked rows, for deleting several at once; shift-click ticks a range
+  // mouse selection: click, ctrl/cmd-click toggles, shift-click a range, or press on a row and sweep over others
   const [ticked, setTicked] = useState<Set<string>>(new Set());
-  const [lastTick, setLastTick] = useState<string | null>(null);
-  const tick = (id: string, shift: boolean, ids: string[]) => {
-    setTicked((t) => {
-      const n = new Set(t);
-      const a = lastTick ? ids.indexOf(lastTick) : -1;
-      const b = ids.indexOf(id);
-      if (shift && a >= 0 && b >= 0) { const on = !t.has(id); for (let i = Math.min(a, b); i <= Math.max(a, b); i++) { if (on) n.add(ids[i]); else n.delete(ids[i]); } }
-      else if (n.has(id)) n.delete(id); else n.add(id);
-      return n;
-    });
-    setLastTick(id);
-  };
+  const anchor = useRef<string | null>(null);
+  const sweeping = useRef(false);
+  useEffect(() => {
+    const up = () => { sweeping.current = false; };
+    window.addEventListener('mouseup', up);
+    return () => window.removeEventListener('mouseup', up);
+  }, []);
   const list = sounds.filter((s) => s.kind === libraryTab && (!q || s.tags.some((t) => t.includes(q))));
+  const ids = list.map((x) => x.id);
+  const range = (a: string, b: string) => {
+    const x = ids.indexOf(a), y = ids.indexOf(b);
+    if (x < 0 || y < 0) return new Set([b]);
+    return new Set(ids.slice(Math.min(x, y), Math.max(x, y) + 1));
+  };
 
   return (
     <aside className="left">
@@ -74,9 +75,9 @@ export function Library({ footer }: { footer?: ReactNode }) {
         </select>
       </div>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', padding: '4px 8px', flexWrap: 'wrap' }}>
-        <Button small onClick={() => setTicked(new Set(list.map((x) => x.id)))} disabled={!list.length} title="tick every sound listed here">tick all</Button>
-        <Button small onClick={() => setTicked(new Set())} disabled={!ticked.size}>untick</Button>
-        <Button small disabled={!ticked.size} onClick={() => { if (confirmDeleteSounds([...ticked])) setTicked(new Set()); }} title="deletes every ticked sound, asking once">delete ticked ({ticked.size})</Button>
+        <Button small onClick={() => setTicked(new Set(list.map((x) => x.id)))} disabled={!list.length} title="select every sound listed here">select all</Button>
+        <Button small onClick={() => setTicked(new Set())} disabled={!ticked.size}>clear</Button>
+        <Button small disabled={!ticked.size} onClick={() => { if (confirmDeleteSounds([...ticked])) setTicked(new Set()); }} title="deletes the selected sounds, asking once (Delete key does the same)">delete selected ({ticked.size})</Button>
       </div>
       <div className="library-list">
         {list.length === 0 && (
@@ -87,23 +88,31 @@ export function Library({ footer }: { footer?: ReactNode }) {
             key={s.id}
             role="button"
             tabIndex={0}
-            className={`sound-row ${selectedId === s.id ? 'selected' : ''}`}
-            draggable={editing !== s.id}
+            className={`sound-row ${selectedId === s.id || ticked.has(s.id) ? 'selected' : ''}`}
+            draggable={editing !== s.id && ticked.has(s.id)}
             onDragStart={(e) => e.dataTransfer.setData('text/sound-id', s.id)}
-            onClick={() => select(s.id)}
+            onMouseDown={(e) => {
+              if (e.button !== 0 || editing === s.id || e.shiftKey || e.metaKey || e.ctrlKey || ticked.has(s.id)) return;
+              anchor.current = s.id;
+              sweeping.current = true;
+              setTicked(new Set([s.id]));
+            }}
+            onMouseEnter={() => { if (sweeping.current && anchor.current) setTicked(range(anchor.current, s.id)); }}
+            onClick={(e) => {
+              if (e.shiftKey && anchor.current) setTicked(range(anchor.current, s.id));
+              else if (e.metaKey || e.ctrlKey) { setTicked((t) => { const n = new Set(t); if (n.has(s.id)) n.delete(s.id); else n.add(s.id); return n; }); anchor.current = s.id; }
+              else { setTicked(new Set([s.id])); anchor.current = s.id; }
+              select(s.id);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') select(s.id);
-              else if (e.key === 'Delete' || e.key === 'Backspace') confirmDeleteSound(s.id);
+              else if (e.key === 'Delete' || e.key === 'Backspace') {
+                if (ticked.size > 1 && ticked.has(s.id)) { if (confirmDeleteSounds([...ticked])) setTicked(new Set()); }
+                else confirmDeleteSound(s.id);
+              }
             }}
           >
             <span className="name">
-              <input
-                type="checkbox"
-                checked={ticked.has(s.id)}
-                title="tick to delete several at once (shift-click ticks a range)"
-                onClick={(e) => { e.stopPropagation(); tick(s.id, e.shiftKey, list.map((x) => x.id)); }}
-                onChange={() => undefined}
-              />
               <span className={`origin ${s.origin}`}>{s.origin}</span>
               {editing === s.id ? (
                 <input
