@@ -984,6 +984,52 @@ function setRevEq(eq: RevEq, p: RevP, ctx: BaseAudioContext) {
   lp.Q.value = 0.6;
 }
 
+/** constant-Q balancer: the whole mix is measured in half-octave bands (all the same Q, so every band is as wide, relatively, as the next)
+ *  and a row of peaking filters pulls loud bands down and lifts weak ones toward an even spectrum, slowly, so the mix stays balanced as sounds come and go */
+interface CqP { on: boolean; amt: number; max: number; tilt: number }
+interface Cq { input: GainNode; filters: BiquadFilterNode[]; timer: number }
+const CQ_F = Array.from({ length: 17 }, (_, k) => 40 * Math.pow(2, k / 2));
+const CQ_Q = 2.9;
+function makeBalancer(ctx: BaseAudioContext, dest: AudioNode, get: () => CqP): Cq {
+  const input = ctx.createGain();
+  const an = ctx.createAnalyser();
+  an.fftSize = 8192;
+  an.smoothingTimeConstant = 0;
+  input.connect(an);
+  const filters = CQ_F.map((f) => { const b = ctx.createBiquadFilter(); b.type = 'peaking'; b.frequency.value = f; b.Q.value = CQ_Q; b.gain.value = 0; return b; });
+  let prev: AudioNode = input;
+  filters.forEach((f) => { prev.connect(f); prev = f; });
+  prev.connect(dest);
+  const spec = new Float32Array(an.frequencyBinCount);
+  const lev = new Float32Array(CQ_F.length).fill(-200);
+  const hz = ctx.sampleRate / an.fftSize;
+  const timer = window.setInterval(() => {
+    const g = get();
+    const t = ctx.currentTime;
+    if (!g.on || g.amt <= 0) { filters.forEach((f) => f.gain.setTargetAtTime(0, t, 0.2)); return; }
+    an.getFloatFrequencyData(spec);
+    CQ_F.forEach((f, k) => {
+      const i0 = Math.max(1, Math.ceil(f / Math.pow(2, 0.25) / hz));
+      const i1 = Math.min(spec.length - 1, Math.max(i0, Math.floor(f * Math.pow(2, 0.25) / hz)));
+      let s = 0;
+      for (let i = i0; i <= i1; i++) s += Math.pow(10, spec[i] / 10);
+      const db = 10 * Math.log10(s / (i1 - i0 + 1) + 1e-12);
+      lev[k] = lev[k] < -150 ? db : lev[k] + (db - lev[k]) * 0.08;
+    });
+    const oct = CQ_F.map((f) => Math.log2(f / 1000));
+    const act = CQ_F.map((_, k) => lev[k] > -95);
+    const n = act.filter(Boolean).length;
+    if (n < 3) { filters.forEach((f) => f.gain.setTargetAtTime(0, t, 0.3)); return; }
+    let ref = 0;
+    CQ_F.forEach((_, k) => { if (act[k]) ref += lev[k] - g.tilt * oct[k]; });
+    ref /= n;
+    const gains = CQ_F.map((_, k) => (act[k] ? 0.7 * g.amt * Math.max(-g.max, Math.min(g.max, ref + g.tilt * oct[k] - lev[k])) : 0));
+    const mean = gains.reduce((a, b) => a + b, 0) / n; // keep the overall loudness where it was
+    gains.forEach((v, k) => filters[k].gain.setTargetAtTime(act[k] ? v - mean : 0, t, 0.25));
+  }, 100);
+  return { input, filters, timer };
+}
+
 /** master band-pass over everything Clatter makes (sounds and reverb): two high-pass and two low-pass stages, 24 dB per octave each side */
 interface Band { input: AudioNode; nodes: BiquadFilterNode[] }
 interface BandP { on: boolean; f: number; w: number }
@@ -1166,6 +1212,10 @@ export function ClatterView() {
   const [famName, setFamName] = useState('');
   const [famOnly, setFamOnly] = useState('');
   const [bandOn, setBandOn] = useState(false);
+  const [cqOn, setCqOn] = useState(false);
+  const [cqAmt, setCqAmt] = useState(0.7);
+  const [cqMax, setCqMax] = useState(9);
+  const [cqTilt, setCqTilt] = useState(0);
   const [bandF, setBandF] = useState(1200);
   const [bandW, setBandW] = useState(3);
   const [fadeMin, setFadeMin] = useState(5);
@@ -1207,6 +1257,7 @@ export function ClatterView() {
   /** what Memory mode remembers: every event so far, counted, with the ones that can still return */
   const mem = useRef<{ n: number; hist: { plan: Plan; n: number; done: boolean }[] }>({ n: 0, hist: [] });
   const band = useRef<Band | null>(null);
+  const cq = useRef<Cq | null>(null);
   const reverb = useRef<{ conv: ConvolverNode; sig: string; ir: AudioBuffer; eq: RevEq } | null>(null);
   const events = useRef<Ev[]>([]);
   const bad = useRef(new Set<string>());
@@ -1214,7 +1265,7 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb });
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt });
   const fa = useRef<Axes | null>(null);
   const baseL = useRef<typeof L.current | null>(null);
   const formStop = useRef<(() => void) | null>(null);
@@ -1222,7 +1273,7 @@ export function ClatterView() {
   const [form, setForm] = useState<FormSpec>(defaultSpec);
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb };
+  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt };
   baseL.current = baseNow;
   L.current = fa.current ? shape(baseNow, fa.current) : baseNow;
   /** the form (arcs over time) moves Clatter's settings; null gives them back */
@@ -1271,7 +1322,8 @@ export function ClatterView() {
       og.gain.value = Math.pow(10, l.outDb / 20);
       og.connect(engine.input ?? ctx.destination);
       outG.current = og;
-      band.current = makeBand(ctx, og, p);
+      cq.current = makeBalancer(ctx, og, () => ({ on: L.current.cqOn, amt: L.current.cqAmt, max: L.current.cqMax, tilt: L.current.cqTilt }));
+      band.current = makeBand(ctx, cq.current.input, p);
     } else setBand(band.current, p, ctx);
     if (outG.current) outG.current.gain.setTargetAtTime(Math.pow(10, l.outDb / 20), ctx.currentTime, 0.03);
     return band.current;
@@ -1579,6 +1631,7 @@ export function ClatterView() {
     mem.current = { n: 0, hist: [] };
     if (reverb.current) { reverb.current.conv.disconnect(); reverb.current.eq.nodes.forEach((n) => n.disconnect()); reverb.current = null; }
     if (band.current) { band.current.input.disconnect(); band.current.nodes.forEach((n) => n.disconnect()); band.current = null; }
+    if (cq.current) { window.clearInterval(cq.current.timer); cq.current.input.disconnect(); cq.current.filters.forEach((f) => f.disconnect()); cq.current = null; }
     if (outG.current) { outG.current.disconnect(); outG.current = null; }
     deck.release();
     deck.pause();
@@ -1757,7 +1810,7 @@ export function ClatterView() {
   /** every setting a preset holds (the sounds in the banks are not part of it) */
   const settings: Record<string, [unknown, (v: never) => void]> = {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
-    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], outDb: [outDb, setOutDb], intrPct: [intrPct, setIntrPct], intrCut: [intrCut, setIntrCut], intrBack: [intrBack, setIntrBack], noiseAmt: [noiseAmt, setNoiseAmt], noiseDb: [noiseDb, setNoiseDb], noiseMix: [noiseMix, setNoiseMix], noiseLo: [noiseLo, setNoiseLo], noiseHi: [noiseHi, setNoiseHi], noiseSpeed: [noiseSpeed, setNoiseSpeed], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
+    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], outDb: [outDb, setOutDb], cqOn: [cqOn, setCqOn], cqAmt: [cqAmt, setCqAmt], cqMax: [cqMax, setCqMax], cqTilt: [cqTilt, setCqTilt], intrPct: [intrPct, setIntrPct], intrCut: [intrCut, setIntrCut], intrBack: [intrBack, setIntrBack], noiseAmt: [noiseAmt, setNoiseAmt], noiseDb: [noiseDb, setNoiseDb], noiseMix: [noiseMix, setNoiseMix], noiseLo: [noiseLo, setNoiseLo], noiseHi: [noiseHi, setNoiseHi], noiseSpeed: [noiseSpeed, setNoiseSpeed], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
     mode: [mode, setMode], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
@@ -2078,6 +2131,12 @@ export function ClatterView() {
             </span>
           </Panel>
           <MouthScore fire={(sc) => void trigger(sc.y, sc)} stopRef={scoreStop} />
+          <Panel title="Constant-Q balance of the mix" aside={<Button small active={cqOn} onClick={() => setCqOn(!cqOn)}>{cqOn ? 'on' : 'off'}</Button>}>
+            <Slider label="Amount" value={Math.round(cqAmt * 100)} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => setCqAmt(v / 100)} />
+            <Slider label="Most it may change one band" value={cqMax} min={1} max={18} step={0.5} format={(v) => `±${v} dB`} onChange={setCqMax} />
+            <Slider label="Tilt (dark ↔ bright)" value={cqTilt} min={-6} max={6} step={0.5} format={(v) => `${v > 0 ? '+' : ''}${v} dB/oct`} onChange={setCqTilt} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Listens to the whole mix in 17 half-octave bands of equal relative width (constant Q, 40 Hz to 10 kHz) and, slowly, turns down the bands that dominate and lifts the weak ones toward an even spectrum, so no register buries the others as sounds come and go. Tilt leans the target darker or brighter. Overall loudness is held steady. It works live and in "Record performance"; the stems export is not balanced, so you keep the raw stems.</span>
+          </Panel>
           <Panel title="Band-pass on everything" aside={<Button small active={bandOn} onClick={() => setBandOn(!bandOn)}>{bandOn ? 'on' : 'off'}</Button>}>
             <Slider label="Centre frequency" value={Math.round(Math.log2(bandF / 40) * 100)} min={0} max={Math.round(Math.log2(16000 / 40) * 100)} step={1} format={() => `${bandF >= 1000 ? (bandF / 1000).toFixed(2) + ' kHz' : Math.round(bandF) + ' Hz'}`} onChange={(v) => setBandF(40 * Math.pow(2, v / 100))} />
             <Slider label="Width" value={bandW} min={0.2} max={8} step={0.05} format={(v) => `${v.toFixed(2)} oct`} onChange={setBandW} />
