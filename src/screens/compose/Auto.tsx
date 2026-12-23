@@ -33,7 +33,7 @@ interface Obj { name: string; buf: AudioBuffer; rms: number; peak: number; rev?:
 const ROLES: [PhaseRole, string][] = [['attack', 'attack'], ['continuation', 'continuation'], ['ending', 'ending']];
 interface Ev { t: number; obj: Obj; rate: number; reverse: boolean; dur: number; span: number; gain: number; curve: Float32Array; wet: number }
 
-function measure(b: AudioBuffer) {
+export function measure(b: AudioBuffer) {
   let peak = 0;
   let sum = 0;
   let n = 0;
@@ -45,7 +45,7 @@ function measure(b: AudioBuffer) {
   return { peak, rms: Math.sqrt(sum / Math.max(1, n)) };
 }
 /** cuts the silence off both ends: everything quieter than `db` below the file's own peak. Clatter's exports carry a silent run at the end. */
-function trimSilence(b: AudioBuffer, db: number): AudioBuffer {
+export function trimSilence(b: AudioBuffer, db: number): AudioBuffer {
   let peak = 0;
   const data = Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
   for (const d of data) for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > peak) peak = a; }
@@ -73,7 +73,7 @@ const reversed = (o: Obj): AudioBuffer => {
 };
 
 /** opens a .zip (stored or deflated entries) into files, so an export can be dropped as it is */
-async function unzip(zip: File): Promise<File[]> {
+export async function unzip(zip: File): Promise<File[]> {
   const buf = await zip.arrayBuffer();
   const dv = new DataView(buf);
   let e = buf.byteLength - 22;
@@ -104,7 +104,7 @@ async function unzip(zip: File): Promise<File[]> {
 }
 
 /** every file inside a dropped folder, however deep */
-async function filesOf(dt: DataTransfer): Promise<File[]> {
+export async function filesOf(dt: DataTransfer): Promise<File[]> {
   const out: File[] = [];
   const walk = async (entry: FileSystemEntry): Promise<void> => {
     if (entry.isFile) {

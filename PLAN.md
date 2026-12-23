@@ -198,3 +198,8 @@ Decision (owner): direct port under GPL-3, stereo only. unPOINT is now GPL-3.0-o
 - [x] Batch 1 (src/dsp/beast/tools1.ts): GateDuck, EnvFol, Leveler, DNoiz, Decorrel8, MultiDelay, MultiEQ, Filtr8, Convo, Rot8, MixPan, Circul8
 - [x] Batch 2 (src/dsp/beast/tools2.ts, grains.ts, screens/transform/Clatter.tsx): Granul8, Brassage, Splatter, Splutter, Clatter (instrument view)
 - [ ] Batch 3: Equal8 (spectral snapshot filtering), Loc8 / Matrix / MixBus (stereo routing; mostly redundant), EXTERNALinput / Plugger / VST8 / Meters (no browser equivalent, skipped)
+
+## Voice: a mouth take guides Compose
+- [x] Compose → Voice: record or open a mouth take; it is cut into gestures (loudness contour, timing); every sound of a dropped folder/zip is measured (duration, contour, onset, brightness, noisiness); gestures are matched to the closest sounds; the piece places them at the gestures' times with each sound's amplitude reshaped to the mouth's contour. Mouth takes can be saved to the library (tag `mouth`, `type:...`).
+- [ ] Clatter driven by a mouth take (onsets as triggers, loudness as level, brightness steering pitch/band-pass).
+- [ ] Tune the descriptors and weights on real mouth takes and real matter.
