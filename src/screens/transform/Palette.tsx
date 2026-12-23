@@ -70,6 +70,7 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
             <Button small onClick={() => setView('lpg')} title="strike pads that open a filter and volume together: struck, organic envelopes">Instrument · Low pass gate (strike pads) →</Button>
             <Button small onClick={() => setView('clatter')} title="BEAST Clatter: banks of sounds triggered by moving over a field, with a gesture-recording copycat">Instrument · Clatter (BEAST) →</Button>
             <Button small onClick={() => setView('breath')} title="a loop region you play with the pointer: shrink it and an impact accelerates">Instrument · Breathing loop (playable loop region) →</Button>
+            <Button small onClick={() => setView('hachoir')} title="chops the last three seconds into fragments replayed at random delays: several sounds, per-fragment EQ, agitation, memories">Instrument · Hachoir (fragment shuffler) →</Button>
             <Button small onClick={() => setView('phono')} title="play the selected sound from a keyboard, at pitch">Instrument · Phonogène keyboard →</Button>
             <Button small onClick={() => setView('micro')} title="a step grid of tiny pieces of the selected sound">Instrument · Micromontage →</Button>
           </>
