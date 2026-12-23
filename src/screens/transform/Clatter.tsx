@@ -19,6 +19,9 @@ import type { Sound } from '../../lib/types';
 import { CATEGORIES, PUNCT, exportable, isVocal } from '../../lib/vocal';
 import { analyse, roleFrom } from '../../lib/roles';
 import { HOP, mono, rmsEnv } from '../../lib/voice';
+import { FormPanel } from '../../components/FormPanel';
+import { cleanSpec, defaultSpec, densityFactor, shape } from '../../lib/form';
+import type { Axes, FormSpec } from '../../lib/form';
 import { MouthScore } from './MouthScore';
 import type { Score } from './MouthScore';
 import type { Feat } from '../../lib/roles';
@@ -342,7 +345,7 @@ interface Plan {
   y: number;
   mods: string[];
 }
-interface Ev { t: number; plan: Plan }
+interface Ev { t: number; plan: Plan; sec?: string }
 
 /** the loudness of a sound after its effect chain, measured by rendering it with and without the chain, so the mix stays balanced whatever the chain does */
 async function balanceChain(plan: Plan): Promise<Plan> {
@@ -823,8 +826,23 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0 });
+  const fa = useRef<Axes | null>(null);
+  const baseL = useRef<typeof L.current | null>(null);
+  const formStop = useRef<(() => void) | null>(null);
+  const formSec = useRef('');
+  const [form, setForm] = useState<FormSpec>(defaultSpec);
+  const rateRef = useRef(rate);
+  rateRef.current = rate;
+  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0 };
+  baseL.current = baseNow;
+  L.current = fa.current ? shape(baseNow, fa.current) : baseNow;
+  /** the form (arcs over time) moves Clatter's settings; null gives them back */
+  const onShape = (a: Axes | null, section?: string) => {
+    fa.current = a;
+    formSec.current = a ? section ?? '' : '';
+    if (baseL.current) L.current = a ? shape(baseL.current, a) : baseL.current;
+  };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -926,7 +944,7 @@ export function ClatterView() {
     }
     const dur = span / rateX;
     const kinds = TRAJ.map((t) => t[0]).filter((k) => l.trajOn[k] !== false);
-    const kind = kinds.length ? kinds[Math.floor(Math.random() * kinds.length)] : 'fixed';
+    const kind: Traj = l.formJourney > 0 && l.trajOn.journey !== false && Math.random() < l.formJourney ? 'journey' : kinds.length ? kinds[Math.floor(Math.random() * kinds.length)] : 'fixed';
     const rt = route(kind, 128);
     const curve = rt.x;
     for (let i = 0; i < curve.length; i++) curve[i] *= l.width / 100;
@@ -936,7 +954,7 @@ export function ClatterView() {
     // dynamics: some sounds are tamed by a random number of dB
     let tamed = 0;
     if (l.tameOn && Math.random() * 100 < l.tameChance) tamed = l.tameMin + Math.random() * Math.max(0, l.tameMax - l.tameMin);
-    const level = (0.45 + 0.55 * (1 - y)) * fix * Math.pow(10, -tamed / 20);
+    const level = (0.45 + 0.55 * (1 - y)) * fix * Math.pow(10, -tamed / 20) * l.formLvl;
     const fx: FxSpec[] = opt?.fx ? [...opt.fx] : [];
     const journey = kind === 'journey';
     const pool = FX.map((f) => f[0]).filter((k) => l.fxOn[k]);
@@ -1011,7 +1029,7 @@ export function ClatterView() {
       const item: Item = { name: `${plan.item.name} [${names.join(' > ')}]`, buf: out, sourceId: plan.item.sourceId, familyId: plan.item.familyId, vocal: plan.item.vocal, ...m };
       const fix = l.norm === 'peak' ? 0.9 / m.peak : l.norm === 'loud' ? Math.min(Math.pow(10, l.target / 20) / Math.max(1e-6, m.rms), 0.95 / m.peak) : 1;
       const span = out.duration;
-      return { ...plan, item, off: 0, span, dur: span / plan.rate, sliced: true, level: (0.45 + 0.55 * (1 - plan.y)) * fix * Math.pow(10, -plan.tamed / 20), mods: names, ...(l.depthOn ? { depth: l.depth / 100, depthDb: l.depthDb, depthRev: l.depthRev / 100 } : {}) };
+      return { ...plan, item, off: 0, span, dur: span / plan.rate, sliced: true, level: (0.45 + 0.55 * (1 - plan.y)) * fix * Math.pow(10, -plan.tamed / 20) * l.formLvl, mods: names, ...(l.depthOn ? { depth: l.depth / 100, depthDb: l.depthDb, depthRev: l.depthRev / 100 } : {}) };
     } finally {
       busy.current--;
     }
@@ -1099,7 +1117,7 @@ export function ClatterView() {
     }
     const v = playPlan(ctx, plan, t0, dest, conv);
     act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur }];
-    if (recStart.current !== null) events.current.push({ t: Math.max(0, t0 - recStart.current), plan });
+    if (recStart.current !== null) events.current.push({ t: Math.max(0, t0 - recStart.current), plan, sec: formSec.current });
     voices.current++;
     live.current.add(v.src);
     for (const o of v.oscs) live.current.add(o as unknown as AudioBufferSourceNode);
@@ -1145,7 +1163,7 @@ export function ClatterView() {
     const tick = () => {
       if (!alive) return;
       void trigger();
-      const per = 1000 / rate;
+      const per = 1000 / (rateRef.current * densityFactor(fa.current));
       const j = 1 + ((Math.random() * 2 - 1) * loose) / 100 * 0.95;
       timer = window.setTimeout(tick, Math.max(8, per * j));
     };
@@ -1160,6 +1178,7 @@ export function ClatterView() {
     live.current.clear();
     act.current = [];
     scoreStop.current?.();
+    formStop.current?.();
     jTimers.current.forEach((t) => window.clearTimeout(t));
     jTimers.current = [];
     mem.current = { n: 0, hist: [] };
@@ -1223,7 +1242,7 @@ export function ClatterView() {
       const lenOf = (pl: Plan) => pl.dur + pl.tail + (withReverb && (pl.wet > 0 || (pl.depthRev ?? 0) > 0) ? revT : 0) + 0.1;
       const ir = reverb.current && reverb.current.sig === revSig(revP) ? reverb.current.ir : makeIr(ctx0, revP);
       const files: { name: string; data: Uint8Array }[] = [];
-      const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects,event_id,source_id,family,parent_event,generation,relation,dur_s,onset_ms,peak_pos,tail_ratio,peak_db,role,portion_start_pct,portion_end_pct,ipa,vocal_category,punct_roles'];
+      const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects,event_id,source_id,family,parent_event,generation,relation,dur_s,onset_ms,peak_pos,tail_ratio,peak_db,role,portion_start_pct,portion_end_pct,ipa,vocal_category,punct_roles,form_section'];
       const render = async (items: { t: number; plan: Plan }[], seconds: number) => {
         const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
         const bus = makeBand(oc, oc.destination, { on: L.current.bandOn, f: L.current.bandF, w: L.current.bandW }).input;
@@ -1258,7 +1277,7 @@ export function ClatterView() {
           // measured on the sound itself, not on the reverb tail that follows it
           const feat = analyse(ch.map((c) => c.subarray(0, Math.min(c.length, Math.ceil((e.plan.dur + 0.05) * sr)))), sr);
           files.push({ name, data: await wav(ch, name) });
-          csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, feat)},${vocCols(e.plan)}`);
+          csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, feat)},${vocCols(e.plan)},"${(e.sec ?? '').replace(/"/g, '""')}"`);
         }
       } else {
         // greedy packing: a sound goes on the first track that is free at its start; when all tracks are busy it joins the one that frees up first
@@ -1277,7 +1296,7 @@ export function ClatterView() {
           setExporting(`rendering track ${i + 1} / ${tracks.length}`);
           const name = `track_${String(i + 1).padStart(2, '0')}.wav`;
           files.push({ name, data: await wav(await render(tracks[i].items.map((e) => ({ t: e.t, plan: e.plan })), end), name) });
-          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, null)},${vocCols(e.plan)}`);
+          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, null)},${vocCols(e.plan)},"${(e.sec ?? '').replace(/"/g, '""')}"`);
         }
       }
       files.push({ name: 'sounds.csv', data: new TextEncoder().encode(csv.join('\n')) });
@@ -1351,6 +1370,7 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs],
     norm: [norm, setNorm], target: [target, setTarget],
+    form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
   };
   const keepPresets = (next: typeof presets) => { setPresets(next); try { localStorage.setItem('unpoint.clatter.presets', JSON.stringify(next)); } catch { setMsg({ text: 'the browser would not store the presets: use "export presets" to keep them', error: true }); } };
   const savePreset = () => {
@@ -1451,6 +1471,9 @@ export function ClatterView() {
             <Slider label="Timing looseness" value={loose} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setLoose} />
             <Slider label="Share drawn from bank Q (when both are loaded)" value={mix} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setMix} />
             <Slider label="Maximum overlapping sounds" value={maxVoices} min={1} max={64} step={1} onChange={setMaxVoices} />
+          </Panel>
+          <Panel title="Form · arcs and meta structure" aside={<span className="label">moves the settings over time</span>}>
+            <FormPanel spec={form} setSpec={setForm} running={running} setRunning={setRunning} onShape={onShape} stopRef={formStop} />
           </Panel>
           <Panel title={`Presets · ${presets.length}`} aside={<span className="label">every setting, not the sounds in the banks</span>}>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
