@@ -51,10 +51,33 @@ export interface Relationship { id: string; fromSegmentId: string; toSegmentId: 
 export interface Observation { id: string; text: string; segmentIds: string[]; createdAt: number }
 export interface CompModel { id: string; name: string; description: string; sequence: string[]; segmentIds: string[]; notes: string }
 
-interface CorpusData { works: Work[]; segments: Segment[]; relationships: Relationship[]; observations: Observation[]; models: CompModel[] }
+/**
+ * An Object Profile keeps three kinds of information apart: what the composer hears (perceptual), what was measured
+ * (measured) and what the object might do in a composition (interpretation).
+ */
+export interface ObjectProfile {
+  id: string;
+  name: string;
+  createdAt: number;
+  provenance: {
+    referenceWorkId?: string; referenceSegmentId?: string; referenceStartTime?: number; referenceEndTime?: number;
+    sourceRecordingReference: string; separationBackend: string; separationModelVersion?: string; separationPrompt?: string;
+    separationSettings?: Record<string, number | string>; rightsStatus: string; notes: string;
+  };
+  /** audio kept by the app, under refaudio keys; absent when it was not retained */
+  audio: { passage?: string; target?: string; residual?: string };
+  perceptual: { description: string; instructions: string; descriptors: Record<string, string>; tags: string[]; certainty: string };
+  measured: { version: string; settings: Record<string, number | string>; of: 'target' | 'passage'; values: { key: string; label: string; value: number | null; unit: string; note?: string }[] };
+  interpretation: { preserve: string[]; mayTransform: string[]; contrasts: string; recurrence: string; relations: string; notes: string };
+}
+
+interface CorpusData { works: Work[]; segments: Segment[]; relationships: Relationship[]; observations: Observation[]; models: CompModel[]; profiles: ObjectProfile[] }
 
 interface CorpusState extends CorpusData {
   loaded: boolean;
+  addProfile: (p: ObjectProfile) => void;
+  updateProfile: (id: string, p: Partial<ObjectProfile>) => void;
+  removeProfile: (id: string) => void;
   selectedWork: string | null;
   selectedSegment: string | null;
   load: () => Promise<void>;
@@ -73,18 +96,25 @@ export const useCorpus = create<CorpusState>((set, get) => {
   const persist = () => {
     if (timer != null) clearTimeout(timer);
     timer = window.setTimeout(() => {
-      const { works, segments, relationships, observations, models } = get();
-      void db.saveCorpus({ works, segments, relationships, observations, models } satisfies CorpusData);
+      const { works, segments, relationships, observations, models, profiles } = get();
+      void db.saveCorpus({ works, segments, relationships, observations, models, profiles } satisfies CorpusData);
     }, 300);
   };
   const upd = (f: (s: CorpusState) => Partial<CorpusState>) => { set(f); persist(); };
   return {
-    works: [], segments: [], relationships: [], observations: [], models: [],
+    works: [], segments: [], relationships: [], observations: [], models: [], profiles: [],
     loaded: false, selectedWork: null, selectedSegment: null,
     async load() {
       if (get().loaded) return;
       const d = (await db.loadCorpus()) as Partial<CorpusData> | undefined;
-      set({ works: d?.works ?? [], segments: d?.segments ?? [], relationships: d?.relationships ?? [], observations: d?.observations ?? [], models: d?.models ?? [], loaded: true });
+      set({ works: d?.works ?? [], segments: d?.segments ?? [], relationships: d?.relationships ?? [], observations: d?.observations ?? [], models: d?.models ?? [], profiles: d?.profiles ?? [], loaded: true });
+    },
+    addProfile: (p) => upd((s) => ({ profiles: [...s.profiles, p] })),
+    updateProfile: (id, p) => upd((s) => ({ profiles: s.profiles.map((x) => (x.id === id ? { ...x, ...p } : x)) })),
+    removeProfile(id) {
+      const pr = get().profiles.find((x) => x.id === id);
+      for (const k of Object.values(pr?.audio ?? {})) if (k) void db.deleteRef(k);
+      upd((s) => ({ profiles: s.profiles.filter((x) => x.id !== id) }));
     },
     async addWork(blob, info) {
       const w: Work = { ...info, sourceFormat: info.sourceFormat ?? (blob.type || 'audio'), id: uid(), addedAt: Date.now(), analysisStatus: 'awaiting' };

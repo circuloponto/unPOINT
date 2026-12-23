@@ -17,6 +17,7 @@ import { BreathView } from './transform/Breath';
 import { HachoirView } from './transform/Hachoir';
 import { LoopsView } from './transform/Loops';
 import { CorpusView } from './transform/Corpus';
+import { StudyView } from './transform/Study';
 import { ClatterView } from './transform/Clatter';
 import { Chain } from './transform/Chain';
 import { Deck } from './transform/Deck';
@@ -323,6 +324,7 @@ export function Transform() {
   if (view === 'hachoir') return <HachoirView />;
   if (view === 'loops') return <LoopsView />;
   if (view === 'corpus') return <CorpusView />;
+  if (view === 'study') return <StudyView />;
 
   if (!sound) {
     return (
