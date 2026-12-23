@@ -301,7 +301,7 @@ export function StudyView() {
             <div style={row}>
               <input className="field" style={{ flex: 1, minWidth: 200 }} value={sepUrl} onChange={(e) => setSepUrl(e.target.value)} aria-label="separation server address" />
               <Button small onClick={() => void checkServer()}>check connection</Button>
-              {sepHealth && <span style={{ fontSize: 12, color: sepHealth.ok ? 'var(--accent)' : 'var(--danger)' }}>{sepHealth.ok ? `connected · ${sepHealth.backend}${sepHealth.model ? ' · ' + sepHealth.model : ''} · ${sepHealth.device}` : `no answer (${sepHealth.error}). See tools/separation/README.md`}</span>}
+              {sepHealth && <span style={{ fontSize: 12, color: sepHealth.ok && sepHealth.backend !== 'mock' ? 'var(--accent)' : 'var(--danger)' }}>{sepHealth.ok ? `${sepHealth.backend === 'mock' ? 'MOCK (no separation) · ' : ''}connected · ${sepHealth.backend}${sepHealth.model ? ' · ' + sepHealth.model : ''} · ${sepHealth.device}` : `no answer (${sepHealth.error}). See tools/separation/README.md`}</span>}
             </div>
             <input className="field" value={sepPrompt} placeholder="a short prompt for the separator, lowercase: metallic scrape" onChange={(e) => setSepPrompt(e.target.value)} />
             <span className="label" style={lbl}>The separator understands a short noun or verb phrase better than a sentence; your own description above is kept separately.</span>
@@ -320,6 +320,7 @@ export function StudyView() {
             </div>
             {result && passage && (
               <div style={{ border: '1px solid var(--accent)', padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {result.res.backend === 'mock' && <div style={{ color: 'var(--danger)', fontSize: 15, fontWeight: 700 }}>MOCK SERVER: NOTHING WAS SEPARATED. This only tests the connection. Start the server without --mock to use SAM Audio.</div>}
                 <span className="label" style={{ color: 'var(--accent)' }}>ESTIMATED: this is what the model returned, not a recovered original. Listen to all three before accepting.</span>
                 <div style={row}>
                   <Button small active={playingKey === 'o'} onClick={() => void playClip(passage, 'o')}>▶ original</Button>

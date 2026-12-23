@@ -40,18 +40,28 @@ def write_wav(chans, sr):
 
 
 def separate_mock(audio_b64, prompt, span, opts):
+    """no model: with a span, the target is that stretch of time; without one, it is the part of the sound below about 800 Hz"""
+    import math
     chans, sr = read_wav(base64.b64decode(audio_b64))
     n = len(chans[0])
-    a, z = (0, n) if not span else (int(span[0] * sr), int(span[1] * sr))
     fade = int(0.01 * sr)
     tgt, res = [], []
+    alpha = 1 - math.exp(-2 * math.pi * 800 / sr)
     for c in chans:
-        t = [0.0] * n
-        for i in range(max(0, a), min(n, z)):
-            g = min(1.0, (i - a) / fade if fade else 1.0, (z - i) / fade if fade else 1.0)
-            t[i] = c[i] * max(0.0, g)
+        if span:
+            a, z = int(span[0] * sr), int(span[1] * sr)
+            t = [0.0] * n
+            for i in range(max(0, a), min(n, z)):
+                g = min(1.0, (i - a) / fade if fade else 1.0, (z - i) / fade if fade else 1.0)
+                t[i] = c[i] * max(0.0, g)
+        else:
+            t, y = [0.0] * n, 0.0
+            for i in range(n):
+                y += alpha * (c[i] - y)
+                t[i] = y
         tgt.append(t); res.append([c[i] - t[i] for i in range(n)])
-    return write_wav(tgt, sr), write_wav(res, sr), sr, {"note": "mock: the time span itself, nothing was separated"}
+    note = "MOCK: nothing was separated. " + ("The target is only the time span you chose." if span else "The target is only the part of the sound below 800 Hz.")
+    return write_wav(tgt, sr), write_wav(res, sr), sr, {"note": note}
 
 
 def load_real(model_name, device):
