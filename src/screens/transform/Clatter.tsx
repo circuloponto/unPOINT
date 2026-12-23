@@ -57,16 +57,16 @@ function Panel(p: React.ComponentProps<typeof BasePanel>) {
 }
 const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
 
-type Fx = 'lowpass' | 'highpass' | 'bandpass' | 'echo' | 'distort' | 'crush' | 'tremolo' | 'ring';
-const FX: [Fx, string][] = [['lowpass', 'low-pass'], ['highpass', 'high-pass'], ['bandpass', 'band-pass'], ['echo', 'echo'], ['distort', 'distortion'], ['crush', 'bit crush'], ['tremolo', 'tremolo'], ['ring', 'ring mod']];
+export type Fx = 'lowpass' | 'highpass' | 'bandpass' | 'echo' | 'distort' | 'crush' | 'tremolo' | 'ring';
+export const FX: [Fx, string][] = [['lowpass', 'low-pass'], ['highpass', 'high-pass'], ['bandpass', 'band-pass'], ['echo', 'echo'], ['distort', 'distortion'], ['crush', 'bit crush'], ['tremolo', 'tremolo'], ['ring', 'ring mod']];
 const rr = (a: number, b: number) => a + Math.random() * (b - a);
 const logr = (a: number, b: number) => Math.exp(rr(Math.log(a), Math.log(b)));
 
-interface FxSpec { kind: Fx; p: number[]; text: string }
-interface FxNode { input: AudioNode; output: AudioNode; nodes: AudioNode[]; osc: OscillatorNode[]; tail: number }
+export interface FxSpec { kind: Fx; p: number[]; text: string }
+export interface FxNode { input: AudioNode; output: AudioNode; nodes: AudioNode[]; osc: OscillatorNode[]; tail: number }
 
 /** draws the random settings of one effect; kept as numbers so the same sound can be rebuilt offline for the stems export */
-function drawFx(kind: Fx): FxSpec {
+export function drawFx(kind: Fx): FxSpec {
   if (kind === 'lowpass') { const f = logr(300, 9000); return { kind, p: [f, rr(0.5, 6)], text: `LP ${Math.round(f)} Hz` }; }
   if (kind === 'highpass') { const f = logr(200, 5000); return { kind, p: [f, rr(0.5, 6)], text: `HP ${Math.round(f)} Hz` }; }
   if (kind === 'bandpass') { const f = logr(250, 5000); return { kind, p: [f, rr(1.5, 9)], text: `BP ${Math.round(f)} Hz` }; }
@@ -78,7 +78,7 @@ function drawFx(kind: Fx): FxSpec {
   return { kind, p: [hz, Math.random() < 0.5 ? 0 : 1], text: `ring ${Math.round(hz)} Hz` };
 }
 
-function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
+export function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
   const { kind, p } = spec;
   if (kind === 'lowpass' || kind === 'highpass' || kind === 'bandpass') {
     const f = ctx.createBiquadFilter();
