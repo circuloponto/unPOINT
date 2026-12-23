@@ -146,6 +146,8 @@ interface Plan {
   depth?: number;
   /** distance along the path, 0 near .. 1 far, with the Doppler depth (semitones) and how strongly distance acts on level, brightness and reverb */
   dist?: Float32Array;
+  /** the factor by which the loudness of the effect chain was corrected, so it is not corrected twice when a sound returns */
+  bal?: number;
   /** a journey's tremolo: its rate in Hz and how deep it gets by the far field, 0..1 */
   trem?: { hz: number; depth: number };
   spc?: { dop: number; amt: number };
@@ -179,6 +181,34 @@ interface Plan {
   mods: string[];
 }
 interface Ev { t: number; plan: Plan }
+
+/** the loudness of a sound after its effect chain, measured by rendering it with and without the chain, so the mix stays balanced whatever the chain does */
+async function balanceChain(plan: Plan): Promise<Plan> {
+  const sr = plan.item.buf.sampleRate;
+  const base = plan.level / (plan.bal ?? 1);
+  const len = Math.min(6, plan.dur + Math.min(plan.tail, 2) + 0.05);
+  const strip: Plan = { ...plan, level: base, shape: undefined, dist: undefined, spc: undefined, depth: undefined, depthDb: undefined, depthRev: undefined, trem: undefined, wet: 0, curve: new Float32Array(128), kind: 'fixed' };
+  const run = async (p: Plan) => {
+    const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(len * sr)), sr);
+    const silent = oc.createGain();
+    silent.gain.value = 0;
+    silent.connect(oc.destination);
+    playPlan(oc, p, 0, oc.destination, silent);
+    const out = await oc.startRendering();
+    let e = 0;
+    let pk = 0;
+    for (let c = 0; c < 2; c++) { const d = out.getChannelData(c); for (let i = 0; i < d.length; i++) { e += d[i] * d[i]; const a = Math.abs(d[i]); if (a > pk) pk = a; } }
+    return { e, pk };
+  };
+  try {
+    const [ref, fx] = await Promise.all([run({ ...strip, fx: [], tail: 0 }), run(strip)]);
+    if (!(ref.e > 1e-12) || !(fx.e > 1e-12)) return plan;
+    let k = Math.sqrt(ref.e / fx.e);
+    k = Math.max(0.25, Math.min(4, k));
+    k = Math.min(k, 1.2 / Math.max(1e-6, fx.pk));
+    return { ...plan, level: base * k, bal: k };
+  } catch { return plan; }
+}
 
 /** a mouth gesture shapes the sound: the portion is as long as the gesture, and the amplitude follows the mouth's contour (after removing part of the sound's own) */
 function fitToScore(p: Plan, sc: Score): Plan {
@@ -525,6 +555,8 @@ export function ClatterView() {
   const [pitch, setPitch] = useState(12);
   const [pitchOn, setPitchOn] = useState(true);
   const [trajOn, setTrajOn] = useState<Record<Traj, boolean>>(() => Object.fromEntries(TRAJ.map((t) => [t[0], true])) as Record<Traj, boolean>);
+  const [balance, setBalance] = useState(true);
+  const [journeyFx, setJourneyFx] = useState(40);
   const [journeyLink, setJourneyLink] = useState(true);
   const [tremDepth, setTremDepth] = useState(75);
   const [dopSt, setDopSt] = useState(2.5);
@@ -610,8 +642,8 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -727,7 +759,7 @@ export function ClatterView() {
     const fx: FxSpec[] = opt?.fx ? [...opt.fx] : [];
     const journey = kind === 'journey';
     const pool = FX.map((f) => f[0]).filter((k) => l.fxOn[k]);
-    if (!journey && !opt?.fx && pool.length && Math.random() * 100 < l.fxChance) {
+    if (!opt?.fx && pool.length && Math.random() * 100 < (journey ? l.journeyFx : l.fxChance)) {
       const count = 1 + Math.floor(Math.random() * Math.min(l.fxMax, pool.length));
       pool.sort(() => Math.random() - 0.5);
       for (const k of pool.slice(0, count)) fx.push(drawFx(k));
@@ -841,7 +873,7 @@ export function ClatterView() {
             const rt = route(pp.kind, 128);
             const curve = rt.x;
             for (let i = 0; i < curve.length; i++) curve[i] *= l.width / 100;
-            plan = { ...p, off, span, dur: span / p.rate, sliced: pp.sliced, level: pp.level * rf(1, 0.1), tamed: pp.tamed, kind: pp.kind, curve, dist: rt.u, wet: Math.max(0, Math.min(1, pp.wet + rr2(-0.05, 0.05))), fadeIn: pp.fadeIn, fadeOut: pp.fadeOut };
+            plan = { ...p, off, span, dur: span / p.rate, sliced: pp.sliced, level: pp.level * rf(1, 0.1), tamed: pp.tamed, kind: pp.kind, curve, dist: rt.u, bal: pp.bal, wet: Math.max(0, Math.min(1, pp.wet + rr2(-0.05, 0.05))), fadeIn: pp.fadeIn, fadeOut: pp.fadeOut };
           }
         }
         if (plan) {
@@ -854,10 +886,12 @@ export function ClatterView() {
     else if (!plan) plan = draw(y, sc && sc.steer && l.pitchOn ? { semis: (sc.z / 1.5) * l.pitch } : undefined);
     if (!plan) return;
     // a returning sound keeps its identity: it is not re-processed at random
-    if (!forced && plan.kind !== 'journey' && plan.relation === 'first' && l.modChance > 0 && Math.random() * 100 < l.modChance) plan = await bake(plan);
+    if (!forced && plan.relation === 'first' && l.modChance > 0 && Math.random() * 100 < l.modChance && (plan.kind !== 'journey' || Math.random() * 100 < l.journeyFx)) plan = await bake(plan);
     // sounds with an effect chain can be set back too, by half as much
     if (!plan.depth && l.depthOn && l.depthFx && plan.fx.length) plan = { ...plan, depth: l.depth / 200, depthDb: l.depthDb / 2, depthRev: l.depthRev / 200 };
     if (sc) plan = fitToScore(plan, sc);
+    // balance: a chain can make a sound much louder or quieter; the result is measured and brought back to the level the sound was meant to have
+    if (l.balance && plan.fx.length) plan = await balanceChain(plan);
     if (l.mode === 'memory' && plan.gen < l.recDepth) {
       const m = mem.current;
       m.hist.push({ plan, n: m.n, done: false });
@@ -1102,7 +1136,7 @@ export function ClatterView() {
   /** every setting a preset holds (the sounds in the banks are not part of it) */
   const settings: Record<string, [unknown, (v: never) => void]> = {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
-    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
+    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
     mode: [mode, setMode], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
@@ -1296,6 +1330,7 @@ export function ClatterView() {
           </Panel>
           <Panel title="Random effect chain" aside={<span className="label">optional, new for every sound</span>}>
             <Slider label="Chance that a sound gets a chain" value={fxChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setFxChance} />
+            <Button small active={balance} onClick={() => setBalance(!balance)} title="every sound that gets a chain is rendered with and without it, and brought back to the loudness it would have without the chain">{balance ? 'balance the loudness of each chain: on' : 'balance the loudness of each chain: off'}</Button>
             <Slider label="Most effects in one chain" value={fxMax} min={1} max={5} step={1} onChange={setFxMax} />
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {FX.map(([k, label]) => (
@@ -1345,11 +1380,12 @@ export function ClatterView() {
               ))}
             </div>
             <Slider label="Stereo width" value={width} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setWidth} />
+            <Slider label="Journey: chance of a random effect chain and of Transform processing" value={journeyFx} min={0} max={100} step={1} format={(v) => (v === 0 ? 'never: always raw' : `${v}%`)} onChange={setJourneyFx} />
             <Slider label="Journey: tremolo that has built up by the far field" value={tremDepth} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setTremDepth} />
             <Button small active={journeyLink} onClick={() => setJourneyLink(!journeyLink)} title="when a journey reaches the far field, another sound starts there and comes towards you">{journeyLink ? 'a journey triggers a related sound when it reaches the far field' : 'a journey is a single sound'}</Button>
             <Slider label="Doppler shift at the fastest moment" value={dopSt} min={0} max={8} step={0.1} format={(v) => `±${v.toFixed(1)} st`} onChange={setDopSt} />
             <Slider label="Distance: how much level, brightness and reverb follow it" value={distAmt} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setDistAmt} />
-            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Every moving trajectory carries a Doppler shift: the pitch rises while the sound comes towards you and falls while it leaves, most at its fastest. A far sound is quieter, duller and more in the reverb; a near one is louder and brighter. Even the left-right sweeps now pass at a little distance, so they shift too. Fixed positions do not move, so they have no shift. A journey is the raw sound, dry and near, with a clear attack; it leaves at once for the far field with a growing tremolo, the Doppler and the reverb it gathers on the way, and when it arrives a relative of it (the same family if there is one) is triggered there and comes towards you. A journey keeps its sound as it is: no effect chain and no Transform processing. It lasts as long as the sound's portion, so use longer portions for a long journey.</span>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Every moving trajectory carries a Doppler shift: the pitch rises while the sound comes towards you and falls while it leaves, most at its fastest. A far sound is quieter, duller and more in the reverb; a near one is louder and brighter. Even the left-right sweeps now pass at a little distance, so they shift too. Fixed positions do not move, so they have no shift. A journey is the raw sound, dry and near, with a clear attack; it leaves at once for the far field with a growing tremolo, the Doppler and the reverb it gathers on the way, and when it arrives a relative of it (the same family if there is one) is triggered there and comes towards you. With the chance above at 0 a journey is always the raw sound; above 0 some journeys also get a random effect chain and Transform processing. It lasts as long as the sound's portion, so use longer portions for a long journey.</span>
           </Panel>
           <Panel title="Random reverb">
             <Slider label="Reverb amount: minimum" value={revMin} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => { setRevMin(v); if (v > revMax) setRevMax(v); }} />
