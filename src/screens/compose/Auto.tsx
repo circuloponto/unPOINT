@@ -72,6 +72,37 @@ const reversed = (o: Obj): AudioBuffer => {
   return r;
 };
 
+/** opens a .zip (stored or deflated entries) into files, so an export can be dropped as it is */
+async function unzip(zip: File): Promise<File[]> {
+  const buf = await zip.arrayBuffer();
+  const dv = new DataView(buf);
+  let e = buf.byteLength - 22;
+  while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error(`${zip.name} is not a readable zip`);
+  const count = dv.getUint16(e + 10, true);
+  let p = dv.getUint32(e + 16, true);
+  const out: File[] = [];
+  for (let i = 0; i < count; i++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true);
+    const nlen = dv.getUint16(p + 28, true);
+    const xlen = dv.getUint16(p + 30, true);
+    const clen = dv.getUint16(p + 32, true);
+    const lho = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(new Uint8Array(buf, p + 46, nlen));
+    p += 46 + nlen + xlen + clen;
+    if (name.endsWith('/') || name.includes('__MACOSX')) continue;
+    const start = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
+    const raw = new Blob([buf.slice(start, start + csize)]);
+    let data: Blob = raw;
+    if (method === 8) data = await new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+    else if (method !== 0) continue;
+    out.push(new File([data], name.split('/').pop() ?? name));
+  }
+  return out;
+}
+
 /** every file inside a dropped folder, however deep */
 async function filesOf(dt: DataTransfer): Promise<File[]> {
   const out: File[] = [];
@@ -173,7 +204,10 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const addObjs = (items: Obj[]) => setPool((p) => [...p, ...items]);
 
   /** reads the sounds, and a Clatter sounds.csv when one is among them: its measurements say which sound is an attack, a continuation or an ending */
-  const loadFiles = async (files: File[]) => {
+  const loadFiles = async (dropped: File[]) => {
+    let files: File[] = [];
+    try { files = (await Promise.all(dropped.map((f) => (/\.zip$/i.test(f.name) ? unzip(f) : Promise.resolve([f]))))).flat(); }
+    catch (e) { setMsg({ text: e instanceof Error ? e.message : 'could not open the zip', error: true }); return; }
     const list = files.filter((f) => AUDIO.test(f.name) || f.type.startsWith('audio/')).sort((a, b) => a.name.localeCompare(b.name));
     if (!list.length) { setMsg({ text: 'no audio files found', error: true }); return; }
     const csvFile = files.find((f) => /\.csv$/i.test(f.name) && /sounds/i.test(f.name)) ?? files.find((f) => /\.csv$/i.test(f.name));
@@ -528,7 +562,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
         onDrop={(e) => { e.preventDefault(); setOver(false); void filesOf(e.dataTransfer).then(loadFiles); }}
         style={{ border: `2px dashed ${over ? 'var(--accent)' : 'var(--line-strong)'}`, padding: 28, textAlign: 'center', background: over ? '#0a1a12' : '#0a0a0a' }}
       >
-        <div style={{ fontSize: 15, marginBottom: 8 }}>Drop a folder of sound objects here</div>
+        <div style={{ fontSize: 15, marginBottom: 8 }}>Drop a folder of sound objects here, or a Clatter export .zip</div>
         <div className="label" style={{ textTransform: 'none', letterSpacing: 0, marginBottom: 10 }}>{pool.length ? `${pool.length} sounds in the pool` : 'subfolders are read too'}</div>
         <label style={{ display: 'inline-block' }}>
           <input
@@ -542,7 +576,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
           <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>choose a folder</span>
         </label>
         <label style={{ display: 'inline-block', marginLeft: 8 }}>
-          <input type="file" multiple accept="audio/*" style={{ display: 'none' }} onChange={(e) => { void loadFiles([...(e.target.files ?? [])]); e.target.value = ''; }} />
+          <input type="file" multiple accept="audio/*,.zip,.csv" style={{ display: 'none' }} onChange={(e) => { void loadFiles([...(e.target.files ?? [])]); e.target.value = ''; }} />
           <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>or add files</span>
         </label>
       </div>
