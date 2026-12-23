@@ -44,6 +44,26 @@ function measure(b: AudioBuffer) {
   }
   return { peak, rms: Math.sqrt(sum / Math.max(1, n)) };
 }
+/** cuts the silence off both ends: everything quieter than `db` below the file's own peak. Clatter's exports carry a silent run at the end. */
+function trimSilence(b: AudioBuffer, db: number): AudioBuffer {
+  let peak = 0;
+  const data = Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
+  for (const d of data) for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > peak) peak = a; }
+  if (!(peak > 1e-6)) return b;
+  const thr = Math.max(1e-5, peak * Math.pow(10, db / 20));
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < b.length && first < 0; i++) for (const d of data) if (Math.abs(d[i]) > thr) { first = i; break; }
+  for (let i = b.length - 1; i >= 0 && last < 0; i--) for (const d of data) if (Math.abs(d[i]) > thr) { last = i; break; }
+  if (first < 0) return b;
+  const pad = Math.round(b.sampleRate * 0.01);
+  const a0 = Math.max(0, first - Math.round(b.sampleRate * 0.002));
+  const a1 = Math.min(b.length, last + pad);
+  if (a0 === 0 && a1 === b.length) return b;
+  const out = new AudioBuffer({ length: Math.max(1, a1 - a0), numberOfChannels: b.numberOfChannels, sampleRate: b.sampleRate });
+  data.forEach((d, c) => out.copyToChannel(d.slice(a0, a1), c));
+  return out;
+}
 const reversed = (o: Obj): AudioBuffer => {
   if (o.rev) return o.rev;
   const r = new AudioBuffer({ length: o.buf.length, numberOfChannels: o.buf.numberOfChannels, sampleRate: o.buf.sampleRate });
@@ -130,6 +150,8 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const [rev, setRev] = useState<RevP>({ ...REV0, ...REV_PRESETS[0][1] });
   const [maxObj, setMaxObj] = useState(0);
   const [fadeMs, setFadeMs] = useState(80);
+  const [trimOn, setTrimOn] = useState(true);
+  const [trimDb, setTrimDb] = useState(-60);
   const [exact, setExact] = useState(true);
   const [endFade, setEndFade] = useState(3);
   const [seed, setSeed] = useState(1);
@@ -163,7 +185,8 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
     for (let i = 0; i < list.length; i++) {
       setLoading(`decoding ${i + 1} / ${list.length}`);
       try {
-        const buf = await decodeBlob(list[i]);
+        const raw = await decodeBlob(list[i]);
+        const buf = trimOn ? trimSilence(raw, trimDb) : raw;
         const row = rows.get(list[i].name);
         const o: Obj = { name: list[i].name.replace(/\.[^.]+$/, ''), buf, ...measure(buf), dropped: true };
         if (row) {
@@ -189,9 +212,10 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
     const out: Obj[] = [];
     for (let i = 0; i < ids.length; i++) {
       setLoading(`loading ${i + 1} / ${ids.length}`);
-      const b = await getBuffer(ids[i]);
+      const b0 = await getBuffer(ids[i]);
       const s = sounds.find((x) => x.id === ids[i]);
-      if (b && s) {
+      if (b0 && s) {
+        const b = trimOn ? trimSilence(b0, trimDb) : b0;
         const m = analyse(Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c)), b.sampleRate);
         out.push({ name: s.name, buf: b, ...measure(b), srcId: s.id, fam: s.tags.find((t) => t.startsWith('family:'))?.slice(7), role: s.phaseRole ?? (m ? roleFrom(m) : undefined) });
       }
@@ -523,6 +547,11 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
         </label>
       </div>
       <Panel title={`Pool · ${pool.length} sounds`} aside={<Button small onClick={() => setPool([])}>Clear</Button>}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Button small active={trimOn} onClick={() => setTrimOn(!trimOn)} title="cuts the silence off both ends of every sound as it is added to the pool (the files themselves are not changed)">{trimOn ? 'trim silence: on' : 'trim silence: off'}</Button>
+          {trimOn && <Slider label="Silence is quieter than" value={trimDb} min={-90} max={-30} step={1} format={(v) => `${v} dB below the peak`} onChange={setTrimDb} />}
+          <Button small disabled={!pool.length} onClick={() => { const before = pool.reduce((a, o) => a + o.buf.duration, 0); const next = pool.map((o) => { const buf = trimSilence(o.buf, trimDb); return buf === o.buf ? o : { ...o, buf, rev: undefined, ...measure(buf) }; }); setPool(next); setMsg({ text: `trimmed the pool: ${before.toFixed(1)} s → ${next.reduce((a, o) => a + o.buf.duration, 0).toFixed(1)} s` }); }}>trim the pool now</Button>
+        </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <Button small onClick={() => void fromLibrary(sounds.filter((s) => s.kind === 'OBJ').map((s) => s.id))}>+ all sound objects in the library ({sounds.filter((s) => s.kind === 'OBJ').length})</Button>
           <Button small disabled={!selectedId} onClick={() => selectedId && void fromLibrary([selectedId])}>+ the selected library sound</Button>
