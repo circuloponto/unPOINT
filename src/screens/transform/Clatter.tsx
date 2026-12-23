@@ -131,6 +131,8 @@ function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
 /** how an event relates to the earlier ones: first appearance, or (Memory mode, later stages) a return of an earlier identity */
 type Relation = 'first' | 'echo' | 'mutation' | 'relative';
 interface Plan {
+  /** 0..1: how far back in the space the sound is placed (quieter, duller, more reverb, a little narrower) */
+  depth?: number;
   /** a loudness contour (10 ms steps) that shapes the sound over its length, from a mouth score */
   shape?: Float32Array;
   /** event identity and ancestry; the source id and family live on `item` */
@@ -200,13 +202,17 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
     g.gain.setValueAtTime(plan.level, when + Math.max(fIn, plan.dur - fOut));
     g.gain.linearRampToValueAtTime(0, when + plan.dur);
   }
+  // depth: a sound placed far back is quieter, duller, narrower and more in the reverb, but still travels its trajectory
+  const dp = plan.depth ?? 0;
+  const curve = dp > 0 ? plan.curve.map((v) => v * (1 - 0.3 * dp)) : plan.curve;
+  const wet = plan.wet + (1 - plan.wet) * dp * 0.6;
   const pan = ctx.createStereoPanner();
-  pan.pan.setValueAtTime(plan.curve[0], when);
-  pan.pan.setValueCurveAtTime(plan.curve, when, Math.max(0.02, plan.dur));
+  pan.pan.setValueAtTime(curve[0], when);
+  pan.pan.setValueCurveAtTime(curve, when, Math.max(0.02, plan.dur));
   const dg = ctx.createGain();
-  dg.gain.value = 1 - plan.wet * 0.5;
+  dg.gain.value = 1 - wet * 0.5;
   const send = ctx.createGain();
-  send.gain.value = plan.wet;
+  send.gain.value = wet;
   const chain = plan.fx.map((f) => buildFx(ctx, f, when));
   src.connect(g);
   let node: AudioNode = g;
@@ -226,6 +232,19 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   guard.attack.value = 0.002;
   guard.release.value = 0.08;
   if (chain.length > 1) { node.connect(guard); node = guard; }
+  const far: AudioNode[] = [];
+  if (dp > 0) {
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = Math.min(ctx.sampleRate * 0.45, 18000 * Math.pow(0.2, dp));
+    lp.Q.value = 0.5;
+    const quiet = ctx.createGain();
+    quiet.gain.value = Math.pow(10, (-dp * 10) / 20);
+    node.connect(lp);
+    lp.connect(quiet);
+    node = quiet;
+    far.push(lp, quiet);
+  }
   node.connect(pan);
   pan.connect(dg).connect(dry);
   pan.connect(send).connect(wetIn);
@@ -233,7 +252,7 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   oscs.forEach((o) => o.stop(when + plan.dur + plan.tail + 0.1));
   if (plan.sliced) src.start(when, plan.off, plan.span);
   else src.start(when);
-  return { src, oscs, nodes: [src, g, pan, dg, send, guard, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
+  return { src, oscs, nodes: [src, g, pan, dg, send, guard, ...far, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
 }
 
 /** the shape of the reverb: how long it lasts, how fast highs and lows die away, early reflections, and the tone of its return */
@@ -405,6 +424,9 @@ export function ClatterView() {
   const [fadeOn, setFadeOn] = useState(false);
   const [mode, setMode] = useState<'independent' | 'memory'>('independent');
   // the three high-level controls: 50 leaves the detailed settings exactly as they are, less narrows them, more widens them
+  const [depthOn, setDepthOn] = useState(true);
+  const [depth, setDepth] = useState(60);
+  const [depthFx, setDepthFx] = useState(false);
   const [vary, setVary] = useState(50);
   const [ident, setIdent] = useState(50);
   const [recur, setRecur] = useState(50);
@@ -462,8 +484,8 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, depthOn, depth, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, depthOn, depth, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -646,7 +668,7 @@ export function ClatterView() {
       const item: Item = { name: `${plan.item.name} [${names.join(' > ')}]`, buf: out, sourceId: plan.item.sourceId, familyId: plan.item.familyId, ...m };
       const fix = l.norm === 'peak' ? 0.9 / m.peak : l.norm === 'loud' ? Math.min(Math.pow(10, l.target / 20) / Math.max(1e-6, m.rms), 0.95 / m.peak) : 1;
       const span = out.duration;
-      return { ...plan, item, off: 0, span, dur: span / plan.rate, sliced: true, level: (0.45 + 0.55 * (1 - plan.y)) * fix * Math.pow(10, -plan.tamed / 20), mods: names };
+      return { ...plan, item, off: 0, span, dur: span / plan.rate, sliced: true, level: (0.45 + 0.55 * (1 - plan.y)) * fix * Math.pow(10, -plan.tamed / 20), mods: names, depth: l.depthOn ? l.depth / 100 : 0 };
     } finally {
       busy.current--;
     }
@@ -703,6 +725,8 @@ export function ClatterView() {
     if (!plan) return;
     // a returning sound keeps its identity: it is not re-processed at random
     if (plan.relation === 'first' && l.modChance > 0 && Math.random() * 100 < l.modChance) plan = await bake(plan);
+    // sounds with an effect chain can be set back too, by half as much
+    if (!plan.depth && l.depthOn && l.depthFx && plan.fx.length) plan = { ...plan, depth: l.depth / 200 };
     if (sc) plan = fitToScore(plan, sc);
     if (l.mode === 'memory' && plan.gen < l.recDepth) {
       const m = mem.current;
@@ -808,7 +832,7 @@ export function ClatterView() {
       const sr = ctx0.sampleRate;
       const revP = L.current.rev;
       const revT = Math.min(14, revP.time * 1.15) + revP.pre / 1000;
-      const lenOf = (pl: Plan) => pl.dur + pl.tail + (withReverb && pl.wet > 0 ? revT : 0) + 0.1;
+      const lenOf = (pl: Plan) => pl.dur + pl.tail + (withReverb && (pl.wet > 0 || (pl.depth ?? 0) > 0) ? revT : 0) + 0.1;
       const ir = reverb.current && reverb.current.sig === revSig(revP) ? reverb.current.ir : makeIr(ctx0, revP);
       const files: { name: string; data: Uint8Array }[] = [];
       const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects,event_id,source_id,family,parent_event,generation,relation,dur_s,onset_ms,peak_pos,tail_ratio,peak_db,role,portion_start_pct,portion_end_pct'];
@@ -1017,6 +1041,13 @@ export function ClatterView() {
                 </details>
               </>
             )}
+          </Panel>
+          <Panel title="Depth of processed sounds" aside={<Button small active={depthOn} onClick={() => setDepthOn(!depthOn)}>{depthOn ? 'on' : 'off'}</Button>}>
+            <Slider label="How far back they are placed" value={depth} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setDepth} />
+            <Button small active={depthFx} onClick={() => setDepthFx(!depthFx)}>{depthFx ? 'sounds with an effect chain are set back too (half as much)' : 'only sounds processed by Transform modules'}</Button>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
+              A sound that went through random Transform processors tends to overwhelm the others, so it is placed deeper in the space: quieter (up to −10 dB), duller (the high end rolls off), narrower in its trajectory (up to 30%) and with more of the reverb. It still travels its own trajectory. It also applies to the DAW export.
+            </span>
           </Panel>
           <MouthScore fire={(sc) => void trigger(sc.y, sc)} stopRef={scoreStop} />
           <Panel title="Band-pass on everything" aside={<Button small active={bandOn} onClick={() => setBandOn(!bandOn)}>{bandOn ? 'on' : 'off'}</Button>}>
