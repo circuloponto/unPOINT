@@ -12,13 +12,17 @@ interface UnpointDB extends DBSchema {
   corpus: { key: string; value: unknown };
   /** reference recordings used for study: kept apart from the playable library */
   refaudio: { key: string; value: Blob };
+  /** Clatter sessions (scenes, banks, settings, form), by name */
+  clatter: { key: string; value: unknown };
+  /** audio files a Clatter session uses that are not in the library, by id */
+  clatterfiles: { key: string; value: Blob };
 }
 
 let dbp: Promise<IDBPDatabase<UnpointDB>> | null = null;
 
 function db() {
   if (!dbp) {
-    dbp = openDB<UnpointDB>('unpoint', 2, {
+    dbp = openDB<UnpointDB>('unpoint', 3, {
       upgrade(d, old) {
         if (old < 1) {
           d.createObjectStore('session');
@@ -29,6 +33,10 @@ function db() {
         if (old < 2) {
           d.createObjectStore('corpus');
           d.createObjectStore('refaudio');
+        }
+        if (old < 3) {
+          d.createObjectStore('clatter');
+          d.createObjectStore('clatterfiles');
         }
       },
     });
@@ -89,6 +97,26 @@ export const store = {
   },
   async deleteRef(id: string) {
     await (await db()).delete('refaudio', id);
+  },
+  async listClatter(): Promise<{ name: string; value: unknown }[]> {
+    const d = await db();
+    const [keys, vals] = await Promise.all([d.getAllKeys('clatter'), d.getAll('clatter')]);
+    return keys.map((k, i) => ({ name: String(k), value: vals[i] }));
+  },
+  async saveClatter(name: string, v: unknown) {
+    await (await db()).put('clatter', v, name);
+  },
+  async deleteClatter(name: string) {
+    await (await db()).delete('clatter', name);
+  },
+  async saveClatterFile(id: string, blob: Blob) {
+    await (await db()).put('clatterfiles', blob, id);
+  },
+  async hasClatterFile(id: string) {
+    return (await (await db()).getKey('clatterfiles', id)) !== undefined;
+  },
+  async loadClatterFile(id: string) {
+    return (await db()).get('clatterfiles', id);
   },
   async loadPeaks(id: string) {
     return (await db()).get('peaks', id);

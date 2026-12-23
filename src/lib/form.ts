@@ -7,13 +7,13 @@
  */
 
 export const AXES = [
-  ['density', 'density', 'how often sounds are triggered (x0.25 to x4 the rate)'],
-  ['register', 'register', 'width of the random transposition (x1/3 to x3)'],
-  ['noise', 'noise', 'chance that a sound is noise processed'],
-  ['interrupt', 'interrupt', 'chance that a noise sound interrupts the others'],
+  ['density', 'density', 'how often sounds are triggered (x1/3 to x3 the rate, at full intensity)'],
+  ['register', 'register', 'width of the random transposition (x1/2 to x2)'],
+  ['noise', 'noise', 'chance that a sound is noise processed (up to 60%)'],
+  ['interrupt', 'interrupt', 'chance that a noise sound interrupts the others (up to 40%)'],
   ['space', 'space', 'reverb amount and how much distance shows (level, brightness, reverb)'],
-  ['level', 'level', 'loudness of new sounds (-9 dB to +9 dB)'],
-  ['grain', 'grain', 'length of the slices (x1/4 to x4)'],
+  ['level', 'level', 'loudness of new sounds (-6 dB to +6 dB)'],
+  ['grain', 'grain', 'length of the slices (x1/3 to x3)'],
   ['processing', 'processing', 'chance of an effect chain and of Transform processing'],
   ['recurrence', 'recurrence', 'how much sounds come back (Memory mode)'],
   ['journey', 'journey', 'above the middle: more of the sounds become journeys'],
@@ -42,6 +42,8 @@ export interface Section {
 
 export interface FormSpec {
   loop: boolean;
+  /** how far the whole form may move the settings from the user's own: 1 = the full curves, less = gentler */
+  intensity: number;
   sections: Section[];
 }
 
@@ -52,7 +54,7 @@ const flat = (): Record<Axis, Pt[]> => Object.fromEntries(AXIS_KEYS.map((k) => [
 export const newSection = (name: string, secs: number): Section => ({ name, secs, cut: false, arc: '', amp: 1, c: flat() });
 
 /** the starting point: one neutral section, so a form that has not been shaped changes nothing */
-export const defaultSpec = (): FormSpec => ({ loop: true, sections: [newSection('A', 180)] });
+export const defaultSpec = (): FormSpec => ({ loop: true, intensity: 0.6, sections: [newSection('A', 180)] });
 
 /** makes sure a spec that came from a preset or an old version is usable */
 export function cleanSpec(v: unknown): FormSpec {
@@ -69,7 +71,7 @@ export function cleanSpec(v: unknown): FormSpec {
     }
     return { name: String((s as Section).name || `S${i + 1}`), secs: Math.max(2, Number((s as Section).secs) || 30), cut: !!(s as Section).cut, arc: String((s as Section).arc ?? ''), amp: clamp(Number((s as Section).amp) || 1, 0, 1), c };
   });
-  return { loop: o.loop !== false, sections };
+  return { loop: o.loop !== false, intensity: clamp(Number(o.intensity ?? 0.6), 0.05, 1), sections };
 }
 
 export const totalSecs = (f: FormSpec) => f.sections.reduce((m, s) => m + s.secs, 0);
@@ -95,7 +97,7 @@ export function axesAt(f: FormSpec, t: number): { axes: Axes; si: number; lt: nu
     if (t < start + s.secs || i === f.sections.length - 1) {
       const lt = clamp((t - start) / s.secs);
       const axes = { ...NEUTRAL };
-      for (const k of AXIS_KEYS) axes[k] = clamp(valueAt(s.c[k], lt));
+      for (const k of AXIS_KEYS) axes[k] = clamp(0.5 + (valueAt(s.c[k], lt) - 0.5) * f.intensity);
       return { axes, si: i, lt };
     }
     start += s.secs;
@@ -124,33 +126,33 @@ export interface Shapable {
 }
 
 /** a percentage: 0.5 keeps it, 1 takes it to 100, 0 to nothing */
-const pct = (p: number, a: number) => (a <= 0.5 ? p * (a / 0.5) : p + (100 - p) * ((a - 0.5) / 0.5));
+const pct = (p: number, a: number, ceil = 100) => (a <= 0.5 ? p * (a / 0.5) : p + (Math.max(p, ceil) - p) * ((a - 0.5) / 0.5));
 /** a multiplier: 0.5 keeps it, 1 multiplies by k, 0 divides by k */
 const mul = (a: number, k: number) => Math.pow(k, 2 * a - 1);
 
 export function shape<T extends Shapable>(l: T, a: Axes): T {
-  const g = mul(a.grain, 4);
+  const g = mul(a.grain, 3);
   return {
     ...l,
-    pitch: Math.min(48, l.pitch * mul(a.register, 3)),
-    noisePct: pct(l.noisePct, a.noise),
-    intrPct: pct(l.intrPct, a.interrupt),
-    revMin: pct(l.revMin, a.space),
-    revMax: pct(l.revMax, a.space),
-    distAmt: pct(l.distAmt, a.space),
+    pitch: Math.min(48, l.pitch * mul(a.register, 2)),
+    noisePct: pct(l.noisePct, a.noise, 60),
+    intrPct: pct(l.intrPct, a.interrupt, 40),
+    revMin: pct(l.revMin, a.space, 80),
+    revMax: pct(l.revMax, a.space, 90),
+    distAmt: pct(l.distAmt, a.space, 90),
     sliceMin: clamp(l.sliceMin * g, 10, 5000),
     sliceMax: clamp(l.sliceMax * g, 10, 5000),
-    fxChance: pct(l.fxChance, a.processing),
-    modChance: pct(l.modChance, a.processing),
+    fxChance: pct(l.fxChance, a.processing, 70),
+    modChance: pct(l.modChance, a.processing, 60),
     recur: pct(l.recur, a.recurrence),
     vary: pct(l.vary, a.variation),
-    formLvl: Math.pow(10, ((2 * a.level - 1) * 9) / 20),
-    formJourney: Math.max(0, (a.journey - 0.5) * 2) * 0.7,
+    formLvl: Math.pow(10, ((2 * a.level - 1) * 6) / 20),
+    formJourney: Math.max(0, (a.journey - 0.5) * 2) * 0.5,
   };
 }
 
 /** the trigger rate multiplier for the density axis */
-export const densityFactor = (a: Axes | null) => (a ? mul(a.density, 4) : 1);
+export const densityFactor = (a: Axes | null) => (a ? mul(a.density, 3) : 1);
 
 /* ---------- archetypes: an energy contour, and how each axis follows it ---------- */
 
@@ -175,21 +177,21 @@ export const ARCHETYPES: { id: string; label: string; about: string; e: (x: numb
 
 /** how each axis follows the contour: gain (negative inverts it) and lag (where the axis answers later) */
 const FOLLOW: Record<Axis, [number, number]> = {
-  density: [1, 0],
-  register: [0.8, 0.05],
-  noise: [1, 0.1],
-  interrupt: [0.9, 0.2],
-  space: [-0.7, 0],
-  level: [0.7, 0],
-  grain: [-0.8, 0],
-  processing: [0.8, 0.1],
-  recurrence: [-0.5, 0],
-  journey: [-0.6, 0],
-  variation: [0.8, 0.05],
+  density: [0.8, 0],
+  register: [0.6, 0.05],
+  noise: [0.6, 0.1],
+  interrupt: [0.5, 0.2],
+  space: [-0.5, 0],
+  level: [0.45, 0],
+  grain: [-0.6, 0],
+  processing: [0.6, 0.1],
+  recurrence: [-0.4, 0],
+  journey: [-0.4, 0],
+  variation: [0.6, 0.05],
 };
 
 /** drops points that a straight line between their neighbours would reproduce within eps */
-function simplify(p: Pt[], eps: number): Pt[] {
+export function simplify(p: Pt[], eps: number): Pt[] {
   if (p.length < 3) return p;
   const keep = [p[0]];
   let a = 0;
@@ -239,14 +241,14 @@ export interface Template {
 }
 
 export const TEMPLATES: Template[] = [
-  { id: 'arch', label: 'Single arch', about: 'one section, one arc', parts: [{ name: 'A', share: 1, arc: 'arch', amp: 1 }] },
+  { id: 'arch', label: 'Single arch', about: 'one section, one arc', parts: [{ name: 'A', share: 1, arc: 'arch', amp: 0.8 }] },
   {
     id: 'aba',
     label: 'A B A′',
     about: 'statement, contrast, and a changed return',
     parts: [
       { name: 'A', share: 0.3, arc: 'arch', amp: 0.8 },
-      { name: 'B', share: 0.4, arc: 'waves', amp: 1 },
+      { name: 'B', share: 0.4, arc: 'waves', amp: 0.8 },
       { name: 'A′', share: 0.3, arc: 'arch', amp: 0.8, ret: 'A' },
     ],
   },
@@ -255,9 +257,9 @@ export const TEMPLATES: Template[] = [
     label: 'Accumulate · climax · dissolve',
     about: 'a slow gathering, a short peak, a long decay',
     parts: [
-      { name: 'gather', share: 0.5, arc: 'accum', amp: 1 },
-      { name: 'peak', share: 0.15, arc: 'arch', amp: 1 },
-      { name: 'dissolve', share: 0.35, arc: 'dissolve', amp: 1 },
+      { name: 'gather', share: 0.5, arc: 'accum', amp: 0.8 },
+      { name: 'peak', share: 0.15, arc: 'arch', amp: 0.8 },
+      { name: 'dissolve', share: 0.35, arc: 'dissolve', amp: 0.8 },
     ],
   },
   {
@@ -266,9 +268,9 @@ export const TEMPLATES: Template[] = [
     about: 'a returning idea between contrasts',
     parts: [
       { name: 'A', share: 0.2, arc: 'arch', amp: 0.7 },
-      { name: 'B', share: 0.17, arc: 'waves', amp: 1 },
+      { name: 'B', share: 0.17, arc: 'waves', amp: 0.8 },
       { name: 'A′', share: 0.2, arc: 'arch', amp: 0.7, ret: 'A' },
-      { name: 'C', share: 0.18, arc: 'break', amp: 1 },
+      { name: 'C', share: 0.18, arc: 'break', amp: 0.8 },
       { name: 'A″', share: 0.25, arc: 'arch', amp: 0.7, ret: 'A' },
     ],
   },
@@ -277,11 +279,11 @@ export const TEMPLATES: Template[] = [
     label: 'Call and response',
     about: 'a strong gesture answered by a weaker one, three times',
     parts: [
-      { name: 'call 1', share: 0.17, arc: 'arch', amp: 1 },
+      { name: 'call 1', share: 0.17, arc: 'arch', amp: 0.8 },
       { name: 'answer 1', share: 0.16, arc: 'dissolve', amp: 0.6 },
-      { name: 'call 2', share: 0.17, arc: 'arch', amp: 1, ret: 'call 1' },
+      { name: 'call 2', share: 0.17, arc: 'arch', amp: 0.8, ret: 'call 1' },
       { name: 'answer 2', share: 0.16, arc: 'dissolve', amp: 0.6, ret: 'answer 1' },
-      { name: 'call 3', share: 0.17, arc: 'build', amp: 1 },
+      { name: 'call 3', share: 0.17, arc: 'build', amp: 0.8 },
       { name: 'answer 3', share: 0.17, arc: 'dissolve', amp: 0.8 },
     ],
   },
@@ -290,7 +292,7 @@ export const TEMPLATES: Template[] = [
     label: 'Calm · rupture · aftermath',
     about: 'stasis, a break, and the long settling',
     parts: [
-      { name: 'calm', share: 0.65, arc: 'break', amp: 1 },
+      { name: 'calm', share: 0.65, arc: 'break', amp: 0.8 },
       { name: 'aftermath', share: 0.35, arc: 'erode', amp: 0.9 },
     ],
   },
@@ -313,7 +315,7 @@ export function fromTemplate(t: Template, total: number, loop: boolean): FormSpe
     }
     sections.push(s);
   }
-  return { loop, sections };
+  return { loop, intensity: 0.6, sections };
 }
 
 /** a section copied as a return of itself: the same shape, moved a little, with more variation */

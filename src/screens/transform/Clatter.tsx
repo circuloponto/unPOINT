@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { decodeBlob, getBuffer } from '../../audio/buffers';
 import { deck } from '../../audio/deck';
 import { engine } from '../../audio/engine';
+import { store } from '../../lib/db';
 import { TapRecorder } from '../../audio/tapRecorder';
 import { Button, Panel as BasePanel, Slider, foldAll } from '../../components/ui';
 import { MODULES } from '../../dsp/modules';
@@ -45,6 +46,9 @@ interface VocalInfo { ipa: string; cat: string; roles: string; ok: boolean }
 interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string; vocal?: VocalInfo }
 const vocOf = (x: Sound): VocalInfo | undefined => (x.vocal ? { ipa: x.vocal.ipaSymbol ?? '', cat: x.vocal.category, roles: (x.punct ?? []).join(' '), ok: exportable(x) } : undefined);
 type Norm = 'off' | 'peak' | 'loud';
+/** a scene: a group of banks (and, if you like, a preset to recall on entering it) */
+interface Scene { name: string; banks: { P: Item[]; Q: Item[] }; preset: string }
+interface SessionRec { v: number; at: number; idx: number; s: Record<string, unknown>; scenes: { name: string; preset: string; banks: Record<'P' | 'Q', { id: string; name: string; lib: boolean }[]> }[] }
 
 function measure(buf: AudioBuffer) {
   let peak = 0;
@@ -1399,6 +1403,122 @@ export function ClatterView() {
     } catch (e) { setMsg({ text: e instanceof Error ? e.message : 'could not read that file', error: true }); }
   };
 
+  /* ---------- scenes: groups of banks you can change between, even while playing; and sessions that keep them ---------- */
+  const [scenes, setScenes] = useState<Scene[]>([{ name: 'scene 1', banks: { P: [], Q: [] }, preset: '' }]);
+  const [sceneIdx, setSceneIdx] = useState(0);
+  const [sessions, setSessions] = useState<string[]>([]);
+  const [sessName, setSessName] = useState('');
+  const withLive = () => scenes.map((sc, j) => (j === sceneIdx ? { ...sc, banks } : sc));
+  const switchScene = (i: number) => {
+    if (i === sceneIdx || i < 0 || i >= scenes.length) return;
+    const all = withLive();
+    setScenes(all);
+    setSceneIdx(i);
+    setBanks(all[i].banks);
+    if (all[i].preset) loadPreset(all[i].preset);
+    setMsg({ text: `scene ${i + 1}: ${all[i].name}` });
+  };
+  const addScene = (copy: boolean) => {
+    const all = withLive();
+    const fresh: Scene = { name: `scene ${all.length + 1}`, banks: copy ? { P: [...banks.P], Q: [...banks.Q] } : { P: [], Q: [] }, preset: copy ? all[sceneIdx].preset : '' };
+    setScenes([...all, fresh]);
+    setSceneIdx(all.length);
+    setBanks(fresh.banks);
+  };
+  const delScene = () => {
+    if (scenes.length < 2) return;
+    if ((banks.P.length || banks.Q.length) && !window.confirm(`Delete scene "${scenes[sceneIdx].name}" and empty its banks? The library keeps its sounds.`)) return;
+    const all = withLive().filter((_, j) => j !== sceneIdx);
+    const ni = Math.min(sceneIdx, all.length - 1);
+    setScenes(all);
+    setSceneIdx(ni);
+    setBanks(all[ni].banks);
+  };
+  const patchScene = (patch: Partial<Scene>) => setScenes((all) => all.map((sc, j) => (j === sceneIdx ? { ...sc, ...patch } : sc)));
+  const switchRef = useRef(switchScene);
+  switchRef.current = switchScene;
+  useEffect(() => {
+    const kd = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (/^[1-9]$/.test(e.key)) switchRef.current(Number(e.key) - 1);
+    };
+    window.addEventListener('keydown', kd);
+    return () => window.removeEventListener('keydown', kd);
+  }, []);
+
+  const refreshSessions = async () => { try { setSessions((await store.listClatter()).map((x) => x.name).sort()); } catch { /* storage unavailable */ } };
+  useEffect(() => { void refreshSessions(); }, []);
+  const saveSession = async () => {
+    const name = sessName.trim();
+    if (!name) { setMsg({ text: 'give the session a name first', error: true }); return; }
+    try {
+      const all = withLive();
+      const refd = async (it: Item) => {
+        const lib = sounds.some((x) => x.id === it.sourceId);
+        // a sound that came from a folder on disk is copied into the browser's storage so the session can bring it back
+        if (!lib && !(await store.hasClatterFile(it.sourceId))) {
+          setLoading(`saving session: ${it.name}`);
+          const ch = Array.from({ length: it.buf.numberOfChannels }, (_, c) => it.buf.getChannelData(c));
+          await store.saveClatterFile(it.sourceId, encodeWav(ch, it.buf.sampleRate, [], { bits: 24, info: { INAM: it.name, ISFT: 'unPOINT' } }));
+        }
+        return { id: it.sourceId, name: it.name, lib };
+      };
+      const outScenes: SessionRec['scenes'] = [];
+      for (const sc of all) outScenes.push({ name: sc.name, preset: sc.preset, banks: { P: await Promise.all(sc.banks.P.map(refd)), Q: await Promise.all(sc.banks.Q.map(refd)) } });
+      const rec: SessionRec = { v: 1, at: Date.now(), idx: sceneIdx, scenes: outScenes, s: Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])) };
+      await store.saveClatter(name, rec);
+      await refreshSessions();
+      setMsg({ text: `session "${name}" saved: ${all.length} scene${all.length > 1 ? 's' : ''}, every setting and the form` });
+    } catch (e) {
+      setMsg({ text: e instanceof Error ? `could not save the session: ${e.message}` : 'could not save the session', error: true });
+    }
+    setLoading(null);
+  };
+  const loadSession = async (name: string) => {
+    try {
+      const rec = (await store.listClatter()).find((x) => x.name === name)?.value as SessionRec | undefined;
+      if (!rec || !Array.isArray(rec.scenes) || !rec.scenes.length) throw new Error('that session is empty or unreadable');
+      let missing = 0;
+      const toItem = async (r: { id: string; name: string; lib: boolean }): Promise<Item | null> => {
+        if (r.lib) {
+          const x = sounds.find((y) => y.id === r.id);
+          const buf = x ? await getBuffer(x.id) : null;
+          if (!x || !buf) return null;
+          return { name: x.name, buf, sourceId: x.id, familyId: famOf(x.tags), vocal: vocOf(x), ...measure(buf) };
+        }
+        const blob = await store.loadClatterFile(r.id);
+        if (!blob) return null;
+        try { const buf = await decodeBlob(blob); return { name: r.name, buf, sourceId: r.id, ...measure(buf) }; } catch { return null; }
+      };
+      const out: Scene[] = [];
+      for (let i = 0; i < rec.scenes.length; i++) {
+        const sc = rec.scenes[i];
+        setLoading(`loading session: scene ${i + 1} / ${rec.scenes.length}`);
+        const bk: { P: Item[]; Q: Item[] } = { P: [], Q: [] };
+        for (const b of ['P', 'Q'] as const) for (const r of sc.banks[b] ?? []) { const it = await toItem(r); if (it) bk[b].push(it); else missing++; }
+        out.push({ name: sc.name, preset: sc.preset ?? '', banks: bk });
+      }
+      for (const [k, v] of Object.entries(rec.s ?? {})) if (k in settings && v !== undefined) settings[k][1](v as never);
+      const idx = Math.min(Math.max(0, rec.idx ?? 0), out.length - 1);
+      setScenes(out);
+      setSceneIdx(idx);
+      setBanks(out[idx].banks);
+      setSessName(name);
+      setMsg({ text: `session "${name}" loaded: ${out.length} scene${out.length > 1 ? 's' : ''}${missing ? ` · ${missing} sound${missing > 1 ? 's' : ''} could not be found (deleted from the library?)` : ''}`, error: missing > 0 });
+    } catch (e) {
+      setMsg({ text: e instanceof Error ? e.message : 'could not load the session', error: true });
+    }
+    setLoading(null);
+  };
+  const deleteSession = async (name: string) => {
+    if (!window.confirm(`Delete the session "${name}"? The library is not touched.`)) return;
+    await store.deleteClatter(name);
+    await refreshSessions();
+    setMsg({ text: `session "${name}" deleted` });
+  };
+
   return (
     <ScreenFrame
       title="Clatter"
@@ -1416,6 +1536,41 @@ export function ClatterView() {
               {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
             </select>
             <Button active={recording} onClick={toggleRec}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>
+          </div>
+          <div style={{ border: '1px solid var(--line-strong)', padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="label">scenes</span>
+              {scenes.map((sc, i) => {
+                const n = i === sceneIdx ? banks.P.length + banks.Q.length : sc.banks.P.length + sc.banks.Q.length;
+                return <Button key={i} small active={i === sceneIdx} onClick={() => switchScene(i)} title={`key ${i + 1}: switches the banks, also while it plays`}>{i + 1} · {i === sceneIdx ? scenes[sceneIdx].name : sc.name} ({n})</Button>;
+              })}
+              <Button small onClick={() => addScene(false)} title="a new, empty scene">+ scene</Button>
+              <Button small onClick={() => addScene(true)} title="a new scene that starts with the same banks as this one">duplicate</Button>
+              <Button small disabled={scenes.length < 2} onClick={delScene}>delete scene</Button>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
+              <label>name <input style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '3px 6px', width: 150, fontFamily: 'inherit' }} value={scenes[sceneIdx].name} onChange={(e) => patchScene({ name: e.target.value })} /></label>
+              <label>
+                recall preset on entering{' '}
+                <select value={scenes[sceneIdx].preset} onChange={(e) => patchScene({ preset: e.target.value })} style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '3px 6px' }}>
+                  <option value="">none (keep the settings)</option>
+                  {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+                </select>
+              </label>
+              <span style={{ color: 'var(--fg-dim)' }}>keys 1 to 9 switch scenes, also while it plays: new sounds are drawn from the new banks, the ones sounding finish.</span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
+              <span className="label">session</span>
+              <input list="clatter-sessions" placeholder="session name" style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '3px 6px', width: 170, fontFamily: 'inherit' }} value={sessName} onChange={(e) => setSessName(e.target.value)} />
+              <datalist id="clatter-sessions">{sessions.map((n) => <option key={n} value={n} />)}</datalist>
+              <Button small primary onClick={() => void saveSession()} title="saves every scene with its banks, every setting and the form">save session</Button>
+              <select value="" onChange={(e) => e.target.value && void loadSession(e.target.value)} aria-label="load a session" style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '3px 6px' }}>
+                <option value="">{sessions.length ? 'load a session…' : 'no saved sessions'}</option>
+                {sessions.map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+              <Button small disabled={!sessions.includes(sessName.trim())} onClick={() => void deleteSession(sessName.trim())}>delete</Button>
+              <span style={{ color: 'var(--fg-dim)' }}>kept in this browser. Library sounds are kept by reference; sounds loaded from a folder are copied into the browser's storage.</span>
+            </div>
           </div>
           {loading && <div style={{ fontSize: 13 }}>{loading}</div>}
           {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
