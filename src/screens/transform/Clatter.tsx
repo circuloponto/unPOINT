@@ -138,6 +138,119 @@ function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
   return { input: g, output: g, nodes: [g, depth], osc: [o], tail: 0.05 };
 }
 
+
+// ---- noise: the harsh end of Japanese noise. A wall of stacked fuzz and feedback (Merzbow), abrupt cuts, skips and crushing (Otomo Yoshihide's turntable and sampler cuts), turntable scrapes, and resonant feedback howls
+type NoiseKind = 'wall' | 'cut' | 'scrape' | 'howl';
+const NOISE: [NoiseKind, string][] = [['wall', 'wall of noise: stacked fuzz and feedback'], ['cut', 'cuts and skips: gated stutter, crush'], ['scrape', 'turntable scrape: wild speed jerks'], ['howl', 'feedback howl: a resonant loop']];
+interface NoiseSpec { kind: NoiseKind; p: number[]; pat: number[] }
+
+/** draws one noise treatment; `amt` 0..1 is how violent it is. All of it is numbers, so the same treatment is rebuilt for the export */
+function drawNoise(kind: NoiseKind, amt: number, dur: number): NoiseSpec {
+  const r = Math.random;
+  const pat: number[] = [];
+  if (kind === 'cut' || kind === 'scrape') {
+    // triples of time, gate (0 or 1) and a jump of speed (-1..1)
+    let t = 0;
+    const on = kind === 'cut' ? 0.35 + 0.4 * (1 - amt) : 0.85;
+    while (t < dur + 0.05 && pat.length < 3 * 400) {
+      pat.push(t, r() < on ? 1 : 0, r() * 2 - 1);
+      t += (kind === 'cut' ? 0.008 : 0.02) + r() * 0.11 * (1.2 - amt * 0.6);
+    }
+  }
+  if (kind === 'wall') return { kind, pat, p: [6 + 50 * amt * (0.5 + r()), 3 + 14 * amt * r(), 100 + 1400 * r(), 700 + 5000 * r(), 2 + 9 * r(), 3 + 22 * r(), 0.5 + 0.38 * amt] };
+  if (kind === 'cut') return { kind, pat, p: [3 + Math.round(r() * 3 + (1 - amt) * 2), r() < 0.5 ? 0 : 1, 400 + 5000 * r(), 2 + 12 * amt, 100 + 700 * amt] };
+  if (kind === 'scrape') return { kind, pat, p: [3 + 20 * amt * r(), 80 + 900 * r(), 600 + 2400 * amt] };
+  return { kind, pat, p: [350 + 4000 * r(), 20 + 60 * r(), 2 + 14 * r(), 3 + 8 * amt, 0.5 + 3 * r()] };
+}
+
+function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: number, det: AudioParam): FxNode {
+  const nodes: AudioNode[] = [];
+  const gain = (v: number) => { const x = ctx.createGain(); x.gain.value = v; nodes.push(x); return x; };
+  const shaper = (fn: (x: number) => number) => {
+    const w = ctx.createWaveShaper();
+    const c = new Float32Array(2048);
+    for (let i = 0; i < c.length; i++) c[i] = fn((i / (c.length - 1)) * 2 - 1);
+    w.curve = c;
+    nodes.push(w);
+    return w;
+  };
+  const biq = (type: BiquadFilterType, f: number, q: number) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = Math.min(ctx.sampleRate * 0.45, f); b.Q.value = q; nodes.push(b); return b; };
+  const clip = (x: number) => Math.max(-1, Math.min(1, x * 3));
+  const fold = (x: number) => Math.sin(x * Math.PI * 1.5);
+  const input = gain(1);
+  // the end gain stops a feedback loop from ringing on once the sound is over
+  const out = gain(1);
+  out.gain.setValueAtTime(1, when);
+  out.gain.setValueAtTime(1, when + dur);
+  out.gain.linearRampToValueAtTime(0, when + dur + 0.2);
+  const dc = biq('highpass', 30, 0.7);
+  const { p, pat } = sp;
+  const loop = (from: AudioNode, ms: number, fb: number, into: AudioNode) => {
+    const d = ctx.createDelay(0.2);
+    d.delayTime.value = Math.max(0.001, ms / 1000);
+    const f = gain(fb);
+    const h = biq('highpass', 200, 0.7);
+    nodes.push(d);
+    from.connect(d);
+    d.connect(f);
+    f.connect(h);
+    h.connect(into);
+  };
+  if (sp.kind === 'wall') {
+    const sum = gain(1);
+    input.connect(sum);
+    const pre = gain(p[0]);
+    const s1 = shaper(clip);
+    const hp = biq('highpass', p[2], 0.7);
+    const pre2 = gain(p[1]);
+    const s2 = shaper(fold);
+    const res = ctx.createBiquadFilter();
+    res.type = 'peaking';
+    res.frequency.value = Math.min(ctx.sampleRate * 0.45, p[3]);
+    res.Q.value = p[4];
+    res.gain.value = 12;
+    nodes.push(res);
+    const s3 = shaper((x) => Math.tanh(x * 2));
+    const post = gain(0.4);
+    sum.connect(pre).connect(s1).connect(hp).connect(pre2).connect(s2).connect(res).connect(s3).connect(post);
+    loop(post, p[5], p[6], sum);
+    post.connect(dc);
+  } else if (sp.kind === 'cut') {
+    const gate = gain(0);
+    input.connect(gate);
+    for (let i = 0; i < pat.length; i += 3) { gate.gain.setValueAtTime(pat[i + 1], when + pat[i]); det.setValueAtTime(pat[i + 2] * p[4], when + pat[i]); }
+    const q = Math.pow(2, p[0]);
+    const crush = shaper((x) => Math.round(x * q) / q);
+    const fl = biq(p[1] ? 'highpass' : 'lowpass', p[2], 1.2);
+    const drv = shaper((x) => Math.tanh(x * p[3]));
+    const post = gain(0.6);
+    gate.connect(crush).connect(fl).connect(drv).connect(post).connect(dc);
+  } else if (sp.kind === 'scrape') {
+    det.setValueAtTime(0, when);
+    for (let i = 0; i < pat.length; i += 3) det.linearRampToValueAtTime(pat[i + 2] * p[2], when + pat[i]);
+    const hp = biq('highpass', p[1], 0.9);
+    const drv = shaper((x) => Math.tanh(x * p[0]));
+    const gate = gain(1);
+    for (let i = 0; i < pat.length; i += 3) gate.gain.setValueAtTime(pat[i + 1], when + pat[i]);
+    const post = gain(0.7);
+    input.connect(hp).connect(drv).connect(gate).connect(post).connect(dc);
+  } else {
+    const sum = gain(1);
+    input.connect(sum);
+    const bp = biq('bandpass', p[0], p[1]);
+    bp.frequency.setValueAtTime(Math.min(ctx.sampleRate * 0.45, p[0]), when);
+    bp.frequency.exponentialRampToValueAtTime(Math.max(60, Math.min(ctx.sampleRate * 0.45, p[0] * p[4])), when + Math.max(0.05, dur));
+    const drv = shaper((x) => Math.tanh(x * p[3]));
+    const post = gain(0.5);
+    sum.connect(bp).connect(drv).connect(post);
+    loop(post, p[2], 0.96, sum);
+    post.connect(dc);
+  }
+  dc.connect(out);
+  nodes.push(input, out, dc);
+  return { input, output: out, nodes, osc: [], tail: 0.25 };
+}
+
 /** everything that was drawn at random for one triggered sound */
 /** how an event relates to the earlier ones: first appearance, or (Memory mode, later stages) a return of an earlier identity */
 type Relation = 'first' | 'echo' | 'mutation' | 'relative';
@@ -146,6 +259,8 @@ interface Plan {
   depth?: number;
   /** distance along the path, 0 near .. 1 far, with the Doppler depth (semitones) and how strongly distance acts on level, brightness and reverb */
   dist?: Float32Array;
+  /** a harsh noise treatment, after the effect chain */
+  noise?: NoiseSpec;
   /** the factor by which the loudness of the effect chain was corrected, so it is not corrected twice when a sound returns */
   bal?: number;
   /** a journey's tremolo: its rate in Hz and how deep it gets by the far field, 0..1 */
@@ -273,6 +388,7 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
     dg.gain.setValueCurveAtTime(w.map((x) => 1 - x * 0.5), when, sd);
   }
   const chain = plan.fx.map((f) => buildFx(ctx, f, when));
+  if (plan.noise) chain.push(buildNoise(ctx, plan.noise, when, plan.dur, src.detune));
   src.connect(g);
   let node: AudioNode = g;
   let shapeG: GainNode | null = null;
@@ -555,6 +671,9 @@ export function ClatterView() {
   const [pitch, setPitch] = useState(12);
   const [pitchOn, setPitchOn] = useState(true);
   const [trajOn, setTrajOn] = useState<Record<Traj, boolean>>(() => Object.fromEntries(TRAJ.map((t) => [t[0], true])) as Record<Traj, boolean>);
+  const [noisePct, setNoisePct] = useState(0);
+  const [noiseAmt, setNoiseAmt] = useState(70);
+  const [noiseOn, setNoiseOn] = useState<Record<NoiseKind, boolean>>({ wall: true, cut: true, scrape: true, howl: true });
   const [balance, setBalance] = useState(true);
   const [journeyFx, setJourneyFx] = useState(40);
   const [journeyLink, setJourneyLink] = useState(true);
@@ -642,8 +761,8 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, noisePct, noiseAmt, noiseOn, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, noisePct, noiseAmt, noiseOn, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -764,12 +883,14 @@ export function ClatterView() {
       pool.sort(() => Math.random() - 0.5);
       for (const k of pool.slice(0, count)) fx.push(drawFx(k));
     }
-    const tail = fx.reduce((m, f) => m + (f.kind === 'echo' ? Math.min(2.5, f.p[0] * (1 + 8 * f.p[1])) : 0.05), 0);
+    const nk = (Object.keys(l.noiseOn) as NoiseKind[]).filter((k) => l.noiseOn[k]);
+    const noise = nk.length && Math.random() * 100 < l.noisePct ? drawNoise(nk[Math.floor(Math.random() * nk.length)], l.noiseAmt / 100, dur) : undefined;
+    const tail = (noise ? 0.25 : 0) + fx.reduce((m, f) => m + (f.kind === 'echo' ? Math.min(2.5, f.p[0] * (1 + 8 * f.p[1])) : 0.05), 0);
     // fade in / out: either the short default, or a random length per sound
     const fd = () => (l.fadeOn ? (l.fadeMin + Math.random() * Math.max(0, l.fadeMax - l.fadeMin)) / 1000 : Math.min(0.02, dur / 3));
     const fadeIn = l.slice || l.fadeOn ? fd() : 0.002;
     const fadeOut = l.slice || l.fadeOn ? fd() : 0;
-    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, ...(journey ? { trem: { hz: 4 + Math.random() * 5, depth: l.tremDepth / 100 } } : {}), level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
+    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, noise, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, ...(journey ? { trem: { hz: 4 + Math.random() * 5, depth: l.tremDepth / 100 } } : {}), level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
   };
 
   /** bakes a random chain of Transform processors, with random settings, into this plan's slice of sound */
@@ -873,7 +994,7 @@ export function ClatterView() {
             const rt = route(pp.kind, 128);
             const curve = rt.x;
             for (let i = 0; i < curve.length; i++) curve[i] *= l.width / 100;
-            plan = { ...p, off, span, dur: span / p.rate, sliced: pp.sliced, level: pp.level * rf(1, 0.1), tamed: pp.tamed, kind: pp.kind, curve, dist: rt.u, bal: pp.bal, wet: Math.max(0, Math.min(1, pp.wet + rr2(-0.05, 0.05))), fadeIn: pp.fadeIn, fadeOut: pp.fadeOut };
+            plan = { ...p, off, span, dur: span / p.rate, sliced: pp.sliced, level: pp.level * rf(1, 0.1), tamed: pp.tamed, kind: pp.kind, curve, dist: rt.u, bal: pp.bal, noise: pp.noise, wet: Math.max(0, Math.min(1, pp.wet + rr2(-0.05, 0.05))), fadeIn: pp.fadeIn, fadeOut: pp.fadeOut };
           }
         }
         if (plan) {
@@ -891,7 +1012,7 @@ export function ClatterView() {
     if (!plan.depth && l.depthOn && l.depthFx && plan.fx.length) plan = { ...plan, depth: l.depth / 200, depthDb: l.depthDb / 2, depthRev: l.depthRev / 200 };
     if (sc) plan = fitToScore(plan, sc);
     // balance: a chain can make a sound much louder or quieter; the result is measured and brought back to the level the sound was meant to have
-    if (l.balance && plan.fx.length) plan = await balanceChain(plan);
+    if (l.balance && (plan.fx.length || plan.noise)) plan = await balanceChain(plan);
     if (l.mode === 'memory' && plan.gen < l.recDepth) {
       const m = mem.current;
       m.hist.push({ plan, n: m.n, done: false });
@@ -1136,7 +1257,7 @@ export function ClatterView() {
   /** every setting a preset holds (the sounds in the banks are not part of it) */
   const settings: Record<string, [unknown, (v: never) => void]> = {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
-    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
+    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], noiseAmt: [noiseAmt, setNoiseAmt], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
     mode: [mode, setMode], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
@@ -1338,6 +1459,14 @@ export function ClatterView() {
               ))}
             </div>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>A sound that gets a chain draws 1 up to the maximum from the effects switched on, in random order, each with random settings. Only the switched-on effects can be drawn.</span>
+          </Panel>
+          <Panel title="Noise" aside={<span className="label">{noisePct}% of the sounds</span>}>
+            <Slider label="Share of sounds that get noise" value={noisePct} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setNoisePct} />
+            <Slider label="How violent" value={noiseAmt} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setNoiseAmt} />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {NOISE.map(([k, label]) => <Button key={k} small active={noiseOn[k]} onClick={() => setNoiseOn((t) => ({ ...t, [k]: !t[k] }))}>{label}</Button>)}
+            </div>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The harsh end of Japanese noise, after Merzbow and Otomo Yoshihide. Wall: several stages of hard clipping and wave folding with a short feedback loop, resonant and dense. Cuts: the sound is gated into abrupt stutters with jumps of speed, then crushed. Scrape: wild jerks of speed like a hand on a turntable, with a hard drive. Howl: a resonant feedback loop that sings and sweeps. A sound that gets noise gets one of the kinds at random; it comes after its effect chain, and the loudness balance (in Random effect chain) brings it back to a level that sits in the mix.</span>
           </Panel>
           <Panel title="Random dynamics" aside={<Button small active={tameOn} onClick={() => setTameOn(!tameOn)}>{tameOn ? 'on' : 'off'}</Button>}>
             <Slider label="Chance that a sound is tamed" value={tameChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setTameChance} />
