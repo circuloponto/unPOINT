@@ -303,7 +303,7 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     s.stop(end);
     return s;
   };
-  /** one buffer holding clicks, thumps and pops: triples of time, size and kind (0..0.33 click, up to 0.67 thump, above that pop) */
+  /** one buffer holding sparks, thumps and pops: triples of time, size and kind (0..0.33 spark, up to 0.67 thump, above that pop) */
   const clicks = (list: number[]) => {
     const sr = ctx.sampleRate;
     const n = Math.ceil((dur + 0.4) * sr);
@@ -313,16 +313,24 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
       const s0 = Math.floor(list[i] * sr);
       const a = list[i + 1];
       const ty = list[i + 2];
+      const sgn = Math.random() < 0.5 ? 1 : -1;
       if (ty < 0.34) {
-        const L = Math.max(8, Math.floor(0.0015 * sr * (0.5 + ty * 3)));
-        for (let j = 0; j < L && s0 + j < n; j++) d[s0 + j] += a * (Math.random() * 2 - 1) * Math.exp((-6 * j) / L);
+        // a spark: a few ragged samples, sometimes a short crackle after it
+        const L = Math.max(4, Math.floor(0.0004 * sr * (1 + ty * 20 * Math.random())));
+        for (let j = 0; j < L && s0 + j < n; j++) d[s0 + j] += a * sgn * (Math.random() * 2 - 1) * Math.exp((-4 * j) / L) * 1.6;
       } else if (ty < 0.67) {
-        const f = 45 + (ty - 0.34) * 300;
-        const L = Math.floor(0.12 * sr);
-        for (let j = 0; j < L && s0 + j < n; j++) d[s0 + j] += a * Math.sin((2 * Math.PI * f * j) / sr) * Math.exp((-7 * j) / L);
+        // a thump: the tip shorting the line, a step that falls away, with the cable ringing a little on top
+        const L = Math.floor((0.04 + 0.25 * Math.random()) * sr);
+        const tau = L / 5;
+        const f = 70 + 330 * Math.random();
+        for (let j = 0; j < L && s0 + j < n; j++) d[s0 + j] += a * sgn * (Math.exp(-j / tau) + 0.3 * Math.sin((2 * Math.PI * f * j) / sr) * Math.exp((-j * 1.6) / tau) + 0.05 * (Math.random() * 2 - 1));
       } else {
-        const L = Math.max(8, Math.floor(0.004 * sr));
-        for (let j = 0; j < L && s0 + j < n; j++) d[s0 + j] += a * Math.exp((-4 * j) / L) * (j < L / 6 ? 1 : -0.4);
+        // a pop: a burst of coloured noise with a hard edge
+        const L = Math.floor((0.002 + 0.03 * Math.random()) * sr);
+        const c = 0.08 + 0.9 * Math.random();
+        let lp = 0;
+        if (s0 < n) d[s0] += a * sgn;
+        for (let j = 0; j < L && s0 + j < n; j++) { lp += c * (Math.random() * 2 - 1 - lp); d[s0 + j] += a * sgn * lp * Math.exp((-4.5 * j) / L) * 2.2; }
       }
     }
     const s = ctx.createBufferSource();
@@ -330,15 +338,75 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     s.start(when);
     return s;
   };
-  /** mains hum with its harmonics, distorted and low-passed, with a little hiss */
-  const humSrc = (f: number, cut: number, drive: number, hiss: number) => {
-    const m = gain(1);
-    osc('sawtooth', f).connect(gain(0.45)).connect(m);
-    osc('sine', f).connect(gain(0.5)).connect(m);
-    osc('triangle', f * 3).connect(gain(0.2)).connect(m);
+  /** a signal broken up by a bad contact: it is switched on and off at audio rate in ragged runs. `broken` 0..1 is how often it breaks */
+  const chatter = (broken: number, from: AudioNode) => {
+    const sr = ctx.sampleRate;
+    const n = Math.floor(sr * 1.7);
+    const b = ctx.createBuffer(1, n, sr);
+    const d = b.getChannelData(0);
+    let on = true;
+    for (let i = 0; i < n;) {
+      const run = Math.max(2, Math.floor(sr * (on ? 0.0008 + Math.pow(Math.random(), 2.5) * 0.03 * (1.25 - broken) : 0.0002 + Math.pow(Math.random(), 2) * 0.012 * broken)));
+      for (let j = 0; j < run && i < n; j++, i++) d[i] = on ? 1 : 0;
+      on = !on;
+    }
+    const s = ctx.createBufferSource();
+    s.buffer = b;
+    s.loop = true;
+    s.start(when);
+    s.stop(end);
+    const g = gain(0);
+    s.connect(g.gain);
+    from.connect(g);
+    return g;
+  };
+  /** frying crackle: sparse impulses with a few big ones, which is what a scratching contact sounds like */
+  const crackle = (rate: number) => {
+    const sr = ctx.sampleRate;
+    const n = Math.floor(sr * 1.9);
+    const b = ctx.createBuffer(1, n, sr);
+    const d = b.getChannelData(0);
+    const per = sr / rate;
+    for (let i = -Math.log(Math.random()) * per; i < n; i += -Math.log(Math.random() + 1e-9) * per) {
+      const k = Math.floor(i);
+      const a = Math.pow(Math.random(), 2.5) * 1.5;
+      const L = 1 + Math.floor(Math.random() * 6);
+      const s2 = Math.random() < 0.5 ? 1 : -1;
+      for (let j = 0; j < L && k + j < n; j++) d[k + j] += s2 * a * Math.exp(-j / 2.2) * (j ? Math.random() * 2 - 1 : 1);
+    }
+    const s = ctx.createBufferSource();
+    s.buffer = b;
+    s.loop = true;
+    s.start(when);
+    s.stop(end);
+    return s;
+  };
+  /** mains hum, the way it really comes through a bad connection: a rough, buzzing spectrum that wanders and flutters, not a tone */
+  const humSrc = (f: number, res: number, drive: number, hiss: number) => {
+    const n = 28;
+    const re = new Float32Array(n + 1);
+    const im = new Float32Array(n + 1);
+    for (let k = 1; k <= n; k++) {
+      const a = (0.25 + 0.75 * Math.random()) / Math.pow(k, 0.45);
+      const ph = Math.random() * Math.PI * 2;
+      re[k] = a * Math.cos(ph);
+      im[k] = a * Math.sin(ph);
+    }
+    const o = ctx.createOscillator();
+    o.setPeriodicWave(ctx.createPeriodicWave(re, im));
+    o.frequency.value = f;
+    o.start(when);
+    o.stop(end);
+    white().connect(biq('lowpass', 6, 0.5)).connect(gain(250)).connect(o.detune);
+    const flut = gain(0.55);
+    white().connect(biq('lowpass', 70 + 160 * Math.random(), 0.5)).connect(gain(5)).connect(flut.gain);
+    // asymmetric clipping: the even harmonics a rectifier or a bad contact adds
+    const body = biq('peaking', Math.min(ctx.sampleRate * 0.4, res * 1.4), 2.5 + 3 * Math.random());
+    body.gain.value = 13;
+    o.connect(gain(1.2)).connect(shaper((x) => Math.tanh(x * drive + 0.35) - 0.3)).connect(body).connect(flut);
     const out = gain(1);
-    m.connect(shaper((x) => Math.tanh(x * drive))).connect(biq('lowpass', cut, 0.7)).connect(out);
-    if (hiss > 0) white().connect(biq('highpass', 1800, 0.7)).connect(gain(hiss)).connect(out);
+    flut.connect(biq('lowpass', 9000, 0.7)).connect(out);
+    if (hiss > 0) white().connect(biq('highpass', 1200, 0.7)).connect(gain(hiss * 1.6)).connect(out);
     return out;
   };
   /** the little burst of noise that starts a feedback loop that has no input */
@@ -430,7 +498,7 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
   } else if (sp.kind === 'hum') {
     const env = gain(0.6);
     osc('sine', p[3]).connect(gain(0.35)).connect(env.gain);
-    humSrc(p[0], p[1], p[2], p[4]).connect(env).connect(proc);
+    chatter(0.12 + 0.2 * Math.random(), humSrc(p[0], p[1], p[2], p[4])).connect(env).connect(proc);
   } else if (sp.kind === 'motor') {
     // motorboating: a low tone gated by a slow oscillation that drifts
     const gate = gain(0.5);
@@ -448,45 +516,59 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
   } else if (sp.kind === 'clicks') {
     clicks(pat).connect(biq('highpass', p[0], 0.7)).connect(shaper((x) => Math.tanh(x * p[2]))).connect(gain(p[1])).connect(proc);
   } else if (sp.kind === 'plugin') {
-    // scratchy contact while the tip slides in, a thump as it seats, then hum and hiss come on
+    // the tip scrapes in: broken contact, crackle and sparks; it seats with a thump and the line comes alive, still rough
     const tc = p[1] * dur;
-    const body = gain(0);
-    for (let i = 0; i < pat.length; i += 3) body.gain.setValueAtTime(pat[i + 1] * p[2], when + pat[i]);
-    body.gain.setValueAtTime(0, when + Math.max(0, tc - 0.002));
-    body.gain.setTargetAtTime(p[2], when + tc, 0.015);
-    humSrc(p[0], p[5], p[4], p[3]).connect(body).connect(proc);
+    const hum = humSrc(p[0], p[5], p[4], p[3]);
+    const scratch = gain(0);
+    for (let i = 0; i < pat.length; i += 3) scratch.gain.setValueAtTime(pat[i + 1] * p[2], when + pat[i]);
+    scratch.gain.setValueAtTime(0, when + Math.max(0, tc - 0.001));
+    chatter(0.85, hum).connect(scratch).connect(proc);
+    crackle(120 + 700 * Math.random()).connect(biq('highpass', 1500, 0.7)).connect(scratch);
+    const solid = gain(0);
+    solid.gain.setValueAtTime(0, when);
+    solid.gain.setTargetAtTime(p[2], when + tc, 0.012);
+    chatter(0.12, hum).connect(solid).connect(proc);
+    crackle(15 + 60 * Math.random()).connect(biq('highpass', 2500, 0.7)).connect(gain(0.4)).connect(solid);
     const list: number[] = [];
-    for (let i = 0; i < pat.length; i += 3) if (pat[i + 1] > 0 && (i === 0 || pat[i - 2] === 0)) list.push(pat[i], 0.2 + 0.5 * pat[i + 1], Math.random() * 0.33);
-    list.push(tc, 0.9, 0.34 + Math.random() * 0.32, tc + 0.004, 0.7, 0.8);
+    for (let i = 0; i < pat.length; i += 3) if (pat[i + 1] > 0 && (i === 0 || pat[i - 2] === 0)) list.push(pat[i], 0.25 + 0.6 * pat[i + 1], Math.random() * 0.33, pat[i] + 0.003 * Math.random(), 0.2 * pat[i + 1], 0.7 + 0.3 * Math.random());
+    list.push(tc, 1, 0.34 + Math.random() * 0.32, tc + 0.002, 0.8, 0.7 + 0.3 * Math.random(), tc + 0.01 + 0.05 * Math.random(), 0.4, Math.random() * 0.3);
     clicks(list).connect(gain(0.9)).connect(proc);
   } else if (sp.kind === 'plugout') {
-    // steady hum, a thump and a pop as it is pulled, then the contact sputters and dies
+    // steady, slightly rough line; the plug moves and shorts with a thump and a pop; the contact sputters, rattles and is gone
     const tc = p[1] * dur;
-    const body = gain(p[2]);
-    body.gain.setValueAtTime(p[2], when);
-    for (let i = 0; i < pat.length; i += 3) body.gain.setValueAtTime(pat[i + 1] * p[2], when + pat[i]);
-    body.gain.setValueAtTime(0, when + dur);
-    humSrc(p[0], p[5], p[4], p[3]).connect(body).connect(proc);
-    const list: number[] = [tc, 0.9, 0.34 + Math.random() * 0.32, tc + 0.003, 0.8, 0.8, dur * 0.97, 0.5, 0.8];
-    for (let i = 0; i < pat.length; i += 3) if (pat[i + 1] > 0 && (i === 0 || pat[i - 2] === 0)) list.push(pat[i], 0.15 + 0.4 * pat[i + 1], Math.random() * 0.33);
+    const hum = humSrc(p[0], p[5], p[4], p[3]);
+    const solid = gain(p[2]);
+    solid.gain.setValueAtTime(p[2], when);
+    solid.gain.setValueAtTime(0, when + tc);
+    chatter(0.1, hum).connect(solid).connect(proc);
+    const scratch = gain(0);
+    for (let i = 0; i < pat.length; i += 3) scratch.gain.setValueAtTime(pat[i + 1] * p[2], when + pat[i]);
+    scratch.gain.setValueAtTime(0, when + dur);
+    chatter(0.9, hum).connect(scratch).connect(proc);
+    crackle(150 + 800 * Math.random()).connect(biq('highpass', 1500, 0.7)).connect(scratch);
+    const list: number[] = [tc, 1, 0.34 + Math.random() * 0.32, tc + 0.002, 0.9, 0.7 + 0.3 * Math.random(), Math.max(0, dur - 0.03), 0.5, 0.7 + 0.3 * Math.random()];
+    for (let i = 0; i < pat.length; i += 3) if (pat[i + 1] > 0 && (i === 0 || pat[i - 2] === 0)) list.push(pat[i], 0.2 + 0.5 * pat[i + 1], Math.random() * 0.33);
     clicks(list).connect(gain(0.9)).connect(proc);
   } else if (sp.kind === 'wiggle') {
-    // a loose plug: contact comes and goes; each change of state is a click, thump or pop
+    // a loose plug being moved: bursts of rough hum and crackle, each break and make a spark, a thump or a pop
+    const hum = humSrc(p[0], p[5], p[4], p[3]);
     const body = gain(0);
     const list: number[] = [];
     for (let i = 0; i < pat.length; i += 3) {
       body.gain.setValueAtTime(pat[i + 1] * p[2], when + pat[i]);
-      list.push(pat[i], 0.25 + 0.6 * Math.max(pat[i + 1], 0.3), Math.random());
+      list.push(pat[i], 0.25 + 0.7 * Math.max(pat[i + 1], 0.3), Math.random());
     }
-    humSrc(p[0], p[5], p[4], p[3]).connect(body).connect(proc);
-    clicks(list).connect(gain(0.8)).connect(proc);
+    chatter(0.45 + 0.4 * Math.random(), hum).connect(body).connect(proc);
+    crackle(80 + 600 * Math.random()).connect(biq('highpass', 1200, 0.7)).connect(body);
+    clicks(list).connect(gain(0.9)).connect(proc);
   } else if (sp.kind === 'touch') {
-    // a finger on the tip: the body picks up the mains, the hum wobbles with the hand
+    // a finger on the tip: the body picks up the mains, rough and unstable, the hand making and breaking contact
     const env = gain(0.55);
     osc('sine', p[3]).connect(gain(0.45)).connect(env.gain);
-    humSrc(p[0], p[1], p[2], p[4]).connect(env).connect(proc);
-    white().connect(biq('lowpass', 700, 0.7)).connect(gain(0.1)).connect(env);
-    clicks(pat).connect(gain(0.7)).connect(proc);
+    chatter(0.2 + 0.4 * Math.random(), humSrc(p[0], p[1], p[2], p[4])).connect(env).connect(proc);
+    white().connect(biq('lowpass', 900, 0.7)).connect(gain(0.12)).connect(env);
+    crackle(30 + 150 * Math.random()).connect(biq('highpass', 2000, 0.7)).connect(gain(0.5)).connect(env);
+    clicks(pat).connect(gain(0.8)).connect(proc);
   } else {
     const sum = gain(1);
     input.connect(sum);
