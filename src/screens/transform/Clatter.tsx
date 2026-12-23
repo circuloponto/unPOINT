@@ -739,6 +739,7 @@ export function ClatterView() {
   const setRev = (k: Partial<RevP>) => setRevState((r) => ({ ...r, ...k }));
   const sounds = useApp((st) => st.sounds);
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const selection = useApp((st) => st.selection);
   const [vCat, setVCat] = useState('');
   const [vRole, setVRole] = useState('');
   const [filter, setFilter] = useState('');
@@ -834,8 +835,8 @@ export function ClatterView() {
   };
 
   const addFromLibrary = async (bank: 'P' | 'Q', only?: Sound[]) => {
-    const chosen = only ?? sounds.filter((x) => picked.has(x.id));
-    if (!chosen.length) { setMsg({ text: only ? 'no vocal gestures match that choice' : 'tick some library sounds first', error: true }); return; }
+    const chosen = only ?? sounds.filter((x) => picked.has(x.id) || selection.includes(x.id));
+    if (!chosen.length) { setMsg({ text: only ? 'no vocal gestures match that choice' : 'tick sounds below, or select them in the library list on the left, first', error: true }); return; }
     const out: Item[] = [];
     for (let i = 0; i < chosen.length; i++) {
       setLoading(`bank ${bank}: loading ${i + 1} / ${chosen.length}`);
@@ -1306,7 +1307,7 @@ export function ClatterView() {
         <input type="file" multiple accept="audio/*" style={{ display: 'none' }} onChange={(e) => { void load(b, e.target.files); e.target.value = ''; }} />
         <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>or add files</span>
       </label>
-      <Button small onClick={() => void addFromLibrary(b)} title="adds the sounds ticked in the library list below">+ ticked library sounds ({picked.size})</Button>
+      <Button small onClick={() => void addFromLibrary(b)} title="adds the sounds ticked in the list below and the ones selected in the library on the left">+ ticked / selected library sounds ({new Set([...picked, ...selection]).size})</Button>
       <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
         <select className="select" value={vCat} onChange={(e) => setVCat(e.target.value)} aria-label="vocal category"><option value="">all vocal categories</option>{[...new Set([...CATEGORIES, ...sounds.filter(isVocal).map((x) => x.vocal?.category ?? '')])].filter(Boolean).map((c) => <option key={c} value={c}>{c}</option>)}</select>
         <select className="select" value={vRole} onChange={(e) => setVRole(e.target.value)} aria-label="punctuation role"><option value="">any role</option>{PUNCT.map(([r]) => <option key={r} value={r}>{r}</option>)}</select>

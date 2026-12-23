@@ -39,6 +39,9 @@ interface State extends SessionData {
   setLibraryTab: (k: LibraryKind) => void;
   setTagFilter: (t: string) => void;
   select: (id: string | null) => void;
+  /** the rows selected with the mouse in the library list (several at once) */
+  selection: string[];
+  setSelection: (ids: string[]) => void;
 
   addSound: (s: Omit<Sound, 'id' | 'createdAt'> & { id?: string }) => Sound;
   updateSound: (id: string, patch: Partial<Sound>) => void;
@@ -144,6 +147,8 @@ export const useApp = create<State>((set, get) => ({
   setLibraryTab: (libraryTab) => set({ libraryTab }),
   setTagFilter: (tagFilter) => set({ tagFilter }),
   select: (selectedId) => set({ selectedId }),
+  selection: [],
+  setSelection: (selection) => set({ selection }),
 
   addSound(input) {
     const sound: Sound = { ...input, id: input.id ?? uid(), createdAt: Date.now() };

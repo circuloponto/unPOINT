@@ -35,6 +35,8 @@ export function Library({ footer }: { footer?: ReactNode }) {
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const anchor = useRef<string | null>(null);
   const sweeping = useRef(false);
+  const setSelection = useApp((st) => st.setSelection);
+  useEffect(() => { setSelection([...ticked]); }, [ticked, setSelection]);
   useEffect(() => {
     const up = () => { sweeping.current = false; };
     window.addEventListener('mouseup', up);
