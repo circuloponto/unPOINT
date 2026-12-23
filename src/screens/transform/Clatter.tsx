@@ -139,32 +139,52 @@ function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
 }
 
 
-// ---- noise: the harsh end of Japanese noise. A wall of stacked fuzz and feedback (Merzbow), abrupt cuts, skips and crushing (Otomo Yoshihide's turntable and sampler cuts), turntable scrapes, and resonant feedback howls
-type NoiseKind = 'wall' | 'cut' | 'scrape' | 'howl';
-const NOISE: [NoiseKind, string][] = [['wall', 'wall of noise: stacked fuzz and feedback'], ['cut', 'cuts and skips: gated stutter, crush'], ['scrape', 'turntable scrape: wild speed jerks'], ['howl', 'feedback howl: a resonant loop']];
-interface NoiseSpec { kind: NoiseKind; p: number[]; pat: number[] }
+// ---- noise: the harsh end of Japanese noise (Merzbow, Otomo Yoshihide and the like), in eight ways
+type NoiseKind = 'wall' | 'cut' | 'scrape' | 'howl' | 'static' | 'ring' | 'fold' | 'comb';
+const NOISE: [NoiseKind, string][] = [
+  ['wall', 'wall: stacked fuzz and feedback'], ['cut', 'cuts and skips: gated stutter, crush'], ['scrape', 'turntable scrape: speed jerks'], ['howl', 'howl: a resonant feedback loop'],
+  ['static', 'static: the sound drives white noise'], ['ring', 'ring: harsh ring modulation'], ['fold', 'fold: wave folding with a sweeping bias'], ['comb', 'buzz: a clipped comb loop'],
+];
+interface NoiseSpec {
+  kind: NoiseKind;
+  p: number[];
+  pat: number[];
+  /** level of the noise on top of the balanced level (dB), share of the noise against the sound (0..1), and a low and a high cut that tame it (Hz) */
+  lvl: number;
+  mix: number;
+  lo: number;
+  hi: number;
+}
+interface NoiseSet { amt: number; lvl: number; mix: number; lo: number; hi: number; speed: number }
 
 /** draws one noise treatment; `amt` 0..1 is how violent it is. All of it is numbers, so the same treatment is rebuilt for the export */
-function drawNoise(kind: NoiseKind, amt: number, dur: number): NoiseSpec {
+function drawNoise(kind: NoiseKind, o: NoiseSet, dur: number): NoiseSpec {
   const r = Math.random;
+  const amt = o.amt;
   const pat: number[] = [];
   if (kind === 'cut' || kind === 'scrape') {
     // triples of time, gate (0 or 1) and a jump of speed (-1..1)
     let t = 0;
     const on = kind === 'cut' ? 0.35 + 0.4 * (1 - amt) : 0.85;
-    while (t < dur + 0.05 && pat.length < 3 * 400) {
+    while (t < dur + 0.05 && pat.length < 3 * 600) {
       pat.push(t, r() < on ? 1 : 0, r() * 2 - 1);
-      t += (kind === 'cut' ? 0.008 : 0.02) + r() * 0.11 * (1.2 - amt * 0.6);
+      t += ((kind === 'cut' ? 0.008 : 0.02) + r() * 0.11 * (1.2 - amt * 0.6)) / Math.max(0.1, o.speed);
     }
   }
-  if (kind === 'wall') return { kind, pat, p: [6 + 50 * amt * (0.5 + r()), 3 + 14 * amt * r(), 100 + 1400 * r(), 700 + 5000 * r(), 2 + 9 * r(), 3 + 22 * r(), 0.5 + 0.38 * amt] };
-  if (kind === 'cut') return { kind, pat, p: [3 + Math.round(r() * 3 + (1 - amt) * 2), r() < 0.5 ? 0 : 1, 400 + 5000 * r(), 2 + 12 * amt, 100 + 700 * amt] };
-  if (kind === 'scrape') return { kind, pat, p: [3 + 20 * amt * r(), 80 + 900 * r(), 600 + 2400 * amt] };
-  return { kind, pat, p: [350 + 4000 * r(), 20 + 60 * r(), 2 + 14 * r(), 3 + 8 * amt, 0.5 + 3 * r()] };
+  const base = { kind, pat, lvl: o.lvl, mix: o.mix, lo: o.lo, hi: o.hi };
+  if (kind === 'wall') return { ...base, p: [6 + 50 * amt * (0.5 + r()), 3 + 14 * amt * r(), 100 + 1400 * r(), 700 + 5000 * r(), 2 + 9 * r(), 3 + 22 * r(), 0.5 + 0.38 * amt] };
+  if (kind === 'cut') return { ...base, p: [3 + Math.round(r() * 3 + (1 - amt) * 2), r() < 0.5 ? 0 : 1, 400 + 5000 * r(), 2 + 12 * amt, 100 + 700 * amt] };
+  if (kind === 'scrape') return { ...base, p: [3 + 20 * amt * r(), 80 + 900 * r(), 600 + 2400 * amt] };
+  if (kind === 'howl') return { ...base, p: [350 + 4000 * r(), 20 + 60 * r(), 2 + 14 * r(), 3 + 8 * amt, 0.5 + 3 * r()] };
+  if (kind === 'static') return { ...base, p: [20 + 60 * r(), 4 + 10 * r(), 2 + 6 * amt] };
+  if (kind === 'ring') return { ...base, p: [150 * Math.pow(17, r()), r() < 0.5 ? 0 : 1, r() < 0.5 ? 0.4 + 0.5 * r() : 1.5 + 3 * r(), 2 + 10 * amt] };
+  if (kind === 'fold') return { ...base, p: [4 + 30 * amt, (0.3 + 7 * r()) * o.speed, 0.35 + 0.6 * amt] };
+  return { ...base, p: [0.4 + 8 * r() * r(), 0.7 + 0.26 * amt, 4 + 14 * amt] };
 }
 
 function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: number, det: AudioParam): FxNode {
   const nodes: AudioNode[] = [];
+  const end = when + dur + 0.4;
   const gain = (v: number) => { const x = ctx.createGain(); x.gain.value = v; nodes.push(x); return x; };
   const shaper = (fn: (x: number) => number) => {
     const w = ctx.createWaveShaper();
@@ -178,16 +198,12 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
   const clip = (x: number) => Math.max(-1, Math.min(1, x * 3));
   const fold = (x: number) => Math.sin(x * Math.PI * 1.5);
   const input = gain(1);
-  // the end gain stops a feedback loop from ringing on once the sound is over
-  const out = gain(1);
-  out.gain.setValueAtTime(1, when);
-  out.gain.setValueAtTime(1, when + dur);
-  out.gain.linearRampToValueAtTime(0, when + dur + 0.2);
-  const dc = biq('highpass', 30, 0.7);
   const { p, pat } = sp;
+  // the processed path ends in `proc`; tone cuts, the share of noise and its level come after
+  const proc = gain(1);
   const loop = (from: AudioNode, ms: number, fb: number, into: AudioNode) => {
     const d = ctx.createDelay(0.2);
-    d.delayTime.value = Math.max(0.001, ms / 1000);
+    d.delayTime.value = Math.max(0.0005, ms / 1000);
     const f = gain(fb);
     const h = biq('highpass', 200, 0.7);
     nodes.push(d);
@@ -196,58 +212,84 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     f.connect(h);
     h.connect(into);
   };
+  const osc = (type: OscillatorType, f: number) => { const o = ctx.createOscillator(); o.type = type; o.frequency.value = f; o.start(when); o.stop(end); return o; };
   if (sp.kind === 'wall') {
     const sum = gain(1);
     input.connect(sum);
-    const pre = gain(p[0]);
-    const s1 = shaper(clip);
-    const hp = biq('highpass', p[2], 0.7);
-    const pre2 = gain(p[1]);
-    const s2 = shaper(fold);
     const res = ctx.createBiquadFilter();
     res.type = 'peaking';
     res.frequency.value = Math.min(ctx.sampleRate * 0.45, p[3]);
     res.Q.value = p[4];
     res.gain.value = 12;
     nodes.push(res);
-    const s3 = shaper((x) => Math.tanh(x * 2));
     const post = gain(0.4);
-    sum.connect(pre).connect(s1).connect(hp).connect(pre2).connect(s2).connect(res).connect(s3).connect(post);
+    sum.connect(gain(p[0])).connect(shaper(clip)).connect(biq('highpass', p[2], 0.7)).connect(gain(p[1])).connect(shaper(fold)).connect(res).connect(shaper((x) => Math.tanh(x * 2))).connect(post);
     loop(post, p[5], p[6], sum);
-    post.connect(dc);
+    post.connect(proc);
   } else if (sp.kind === 'cut') {
     const gate = gain(0);
     input.connect(gate);
     for (let i = 0; i < pat.length; i += 3) { gate.gain.setValueAtTime(pat[i + 1], when + pat[i]); det.setValueAtTime(pat[i + 2] * p[4], when + pat[i]); }
     const q = Math.pow(2, p[0]);
-    const crush = shaper((x) => Math.round(x * q) / q);
-    const fl = biq(p[1] ? 'highpass' : 'lowpass', p[2], 1.2);
-    const drv = shaper((x) => Math.tanh(x * p[3]));
-    const post = gain(0.6);
-    gate.connect(crush).connect(fl).connect(drv).connect(post).connect(dc);
+    gate.connect(shaper((x) => Math.round(x * q) / q)).connect(biq(p[1] ? 'highpass' : 'lowpass', p[2], 1.2)).connect(shaper((x) => Math.tanh(x * p[3]))).connect(gain(0.6)).connect(proc);
   } else if (sp.kind === 'scrape') {
     det.setValueAtTime(0, when);
     for (let i = 0; i < pat.length; i += 3) det.linearRampToValueAtTime(pat[i + 2] * p[2], when + pat[i]);
-    const hp = biq('highpass', p[1], 0.9);
-    const drv = shaper((x) => Math.tanh(x * p[0]));
     const gate = gain(1);
     for (let i = 0; i < pat.length; i += 3) gate.gain.setValueAtTime(pat[i + 1], when + pat[i]);
-    const post = gain(0.7);
-    input.connect(hp).connect(drv).connect(gate).connect(post).connect(dc);
-  } else {
+    input.connect(biq('highpass', p[1], 0.9)).connect(shaper((x) => Math.tanh(x * p[0]))).connect(gate).connect(gain(0.7)).connect(proc);
+  } else if (sp.kind === 'howl') {
     const sum = gain(1);
     input.connect(sum);
     const bp = biq('bandpass', p[0], p[1]);
     bp.frequency.setValueAtTime(Math.min(ctx.sampleRate * 0.45, p[0]), when);
     bp.frequency.exponentialRampToValueAtTime(Math.max(60, Math.min(ctx.sampleRate * 0.45, p[0] * p[4])), when + Math.max(0.05, dur));
-    const drv = shaper((x) => Math.tanh(x * p[3]));
     const post = gain(0.5);
-    sum.connect(bp).connect(drv).connect(post);
+    sum.connect(bp).connect(shaper((x) => Math.tanh(x * p[3]))).connect(post);
     loop(post, p[2], 0.96, sum);
-    post.connect(dc);
+    post.connect(proc);
+  } else if (sp.kind === 'static') {
+    // the sound's own loudness opens a gate on white noise: only the noise is heard, in the shape of the sound
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 2), ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const ns = ctx.createBufferSource();
+    ns.buffer = buf;
+    ns.loop = true;
+    ns.start(when);
+    ns.stop(end);
+    const env = gain(0);
+    input.connect(shaper((x) => Math.abs(x))).connect(biq('lowpass', p[0], 0.5)).connect(gain(p[1])).connect(env.gain);
+    ns.connect(env).connect(shaper((x) => Math.tanh(x * p[2]))).connect(gain(0.6)).connect(proc);
+  } else if (sp.kind === 'ring') {
+    const mod = gain(0);
+    const o = osc(p[1] ? 'sawtooth' : 'square', p[0]);
+    o.frequency.setValueAtTime(p[0], when);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, Math.min(ctx.sampleRate * 0.4, p[0] * p[2])), when + Math.max(0.05, dur));
+    o.connect(mod.gain);
+    input.connect(gain(p[3])).connect(mod).connect(shaper(clip)).connect(gain(0.5)).connect(proc);
+  } else if (sp.kind === 'fold') {
+    const sum = gain(1);
+    input.connect(gain(p[0])).connect(sum);
+    osc('sine', p[1]).connect(gain(p[2])).connect(sum);
+    sum.connect(shaper((x) => Math.sin(x * Math.PI * 2.5))).connect(biq('highpass', 40, 0.7)).connect(gain(0.5)).connect(proc);
+  } else {
+    const sum = gain(1);
+    input.connect(sum);
+    const post = gain(0.5);
+    sum.connect(shaper((x) => Math.tanh(x * p[2]))).connect(post);
+    loop(post, p[0], p[1], sum);
+    post.connect(proc);
   }
-  dc.connect(out);
-  nodes.push(input, out, dc);
+  // an end gain stops any loop from ringing on once the sound is over
+  const out = gain(1);
+  out.gain.setValueAtTime(1, when);
+  out.gain.setValueAtTime(1, when + dur);
+  out.gain.linearRampToValueAtTime(0, when + dur + 0.2);
+  const wet = gain(sp.mix * Math.pow(10, sp.lvl / 20));
+  proc.connect(biq('highpass', Math.max(20, sp.lo), 0.7)).connect(biq('lowpass', Math.max(500, sp.hi), 0.7)).connect(biq('highpass', 25, 0.7)).connect(wet).connect(out);
+  input.connect(gain(1 - sp.mix)).connect(out);
+  nodes.push(input, proc, out, wet);
   return { input, output: out, nodes, osc: [], tail: 0.25 };
 }
 
@@ -302,7 +344,7 @@ async function balanceChain(plan: Plan): Promise<Plan> {
   const sr = plan.item.buf.sampleRate;
   const base = plan.level / (plan.bal ?? 1);
   const len = Math.min(6, plan.dur + Math.min(plan.tail, 2) + 0.05);
-  const strip: Plan = { ...plan, level: base, shape: undefined, dist: undefined, spc: undefined, depth: undefined, depthDb: undefined, depthRev: undefined, trem: undefined, wet: 0, curve: new Float32Array(128), kind: 'fixed' };
+  const strip: Plan = { ...plan, level: base, shape: undefined, dist: undefined, spc: undefined, depth: undefined, depthDb: undefined, depthRev: undefined, trem: undefined, wet: 0, curve: new Float32Array(128), kind: 'fixed', noise: plan.noise ? { ...plan.noise, lvl: 0 } : undefined };
   const run = async (p: Plan) => {
     const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(len * sr)), sr);
     const silent = oc.createGain();
@@ -319,7 +361,7 @@ async function balanceChain(plan: Plan): Promise<Plan> {
     const [ref, fx] = await Promise.all([run({ ...strip, fx: [], tail: 0 }), run(strip)]);
     if (!(ref.e > 1e-12) || !(fx.e > 1e-12)) return plan;
     let k = Math.sqrt(ref.e / fx.e);
-    k = Math.max(0.25, Math.min(4, k));
+    k = Math.max(plan.noise ? 0.03 : 0.25, Math.min(4, k));
     k = Math.min(k, 1.2 / Math.max(1e-6, fx.pk));
     return { ...plan, level: base * k, bal: k };
   } catch { return plan; }
@@ -673,7 +715,12 @@ export function ClatterView() {
   const [trajOn, setTrajOn] = useState<Record<Traj, boolean>>(() => Object.fromEntries(TRAJ.map((t) => [t[0], true])) as Record<Traj, boolean>);
   const [noisePct, setNoisePct] = useState(0);
   const [noiseAmt, setNoiseAmt] = useState(70);
-  const [noiseOn, setNoiseOn] = useState<Record<NoiseKind, boolean>>({ wall: true, cut: true, scrape: true, howl: true });
+  const [noiseDb, setNoiseDb] = useState(-6);
+  const [noiseMix, setNoiseMix] = useState(80);
+  const [noiseLo, setNoiseLo] = useState(60);
+  const [noiseHi, setNoiseHi] = useState(9000);
+  const [noiseSpeed, setNoiseSpeed] = useState(1);
+  const [noiseOn, setNoiseOn] = useState<Record<NoiseKind, boolean>>({ wall: true, cut: true, scrape: true, howl: true, static: true, ring: true, fold: true, comb: true });
   const [balance, setBalance] = useState(true);
   const [journeyFx, setJourneyFx] = useState(40);
   const [journeyLink, setJourneyLink] = useState(true);
@@ -761,8 +808,8 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, noisePct, noiseAmt, noiseOn, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, noisePct, noiseAmt, noiseOn, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -884,7 +931,7 @@ export function ClatterView() {
       for (const k of pool.slice(0, count)) fx.push(drawFx(k));
     }
     const nk = (Object.keys(l.noiseOn) as NoiseKind[]).filter((k) => l.noiseOn[k]);
-    const noise = nk.length && Math.random() * 100 < l.noisePct ? drawNoise(nk[Math.floor(Math.random() * nk.length)], l.noiseAmt / 100, dur) : undefined;
+    const noise = nk.length && Math.random() * 100 < l.noisePct ? drawNoise(nk[Math.floor(Math.random() * nk.length)], { amt: l.noiseAmt / 100, lvl: l.noiseDb, mix: l.noiseMix / 100, lo: l.noiseLo, hi: l.noiseHi, speed: l.noiseSpeed }, dur) : undefined;
     const tail = (noise ? 0.25 : 0) + fx.reduce((m, f) => m + (f.kind === 'echo' ? Math.min(2.5, f.p[0] * (1 + 8 * f.p[1])) : 0.05), 0);
     // fade in / out: either the short default, or a random length per sound
     const fd = () => (l.fadeOn ? (l.fadeMin + Math.random() * Math.max(0, l.fadeMax - l.fadeMin)) / 1000 : Math.min(0.02, dur / 3));
@@ -1257,7 +1304,7 @@ export function ClatterView() {
   /** every setting a preset holds (the sounds in the banks are not part of it) */
   const settings: Record<string, [unknown, (v: never) => void]> = {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
-    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], noiseAmt: [noiseAmt, setNoiseAmt], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
+    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], noiseAmt: [noiseAmt, setNoiseAmt], noiseDb: [noiseDb, setNoiseDb], noiseMix: [noiseMix, setNoiseMix], noiseLo: [noiseLo, setNoiseLo], noiseHi: [noiseHi, setNoiseHi], noiseSpeed: [noiseSpeed, setNoiseSpeed], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
     mode: [mode, setMode], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
@@ -1462,11 +1509,16 @@ export function ClatterView() {
           </Panel>
           <Panel title="Noise" aside={<span className="label">{noisePct}% of the sounds</span>}>
             <Slider label="Share of sounds that get noise" value={noisePct} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setNoisePct} />
+            <Slider label="Level of the noise (against the balanced level)" value={noiseDb} min={-36} max={6} step={0.5} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={setNoiseDb} />
+            <Slider label="Noise against the sound (0 = only the sound)" value={noiseMix} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setNoiseMix} />
+            <Slider label="Low cut" value={noiseLo} min={20} max={2000} step={5} format={(v) => `${v} Hz`} onChange={setNoiseLo} />
+            <Slider label="High cut" value={noiseHi} min={500} max={20000} step={100} format={(v) => `${v} Hz`} onChange={setNoiseHi} />
+            <Slider label="Speed of the cuts, scrapes and sweeps" value={noiseSpeed} min={0.25} max={4} step={0.05} format={(v) => `×${v.toFixed(2)}`} onChange={setNoiseSpeed} />
             <Slider label="How violent" value={noiseAmt} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setNoiseAmt} />
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {NOISE.map(([k, label]) => <Button key={k} small active={noiseOn[k]} onClick={() => setNoiseOn((t) => ({ ...t, [k]: !t[k] }))}>{label}</Button>)}
             </div>
-            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The harsh end of Japanese noise, after Merzbow and Otomo Yoshihide. Wall: several stages of hard clipping and wave folding with a short feedback loop, resonant and dense. Cuts: the sound is gated into abrupt stutters with jumps of speed, then crushed. Scrape: wild jerks of speed like a hand on a turntable, with a hard drive. Howl: a resonant feedback loop that sings and sweeps. A sound that gets noise gets one of the kinds at random; it comes after its effect chain, and the loudness balance (in Random effect chain) brings it back to a level that sits in the mix.</span>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The harsh end of Japanese noise, after Merzbow and Otomo Yoshihide. Wall: several stages of hard clipping and wave folding with a short feedback loop, resonant and dense. Cuts: the sound is gated into abrupt stutters with jumps of speed, then crushed. Scrape: wild jerks of speed like a hand on a turntable, with a hard drive. Howl: a resonant feedback loop that sings and sweeps. Static: the sound's own loudness opens a gate on white noise. Ring: harsh ring modulation. Fold: wave folding with a sweeping bias. Buzz: a clipped comb loop. A sound that gets noise gets one of the kinds at random, after its effect chain. The loudness balance (in Random effect chain) first brings the result to the sound's own level, then the noise level above sets it against that, so it can sit under the mix. The noise share lets some of the sound through; the low and high cuts take the edge off.</span>
           </Panel>
           <Panel title="Random dynamics" aside={<Button small active={tameOn} onClick={() => setTameOn(!tameOn)}>{tameOn ? 'on' : 'off'}</Button>}>
             <Slider label="Chance that a sound is tamed" value={tameChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setTameChance} />
