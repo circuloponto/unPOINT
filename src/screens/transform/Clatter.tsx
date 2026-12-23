@@ -25,8 +25,14 @@ import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
 
-type Traj = 'LR' | 'RL' | 'swing' | 'circle' | 'walk' | 'fixed';
-const TRAJ: [Traj, string][] = [['LR', 'left → right'], ['RL', 'right → left'], ['swing', 'swing back and forth'], ['circle', 'circling (2 turns)'], ['walk', 'random walk'], ['fixed', 'fixed random position']];
+type Traj = 'LR' | 'RL' | 'swing' | 'circle' | 'walk' | 'fixed' | 'approach' | 'recede' | 'diagIn1' | 'diagIn2' | 'diagOut1' | 'diagOut2' | 'passClose' | 'spiralIn' | 'spiralOut' | 'zigIn' | 'weave' | 'orbitDepth';
+const TRAJ: [Traj, string][] = [
+  ['LR', 'left → right'], ['RL', 'right → left'], ['swing', 'swing back and forth'], ['circle', 'circling (2 turns)'], ['walk', 'random walk'], ['fixed', 'fixed random position'],
+  ['approach', 'far → near, straight on'], ['recede', 'near → far, straight away'],
+  ['diagIn1', 'diagonal: far left → near right'], ['diagIn2', 'diagonal: far right → near left'], ['diagOut1', 'diagonal: near left → far right'], ['diagOut2', 'diagonal: near right → far left'],
+  ['passClose', 'passes close: far, near, far'], ['spiralIn', 'spiral inwards, far → near'], ['spiralOut', 'spiral outwards, near → far'],
+  ['zigIn', 'zigzag approach'], ['weave', 'zigzag retreat'], ['orbitDepth', 'orbit, front to back'],
+];
 /** `sourceId` is the library sound id when the sound came from the library, otherwise a stable id made from the file */
 interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string }
 type Norm = 'off' | 'peak' | 'loud';
@@ -46,7 +52,7 @@ function measure(buf: AudioBuffer) {
 const famOf = (tags: string[]) => tags.find((t) => t.startsWith('family:'))?.slice(7);
 /** every panel on this screen can be folded from its title */
 function Panel(p: React.ComponentProps<typeof BasePanel>) {
-  return <BasePanel fold foldKey="clatter" {...p} />;
+  return <BasePanel fold foldKey="clatter" defaultShut {...p} />;
 }
 const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
 
@@ -137,6 +143,9 @@ type Relation = 'first' | 'echo' | 'mutation' | 'relative';
 interface Plan {
   /** 0..1: how far back in the space the sound is placed (quieter, duller, more reverb, a little narrower) */
   depth?: number;
+  /** distance along the path, 0 near .. 1 far, with the Doppler depth (semitones) and how strongly distance acts on level, brightness and reverb */
+  dist?: Float32Array;
+  spc?: { dop: number; amt: number };
   /** how much a deeper sound is turned down, in dB, and how much more of the reverb it gets, 0..1 */
   depthDb?: number;
   depthRev?: number;
@@ -200,6 +209,8 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   src.buffer = plan.item.buf;
   src.playbackRate.value = plan.rate;
   const g = ctx.createGain();
+  const sp = plan.dist && plan.spc && plan.spc.dop + plan.spc.amt > 0 ? spatialCurves(plan.curve, plan.dist, plan.dur, plan.spc.dop, plan.spc.amt) : null;
+  const sd = Math.max(0.02, plan.dur);
   // fades are drawn per sound; a sound never fades longer than half its own length
   const fIn = Math.min(plan.fadeIn, plan.dur / 2);
   const fOut = Math.min(plan.fadeOut, plan.dur / 2);
@@ -220,6 +231,13 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   dg.gain.value = 1 - wet * 0.5;
   const send = ctx.createGain();
   send.gain.value = wet;
+  if (sp) {
+    // the Doppler shift, and more or less reverb as it goes far or near
+    src.playbackRate.setValueCurveAtTime(sp.semis.map((s) => plan.rate * Math.pow(2, s / 12)), when, sd);
+    const w = sp.wm.map((m) => Math.min(1, wet * m));
+    send.gain.setValueCurveAtTime(w, when, sd);
+    dg.gain.setValueCurveAtTime(w.map((x) => 1 - x * 0.5), when, sd);
+  }
   const chain = plan.fx.map((f) => buildFx(ctx, f, when));
   src.connect(g);
   let node: AudioNode = g;
@@ -240,6 +258,18 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   guard.release.value = 0.08;
   if (chain.length > 1) { node.connect(guard); node = guard; }
   const far: AudioNode[] = [];
+  if (sp) {
+    const lpd = ctx.createBiquadFilter();
+    lpd.type = 'lowpass';
+    lpd.Q.value = 0.5;
+    lpd.frequency.setValueCurveAtTime(sp.lp.map((f) => Math.min(ctx.sampleRate * 0.45, f)), when, sd);
+    const gd = ctx.createGain();
+    gd.gain.setValueCurveAtTime(sp.gain, when, sd);
+    node.connect(lpd);
+    lpd.connect(gd);
+    node = gd;
+    far.push(lpd, gd);
+  }
   if (dp > 0) {
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
@@ -406,6 +436,60 @@ function trajectory(kind: Traj, n: number): Float32Array {
   return o;
 }
 
+/** a path in the horizontal plane: x is the side (-1 left to 1 right), u the distance (0 near, 1 far) */
+function route(kind: Traj, n: number): { x: Float32Array; u: Float32Array } {
+  if (kind === 'LR' || kind === 'RL' || kind === 'swing' || kind === 'circle' || kind === 'walk' || kind === 'fixed') return { x: trajectory(kind, n), u: new Float32Array(n).fill(0.3) };
+  const x = new Float32Array(n);
+  const u = new Float32Array(n);
+  const ph = Math.random() * Math.PI * 2;
+  const side = Math.random() < 0.5 ? -1 : 1;
+  const off = (Math.random() * 2 - 1) * 0.25;
+  for (let i = 0; i < n; i++) {
+    const t = i / (n - 1);
+    if (kind === 'approach') { x[i] = off; u[i] = 1 - t; }
+    else if (kind === 'recede') { x[i] = off; u[i] = t; }
+    else if (kind === 'diagIn1') { x[i] = -1 + 2 * t; u[i] = 1 - t; }
+    else if (kind === 'diagIn2') { x[i] = 1 - 2 * t; u[i] = 1 - t; }
+    else if (kind === 'diagOut1') { x[i] = -1 + 2 * t; u[i] = t; }
+    else if (kind === 'diagOut2') { x[i] = 1 - 2 * t; u[i] = t; }
+    else if (kind === 'passClose') { x[i] = side * (-1 + 2 * t); u[i] = Math.pow(Math.abs(2 * t - 1), 0.8); }
+    else if (kind === 'spiralIn') { x[i] = (1 - 0.85 * t) * Math.sin(ph + t * Math.PI * 5); u[i] = 1 - t; }
+    else if (kind === 'spiralOut') { x[i] = (0.15 + 0.85 * t) * Math.sin(ph + t * Math.PI * 5); u[i] = t; }
+    else if (kind === 'zigIn') { x[i] = 0.9 * Math.sin(ph + t * Math.PI * 6); u[i] = 1 - t; }
+    else if (kind === 'weave') { x[i] = 0.9 * Math.sin(ph + t * Math.PI * 6); u[i] = t; }
+    else { const a = ph + t * Math.PI * 3; x[i] = Math.sin(a); u[i] = 0.5 + 0.5 * Math.cos(a); }
+  }
+  return { x, u };
+}
+
+/** from a path to what is heard: the Doppler shift (up while it comes towards you, down while it leaves), and the level, brightness and reverb that go with distance */
+function spatialCurves(pan: Float32Array, dist: Float32Array, dur: number, dopSt: number, amt: number) {
+  const n = pan.length;
+  const rr = new Float32Array(n);
+  for (let i = 0; i < n; i++) rr[i] = Math.hypot(pan[i] * 6, 1 + dist[i] * 11);
+  const dt = Math.max(0.02, dur) / (n - 1);
+  const v = new Float32Array(n);
+  let vmax = 0;
+  for (let i = 0; i < n; i++) {
+    const a = rr[Math.max(0, i - 1)];
+    const b = rr[Math.min(n - 1, i + 1)];
+    v[i] = -(b - a) / ((i === 0 || i === n - 1 ? 1 : 2) * dt);
+    vmax = Math.max(vmax, Math.abs(v[i]));
+  }
+  const REF = 4.3;
+  const semis = new Float32Array(n);
+  const gain = new Float32Array(n);
+  const lp = new Float32Array(n);
+  const wm = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    semis[i] = vmax > 1e-6 ? dopSt * Math.max(-1, Math.min(1, v[i] / vmax)) : 0;
+    gain[i] = Math.max(0.2, Math.min(2.2, Math.pow(REF / rr[i], amt)));
+    lp[i] = Math.max(1200, Math.min(20000, 20000 * Math.pow(Math.min(1, REF / rr[i]), amt * 2.2)));
+    wm[i] = Math.pow(Math.max(0.4, Math.min(2.2, rr[i] / REF)), amt);
+  }
+  return { semis, gain, lp, wm };
+}
+
 export function ClatterView() {
   const setView = useApp((s) => s.setView);
   const [banks, setBanks] = useState<{ P: Item[]; Q: Item[] }>({ P: [], Q: [] });
@@ -416,7 +500,9 @@ export function ClatterView() {
   const [maxVoices, setMaxVoices] = useState(24);
   const [pitch, setPitch] = useState(12);
   const [pitchOn, setPitchOn] = useState(true);
-  const [trajOn, setTrajOn] = useState<Record<Traj, boolean>>({ LR: true, RL: true, swing: true, circle: true, walk: true, fixed: true });
+  const [trajOn, setTrajOn] = useState<Record<Traj, boolean>>(() => Object.fromEntries(TRAJ.map((t) => [t[0], true])) as Record<Traj, boolean>);
+  const [dopSt, setDopSt] = useState(2.5);
+  const [distAmt, setDistAmt] = useState(60);
   const [width, setWidth] = useState(100);
   const [revMin, setRevMin] = useState(0);
   const [revMax, setRevMax] = useState(70);
@@ -497,8 +583,8 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -599,9 +685,10 @@ export function ClatterView() {
       off = Math.random() * Math.max(0, total - span);
     }
     const dur = span / rateX;
-    const kinds = TRAJ.map((t) => t[0]).filter((k) => l.trajOn[k]);
+    const kinds = TRAJ.map((t) => t[0]).filter((k) => l.trajOn[k] !== false);
     const kind = kinds.length ? kinds[Math.floor(Math.random() * kinds.length)] : 'fixed';
-    const curve = trajectory(kind, 128);
+    const rt = route(kind, 128);
+    const curve = rt.x;
     for (let i = 0; i < curve.length; i++) curve[i] *= l.width / 100;
     const wet = (l.revMin + Math.random() * Math.max(0, l.revMax - l.revMin)) / 100;
     const pk = Math.max(1e-6, item.peak);
@@ -622,7 +709,7 @@ export function ClatterView() {
     const fd = () => (l.fadeOn ? (l.fadeMin + Math.random() * Math.max(0, l.fadeMax - l.fadeMin)) / 1000 : Math.min(0.02, dur / 3));
     const fadeIn = l.slice || l.fadeOn ? fd() : 0.002;
     const fadeOut = l.slice || l.fadeOn ? fd() : 0;
-    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
+    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
   };
 
   /** bakes a random chain of Transform processors, with random settings, into this plan's slice of sound */
@@ -723,9 +810,10 @@ export function ClatterView() {
             const tot2 = pp.item.buf.duration;
             const span = pp.sliced ? Math.min(tot2, pp.span * rf(1, 0.08)) : tot2;
             const off = pp.sliced ? Math.max(0, Math.min(tot2 - span, pp.off + rf(0, 0.03) * span)) : 0;
-            const curve = trajectory(pp.kind, 128);
+            const rt = route(pp.kind, 128);
+            const curve = rt.x;
             for (let i = 0; i < curve.length; i++) curve[i] *= l.width / 100;
-            plan = { ...p, off, span, dur: span / p.rate, sliced: pp.sliced, level: pp.level * rf(1, 0.1), tamed: pp.tamed, kind: pp.kind, curve, wet: Math.max(0, Math.min(1, pp.wet + rr2(-0.05, 0.05))), fadeIn: pp.fadeIn, fadeOut: pp.fadeOut };
+            plan = { ...p, off, span, dur: span / p.rate, sliced: pp.sliced, level: pp.level * rf(1, 0.1), tamed: pp.tamed, kind: pp.kind, curve, dist: rt.u, wet: Math.max(0, Math.min(1, pp.wet + rr2(-0.05, 0.05))), fadeIn: pp.fadeIn, fadeOut: pp.fadeOut };
           }
         }
         if (plan) {
@@ -961,7 +1049,7 @@ export function ClatterView() {
   /** every setting a preset holds (the sounds in the banks are not part of it) */
   const settings: Record<string, [unknown, (v: never) => void]> = {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
-    trajOn: [trajOn, setTrajOn], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
+    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
     mode: [mode, setMode], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
@@ -1204,6 +1292,9 @@ export function ClatterView() {
               ))}
             </div>
             <Slider label="Stereo width" value={width} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setWidth} />
+            <Slider label="Doppler shift at the fastest moment" value={dopSt} min={0} max={8} step={0.1} format={(v) => `±${v.toFixed(1)} st`} onChange={setDopSt} />
+            <Slider label="Distance: how much level, brightness and reverb follow it" value={distAmt} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setDistAmt} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Every moving trajectory carries a Doppler shift: the pitch rises while the sound comes towards you and falls while it leaves, most at its fastest. A far sound is quieter, duller and more in the reverb; a near one is louder and brighter. Even the left-right sweeps now pass at a little distance, so they shift too. Fixed positions do not move, so they have no shift.</span>
           </Panel>
           <Panel title="Random reverb">
             <Slider label="Reverb amount: minimum" value={revMin} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => { setRevMin(v); if (v > revMax) setRevMax(v); }} />

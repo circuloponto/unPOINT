@@ -37,6 +37,7 @@ export function Panel({
   proposed,
   fold,
   foldKey,
+  defaultShut,
   children,
 }: {
   title?: string;
@@ -45,12 +46,14 @@ export function Panel({
   proposed?: boolean;
   fold?: boolean;
   foldKey?: string;
+  /** closed until it has been opened once */
+  defaultShut?: boolean;
   children?: ReactNode;
 }) {
   const key = fold && title ? `unpoint.fold.${foldKey ?? ''}.${title.replace(/\d+/g, '#')}` : '';
   const [shut, setShut] = useState(() => {
     if (!key) return false;
-    try { return localStorage.getItem(key) === '1'; } catch { return false; }
+    try { const v = localStorage.getItem(key); return v === null ? !!defaultShut : v === '1'; } catch { return !!defaultShut; }
   });
   const set = (v: boolean) => {
     setShut(v);
