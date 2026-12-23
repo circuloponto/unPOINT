@@ -18,6 +18,18 @@ export function Library({ footer }: { footer?: ReactNode }) {
   const q = tagFilter.trim().toLowerCase();
   const [bits, setBits] = useState<Bits>(24);
   const [note, setNote] = useState('');
+  // renaming in place: double-click a name (or press the pencil), Enter keeps it, Escape cancels
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const commitName = (id: string) => {
+    const n = draft.trim().replace(/\s+/g, '_');
+    const st = useApp.getState();
+    const clash = st.sounds.some((x) => x.id !== id && x.name === n);
+    if (!n) setNote('a name cannot be empty');
+    else if (clash) setNote(`"${n}" is already used by another sound`);
+    else if (n !== st.sounds.find((x) => x.id === id)?.name) { st.updateSound(id, { name: n }); setNote(`renamed to ${n}`); }
+    setEditing(null);
+  };
   const list = sounds.filter((s) => s.kind === libraryTab && (!q || s.tags.some((t) => t.includes(q))));
 
   return (
@@ -57,7 +69,7 @@ export function Library({ footer }: { footer?: ReactNode }) {
             role="button"
             tabIndex={0}
             className={`sound-row ${selectedId === s.id ? 'selected' : ''}`}
-            draggable
+            draggable={editing !== s.id}
             onDragStart={(e) => e.dataTransfer.setData('text/sound-id', s.id)}
             onClick={() => select(s.id)}
             onKeyDown={(e) => {
@@ -67,7 +79,36 @@ export function Library({ footer }: { footer?: ReactNode }) {
           >
             <span className="name">
               <span className={`origin ${s.origin}`}>{s.origin}</span>
-              <span style={{ flex: 1, wordBreak: 'break-all' }}>{s.name}</span>
+              {editing === s.id ? (
+                <input
+                  className="field"
+                  autoFocus
+                  value={draft}
+                  style={{ flex: 1, minWidth: 0 }}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onClick={(e) => e.stopPropagation()}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onBlur={() => commitName(s.id)}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') commitName(s.id);
+                    else if (e.key === 'Escape') setEditing(null);
+                  }}
+                />
+              ) : (
+                <span style={{ flex: 1, wordBreak: 'break-all' }} title="double-click to rename" onDoubleClick={(e) => { e.stopPropagation(); setDraft(s.name); setEditing(s.id); }}>{s.name}</span>
+              )}
+              <button
+                className="btn small row-delete"
+                title="rename this sound"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDraft(s.name);
+                  setEditing(s.id);
+                }}
+              >
+                ✎
+              </button>
               <button
                 className="btn small row-delete"
                 title="export this sound as a .wav"
