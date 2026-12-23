@@ -25,13 +25,14 @@ import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
 
-type Traj = 'LR' | 'RL' | 'swing' | 'circle' | 'walk' | 'fixed' | 'approach' | 'recede' | 'diagIn1' | 'diagIn2' | 'diagOut1' | 'diagOut2' | 'passClose' | 'spiralIn' | 'spiralOut' | 'zigIn' | 'weave' | 'orbitDepth';
+type Traj = 'LR' | 'RL' | 'swing' | 'circle' | 'walk' | 'fixed' | 'approach' | 'recede' | 'diagIn1' | 'diagIn2' | 'diagOut1' | 'diagOut2' | 'passClose' | 'spiralIn' | 'spiralOut' | 'zigIn' | 'weave' | 'orbitDepth' | 'journey';
 const TRAJ: [Traj, string][] = [
   ['LR', 'left → right'], ['RL', 'right → left'], ['swing', 'swing back and forth'], ['circle', 'circling (2 turns)'], ['walk', 'random walk'], ['fixed', 'fixed random position'],
   ['approach', 'far → near, straight on'], ['recede', 'near → far, straight away'],
   ['diagIn1', 'diagonal: far left → near right'], ['diagIn2', 'diagonal: far right → near left'], ['diagOut1', 'diagonal: near left → far right'], ['diagOut2', 'diagonal: near right → far left'],
   ['passClose', 'passes close: far, near, far'], ['spiralIn', 'spiral inwards, far → near'], ['spiralOut', 'spiral outwards, near → far'],
   ['zigIn', 'zigzag approach'], ['weave', 'zigzag retreat'], ['orbitDepth', 'orbit, front to back'],
+  ['journey', 'journey: dry attack near, then away to the far field with tremolo and Doppler'],
 ];
 /** `sourceId` is the library sound id when the sound came from the library, otherwise a stable id made from the file */
 interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string }
@@ -145,6 +146,8 @@ interface Plan {
   depth?: number;
   /** distance along the path, 0 near .. 1 far, with the Doppler depth (semitones) and how strongly distance acts on level, brightness and reverb */
   dist?: Float32Array;
+  /** a journey's tremolo: its rate in Hz and how deep it gets by the far field, 0..1 */
+  trem?: { hz: number; depth: number };
   spc?: { dop: number; amt: number };
   /** how much a deeper sound is turned down, in dB, and how much more of the reverb it gets, 0..1 */
   depthDb?: number;
@@ -234,7 +237,8 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   if (sp) {
     // the Doppler shift, and more or less reverb as it goes far or near
     src.playbackRate.setValueCurveAtTime(sp.semis.map((s) => plan.rate * Math.pow(2, s / 12)), when, sd);
-    const w = sp.wm.map((m) => Math.min(1, wet * m));
+    // a journey starts completely dry, so its attack is clear, and takes on the reverb as it goes away
+    const w = plan.kind === 'journey' ? sp.wm.map((m, i) => Math.min(1, Math.max(wet, 0.35) * Math.min(1, i / (sp.wm.length * 0.5)) * m)) : sp.wm.map((m) => Math.min(1, wet * m));
     send.gain.setValueCurveAtTime(w, when, sd);
     dg.gain.setValueCurveAtTime(w.map((x) => 1 - x * 0.5), when, sd);
   }
@@ -282,10 +286,29 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
     node = quiet;
     far.push(lp, quiet);
   }
+  const extraOsc: OscillatorNode[] = [];
+  if (plan.kind === 'journey' && plan.trem) {
+    // tremolo that deepens as the sound goes away: y = 1 - d/2 + (d/2) * sine
+    const n = plan.curve.length;
+    const d = Float32Array.from({ length: n }, (_, i) => plan.trem!.depth * Math.min(1, (i / (n - 1)) * 1.6));
+    const tr = ctx.createGain();
+    tr.gain.setValueCurveAtTime(d.map((v) => 1 - v / 2), when, sd);
+    const od = ctx.createGain();
+    od.gain.setValueCurveAtTime(d.map((v) => v / 2), when, sd);
+    const osc = ctx.createOscillator();
+    osc.frequency.value = plan.trem.hz;
+    osc.connect(od);
+    od.connect(tr.gain);
+    osc.start(when);
+    node.connect(tr);
+    node = tr;
+    extraOsc.push(osc);
+    far.push(tr, od);
+  }
   node.connect(pan);
   pan.connect(dg).connect(dry);
   pan.connect(send).connect(wetIn);
-  const oscs = chain.flatMap((f) => f.osc);
+  const oscs = [...chain.flatMap((f) => f.osc), ...extraOsc];
   oscs.forEach((o) => o.stop(when + plan.dur + plan.tail + 0.1));
   if (plan.sliced) src.start(when, plan.off, plan.span);
   else src.start(when);
@@ -455,6 +478,7 @@ function route(kind: Traj, n: number): { x: Float32Array; u: Float32Array } {
     else if (kind === 'passClose') { x[i] = side * (-1 + 2 * t); u[i] = Math.pow(Math.abs(2 * t - 1), 0.8); }
     else if (kind === 'spiralIn') { x[i] = (1 - 0.85 * t) * Math.sin(ph + t * Math.PI * 5); u[i] = 1 - t; }
     else if (kind === 'spiralOut') { x[i] = (0.15 + 0.85 * t) * Math.sin(ph + t * Math.PI * 5); u[i] = t; }
+    else if (kind === 'journey') { x[i] = side * (0.15 + 0.8 * t); u[i] = 1 - Math.pow(1 - t, 1.8); }
     else if (kind === 'zigIn') { x[i] = 0.9 * Math.sin(ph + t * Math.PI * 6); u[i] = 1 - t; }
     else if (kind === 'weave') { x[i] = 0.9 * Math.sin(ph + t * Math.PI * 6); u[i] = t; }
     else { const a = ph + t * Math.PI * 3; x[i] = Math.sin(a); u[i] = 0.5 + 0.5 * Math.cos(a); }
@@ -501,6 +525,8 @@ export function ClatterView() {
   const [pitch, setPitch] = useState(12);
   const [pitchOn, setPitchOn] = useState(true);
   const [trajOn, setTrajOn] = useState<Record<Traj, boolean>>(() => Object.fromEntries(TRAJ.map((t) => [t[0], true])) as Record<Traj, boolean>);
+  const [journeyLink, setJourneyLink] = useState(true);
+  const [tremDepth, setTremDepth] = useState(75);
   const [dopSt, setDopSt] = useState(2.5);
   const [distAmt, setDistAmt] = useState(60);
   const [width, setWidth] = useState(100);
@@ -573,6 +599,7 @@ export function ClatterView() {
   const live = useRef(new Set<AudioBufferSourceNode>());
   const evSeq = useRef(0);
   const scoreStop = useRef<(() => void) | null>(null);
+  const jTimers = useRef<number[]>([]);
   /** what Memory mode remembers: every event so far, counted, with the ones that can still return */
   const mem = useRef<{ n: number; hist: { plan: Plan; n: number; done: boolean }[] }>({ n: 0, hist: [] });
   const band = useRef<Band | null>(null);
@@ -583,8 +610,8 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -698,8 +725,9 @@ export function ClatterView() {
     if (l.tameOn && Math.random() * 100 < l.tameChance) tamed = l.tameMin + Math.random() * Math.max(0, l.tameMax - l.tameMin);
     const level = (0.45 + 0.55 * (1 - y)) * fix * Math.pow(10, -tamed / 20);
     const fx: FxSpec[] = opt?.fx ? [...opt.fx] : [];
+    const journey = kind === 'journey';
     const pool = FX.map((f) => f[0]).filter((k) => l.fxOn[k]);
-    if (!opt?.fx && pool.length && Math.random() * 100 < l.fxChance) {
+    if (!journey && !opt?.fx && pool.length && Math.random() * 100 < l.fxChance) {
       const count = 1 + Math.floor(Math.random() * Math.min(l.fxMax, pool.length));
       pool.sort(() => Math.random() - 0.5);
       for (const k of pool.slice(0, count)) fx.push(drawFx(k));
@@ -709,7 +737,7 @@ export function ClatterView() {
     const fd = () => (l.fadeOn ? (l.fadeMin + Math.random() * Math.max(0, l.fadeMax - l.fadeMin)) / 1000 : Math.min(0.02, dur / 3));
     const fadeIn = l.slice || l.fadeOn ? fd() : 0.002;
     const fadeOut = l.slice || l.fadeOn ? fd() : 0;
-    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
+    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, ...(journey ? { trem: { hz: 4 + Math.random() * 5, depth: l.tremDepth / 100 } } : {}), level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
   };
 
   /** bakes a random chain of Transform processors, with random settings, into this plan's slice of sound */
@@ -774,12 +802,12 @@ export function ClatterView() {
     }
   };
 
-  const trigger = async (y = Math.random(), sc?: Score) => {
+  const trigger = async (y = Math.random(), sc?: Score, forced?: Plan) => {
     if (voices.current >= L.current.maxVoices) return;
     const l = L.current;
     let plan: Plan | null = null;
     let recurOf: { plan: Plan; n: number; done: boolean } | null = null;
-    if (l.mode === 'memory' && !sc) {
+    if (l.mode === 'memory' && !sc && !forced) {
       const m = mem.current;
       const idx = ++m.n;
       // an event stays eligible from recMin intervening events until recMax, then it is forgotten
@@ -822,10 +850,11 @@ export function ClatterView() {
         }
       }
     }
-    if (!plan) plan = draw(y, sc && sc.steer && l.pitchOn ? { semis: (sc.z / 1.5) * l.pitch } : undefined);
+    if (forced) plan = forced;
+    else if (!plan) plan = draw(y, sc && sc.steer && l.pitchOn ? { semis: (sc.z / 1.5) * l.pitch } : undefined);
     if (!plan) return;
     // a returning sound keeps its identity: it is not re-processed at random
-    if (plan.relation === 'first' && l.modChance > 0 && Math.random() * 100 < l.modChance) plan = await bake(plan);
+    if (!forced && plan.kind !== 'journey' && plan.relation === 'first' && l.modChance > 0 && Math.random() * 100 < l.modChance) plan = await bake(plan);
     // sounds with an effect chain can be set back too, by half as much
     if (!plan.depth && l.depthOn && l.depthFx && plan.fx.length) plan = { ...plan, depth: l.depth / 200, depthDb: l.depthDb / 2, depthRev: l.depthRev / 200 };
     if (sc) plan = fitToScore(plan, sc);
@@ -853,6 +882,28 @@ export function ClatterView() {
     };
     if (recStart.current !== null) setEvCount(events.current.length);
     setLast(`${plan.relation === 'first' ? '' : `↺ ${plan.relation} of ${plan.parent} (gen ${plan.gen}) · `}${plan.item.name}${plan.item.familyId ? ` [${plan.item.familyId}]` : ''} · ${plan.semis >= 0 ? '+' : ''}${plan.semis.toFixed(1)} st · ${TRAJ.find((t) => t[0] === plan.kind)?.[1]} · reverb ${Math.round(plan.wet * 100)}%${plan.mods.length ? ` · processed: ${plan.mods.join(' > ')}` : ''}${plan.tamed ? ` · tamed −${plan.tamed.toFixed(1)} dB` : ''}${plan.fx.length ? ` · chain: ${plan.fx.map((f) => f.text).join(' → ')}` : ''}`);
+    // a journey reaches the far field at about the end of the sound: a related sound is triggered there
+    if (plan.kind === 'journey' && l.journeyLink) {
+      const jp = plan;
+      jTimers.current.push(window.setTimeout(() => follow(jp), Math.max(0, jp.dur * 1000 * 0.9)));
+    }
+  };
+
+  /** the sound that answers a journey in the far field: a relative of the first (same family if there is one), starting far away where the journey ended */
+  const follow = (pp: Plan) => {
+    const l = L.current;
+    const kin = pp.item.familyId ? [...l.banks.P, ...l.banks.Q].filter((i) => i.familyId === pp.item.familyId && i.sourceId !== pp.item.sourceId) : [];
+    const item = kin.length ? kin[Math.floor(Math.random() * kin.length)] : pp.item;
+    const p = draw(Math.random() * 0.5, { item, semis: pp.semis + (Math.random() * 2 - 1) * 5 });
+    if (!p) return;
+    const starts: Traj[] = ['approach', 'diagIn1', 'diagIn2', 'spiralIn', 'zigIn'];
+    const kind = starts[Math.floor(Math.random() * starts.length)];
+    const rt = route(kind, 128);
+    // it begins at the side where the journey ended
+    const from = pp.curve[pp.curve.length - 1];
+    const curve = rt.x;
+    for (let i = 0; i < curve.length; i++) { const t = i / (curve.length - 1); curve[i] = (curve[i] * (l.width / 100)) + (from - curve[0] * (l.width / 100)) * (1 - t); }
+    void trigger(0.2, undefined, { ...p, kind, curve, dist: rt.u, wet: Math.max(p.wet, 0.3), parent: pp.eid, gen: pp.gen + 1, relation: kin.length ? 'relative' : 'echo' });
   };
 
   // automatic random clattering
@@ -877,6 +928,8 @@ export function ClatterView() {
     for (const n of [...live.current]) { try { n.stop(); } catch { /* already stopped */ } }
     live.current.clear();
     scoreStop.current?.();
+    jTimers.current.forEach((t) => window.clearTimeout(t));
+    jTimers.current = [];
     mem.current = { n: 0, hist: [] };
     if (reverb.current) { reverb.current.conv.disconnect(); reverb.current.eq.nodes.forEach((n) => n.disconnect()); reverb.current = null; }
     if (band.current) { band.current.input.disconnect(); band.current.nodes.forEach((n) => n.disconnect()); band.current = null; }
@@ -1049,7 +1102,7 @@ export function ClatterView() {
   /** every setting a preset holds (the sounds in the banks are not part of it) */
   const settings: Record<string, [unknown, (v: never) => void]> = {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
-    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
+    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
     mode: [mode, setMode], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
@@ -1292,9 +1345,11 @@ export function ClatterView() {
               ))}
             </div>
             <Slider label="Stereo width" value={width} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setWidth} />
+            <Slider label="Journey: tremolo that has built up by the far field" value={tremDepth} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setTremDepth} />
+            <Button small active={journeyLink} onClick={() => setJourneyLink(!journeyLink)} title="when a journey reaches the far field, another sound starts there and comes towards you">{journeyLink ? 'a journey triggers a related sound when it reaches the far field' : 'a journey is a single sound'}</Button>
             <Slider label="Doppler shift at the fastest moment" value={dopSt} min={0} max={8} step={0.1} format={(v) => `±${v.toFixed(1)} st`} onChange={setDopSt} />
             <Slider label="Distance: how much level, brightness and reverb follow it" value={distAmt} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setDistAmt} />
-            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Every moving trajectory carries a Doppler shift: the pitch rises while the sound comes towards you and falls while it leaves, most at its fastest. A far sound is quieter, duller and more in the reverb; a near one is louder and brighter. Even the left-right sweeps now pass at a little distance, so they shift too. Fixed positions do not move, so they have no shift.</span>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Every moving trajectory carries a Doppler shift: the pitch rises while the sound comes towards you and falls while it leaves, most at its fastest. A far sound is quieter, duller and more in the reverb; a near one is louder and brighter. Even the left-right sweeps now pass at a little distance, so they shift too. Fixed positions do not move, so they have no shift. A journey is the raw sound, dry and near, with a clear attack; it leaves at once for the far field with a growing tremolo, the Doppler and the reverb it gathers on the way, and when it arrives a relative of it (the same family if there is one) is triggered there and comes towards you. A journey keeps its sound as it is: no effect chain and no Transform processing. It lasts as long as the sound's portion, so use longer portions for a long journey.</span>
           </Panel>
           <Panel title="Random reverb">
             <Slider label="Reverb amount: minimum" value={revMin} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => { setRevMin(v); if (v > revMax) setRevMax(v); }} />
