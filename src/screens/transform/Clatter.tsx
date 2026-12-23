@@ -2106,7 +2106,7 @@ export function ClatterView() {
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>A sound that gets a chain draws 1 up to the maximum from the effects switched on, in random order, each with random settings. Only the switched-on effects can be drawn.</span>
           </Panel>
           <Panel title="Noise" aside={<span className="label">{noisePct}% of the sounds</span>}>
-            <Slider label="Share of sounds that get noise" value={noisePct} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setNoisePct} />
+            <Slider label="Share of sounds that get noise (fine at the low end: the first quarter of the slider covers 0 to 1.6%)" value={Math.round(100 * Math.cbrt(noisePct / 100) * 2) / 2} min={0} max={100} step={0.5} format={(v) => { const q = Math.round(100 * Math.pow(v / 100, 3) * 100) / 100; return `${q}%`; }} onChange={(v) => setNoisePct(Math.round(100 * Math.pow(v / 100, 3) * 100) / 100)} />
             <Slider label="A noise sound interrupts the others: chance" value={intrPct} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setIntrPct} />
             <Slider label="…how much it takes from them" value={intrCut} min={0} max={100} step={1} format={(v) => (v === 100 ? '100% (cut off)' : `${v}% quieter`)} onChange={setIntrCut} />
             <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}><input type="checkbox" checked={intrBack} onChange={(e) => setIntrBack(e.target.checked)} />the others come back when the noise is over (otherwise a 100% cut ends them for good)</label>
