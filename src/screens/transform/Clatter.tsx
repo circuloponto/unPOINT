@@ -498,14 +498,17 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
     extraOsc.push(osc);
     far.push(tr, od);
   }
-  node.connect(pan);
+  // a sound can be cut or ducked later by a noise sound: everything it sends on goes through this gain
+  const duck = ctx.createGain();
+  node.connect(duck);
+  duck.connect(pan);
   pan.connect(dg).connect(dry);
   pan.connect(send).connect(wetIn);
   const oscs = [...chain.flatMap((f) => f.osc), ...extraOsc];
   oscs.forEach((o) => o.stop(when + plan.dur + plan.tail + 0.1));
   if (plan.sliced) src.start(when, plan.off, plan.span);
   else src.start(when);
-  return { src, oscs, nodes: [src, g, pan, dg, send, guard, ...far, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
+  return { src, oscs, duck, nodes: [src, g, duck, pan, dg, send, guard, ...far, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
 }
 
 /** the shape of the reverb: how long it lasts, how fast highs and lows die away, early reflections, and the tone of its return */
@@ -719,6 +722,10 @@ export function ClatterView() {
   const [pitchOn, setPitchOn] = useState(true);
   const [trajOn, setTrajOn] = useState<Record<Traj, boolean>>(() => Object.fromEntries(TRAJ.map((t) => [t[0], true])) as Record<Traj, boolean>);
   const [noisePct, setNoisePct] = useState(0);
+  const [intrPct, setIntrPct] = useState(0);
+  const [intrCut, setIntrCut] = useState(100);
+  const [intrBack, setIntrBack] = useState(true);
+  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number }[]>([]);
   const [noiseAmt, setNoiseAmt] = useState(70);
   const [noiseDb, setNoiseDb] = useState(-6);
   const [noiseMix, setNoiseMix] = useState(80);
@@ -816,8 +823,8 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
-  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices });
+  L.current = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
     if (!files || !files.length) return;
@@ -1077,7 +1084,21 @@ export function ClatterView() {
     const t0 = ctx.currentTime + 0.004;
     const dest = getBand(ctx).input;
     const conv = getReverb(ctx);
+    // a noise sound can interrupt whatever else is sounding: by a chance, and by an amount (100% = cut off, less = pushed down)
+    const now0 = act.current.filter((a) => a.end > t0);
+    if (plan.noise && l.intrPct > 0 && Math.random() * 100 < l.intrPct) {
+      const keep = 1 - l.intrCut / 100;
+      const back = t0 + Math.max(0.15, plan.dur * 0.9);
+      for (const a of now0) {
+        a.duck.gain.cancelScheduledValues(t0);
+        a.duck.gain.setTargetAtTime(keep, t0, 0.004);
+        if (keep <= 0.001 && !l.intrBack) { try { a.src.stop(t0 + 0.03); } catch { /* already stopped */ } }
+        else if (l.intrBack) a.duck.gain.setTargetAtTime(1, back, 0.25);
+      }
+      if (now0.length) setMsg({ text: `noise interrupts ${now0.length} sound${now0.length > 1 ? 's' : ''} (${l.intrCut}%)` });
+    }
     const v = playPlan(ctx, plan, t0, dest, conv);
+    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur }];
     if (recStart.current !== null) events.current.push({ t: Math.max(0, t0 - recStart.current), plan });
     voices.current++;
     live.current.add(v.src);
@@ -1137,6 +1158,7 @@ export function ClatterView() {
     setRunning(false);
     for (const n of [...live.current]) { try { n.stop(); } catch { /* already stopped */ } }
     live.current.clear();
+    act.current = [];
     scoreStop.current?.();
     jTimers.current.forEach((t) => window.clearTimeout(t));
     jTimers.current = [];
@@ -1320,7 +1342,7 @@ export function ClatterView() {
   /** every setting a preset holds (the sounds in the banks are not part of it) */
   const settings: Record<string, [unknown, (v: never) => void]> = {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
-    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], noiseAmt: [noiseAmt, setNoiseAmt], noiseDb: [noiseDb, setNoiseDb], noiseMix: [noiseMix, setNoiseMix], noiseLo: [noiseLo, setNoiseLo], noiseHi: [noiseHi, setNoiseHi], noiseSpeed: [noiseSpeed, setNoiseSpeed], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
+    trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], intrPct: [intrPct, setIntrPct], intrCut: [intrCut, setIntrCut], intrBack: [intrBack, setIntrBack], noiseAmt: [noiseAmt, setNoiseAmt], noiseDb: [noiseDb, setNoiseDb], noiseMix: [noiseMix, setNoiseMix], noiseLo: [noiseLo, setNoiseLo], noiseHi: [noiseHi, setNoiseHi], noiseSpeed: [noiseSpeed, setNoiseSpeed], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
     mode: [mode, setMode], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
@@ -1525,6 +1547,9 @@ export function ClatterView() {
           </Panel>
           <Panel title="Noise" aside={<span className="label">{noisePct}% of the sounds</span>}>
             <Slider label="Share of sounds that get noise" value={noisePct} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setNoisePct} />
+            <Slider label="A noise sound interrupts the others: chance" value={intrPct} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setIntrPct} />
+            <Slider label="…how much it takes from them" value={intrCut} min={0} max={100} step={1} format={(v) => (v === 100 ? '100% (cut off)' : `${v}% quieter`)} onChange={setIntrCut} />
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}><input type="checkbox" checked={intrBack} onChange={(e) => setIntrBack(e.target.checked)} />the others come back when the noise is over (otherwise a 100% cut ends them for good)</label>
             <Slider label="Level of the noise (against the balanced level)" value={noiseDb} min={-36} max={6} step={0.5} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={setNoiseDb} />
             <Slider label="Noise against the sound (0 = only the sound)" value={noiseMix} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setNoiseMix} />
             <Slider label="Low cut" value={noiseLo} min={20} max={2000} step={5} format={(v) => `${v} Hz`} onChange={setNoiseLo} />
