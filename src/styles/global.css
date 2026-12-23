@@ -327,6 +327,17 @@ button {
 .panel.proposed {
   border-style: dashed;
 }
+.fold-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.fold-btn:hover {
+  color: var(--fg);
+}
 .panel-head {
   display: flex;
   justify-content: space-between;

@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 
 type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   active?: boolean;
@@ -29,31 +29,63 @@ export function Chip({
   return <button className={`chip ${on ? 'on' : ''}`} {...rest} />;
 }
 
+/** `fold` makes the panel collapsible from its title; the state is remembered per `foldKey` and title, and "unpoint-fold" events open or close every panel of a scope */
 export function Panel({
   title,
   aside,
   accent,
   proposed,
+  fold,
+  foldKey,
   children,
 }: {
   title?: string;
   aside?: ReactNode;
   accent?: boolean;
   proposed?: boolean;
+  fold?: boolean;
+  foldKey?: string;
   children?: ReactNode;
 }) {
+  const key = fold && title ? `unpoint.fold.${foldKey ?? ''}.${title.replace(/\d+/g, '#')}` : '';
+  const [shut, setShut] = useState(() => {
+    if (!key) return false;
+    try { return localStorage.getItem(key) === '1'; } catch { return false; }
+  });
+  const set = (v: boolean) => {
+    setShut(v);
+    try { localStorage.setItem(key, v ? '1' : '0'); } catch { /* not stored */ }
+  };
+  useEffect(() => {
+    if (!key) return;
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ scope: string; shut: boolean }>).detail;
+      if (d.scope === (foldKey ?? '')) set(d.shut);
+    };
+    window.addEventListener('unpoint-fold', on);
+    return () => window.removeEventListener('unpoint-fold', on);
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <section className={`panel ${accent ? 'accent' : ''} ${proposed ? 'proposed' : ''}`}>
       {title && (
         <div className="panel-head">
-          <span className="label accent">{title}</span>
+          {key ? (
+            <button type="button" className="fold-btn label accent" aria-expanded={!shut} onClick={() => set(!shut)} title={shut ? 'open this section' : 'close this section'}>
+              {shut ? '▸' : '▾'} {title}
+            </button>
+          ) : (
+            <span className="label accent">{title}</span>
+          )}
           {aside}
         </div>
       )}
-      {children}
+      {!shut && children}
     </section>
   );
 }
+
+/** opens or closes every collapsible panel of one scope */
+export const foldAll = (scope: string, shut: boolean) => window.dispatchEvent(new CustomEvent('unpoint-fold', { detail: { scope, shut } }));
 
 export function Slider({
   label,

@@ -9,7 +9,7 @@ import { decodeBlob, getBuffer } from '../../audio/buffers';
 import { deck } from '../../audio/deck';
 import { engine } from '../../audio/engine';
 import { TapRecorder } from '../../audio/tapRecorder';
-import { Button, Panel, Slider } from '../../components/ui';
+import { Button, Panel as BasePanel, Slider, foldAll } from '../../components/ui';
 import { MODULES } from '../../dsp/modules';
 import type { Audio, ModuleDef, PaletteTab, Values } from '../../dsp/types';
 import { TABS } from './Palette';
@@ -44,6 +44,10 @@ function measure(buf: AudioBuffer) {
 }
 /** a family is a `family:<name>` tag on a library sound */
 const famOf = (tags: string[]) => tags.find((t) => t.startsWith('family:'))?.slice(7);
+/** every panel on this screen can be folded from its title */
+function Panel(p: React.ComponentProps<typeof BasePanel>) {
+  return <BasePanel fold foldKey="clatter" {...p} />;
+}
 const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
 
 type Fx = 'lowpass' | 'highpass' | 'bandpass' | 'echo' | 'distort' | 'crush' | 'tremolo' | 'ring';
@@ -1004,6 +1008,8 @@ export function ClatterView() {
             <Button onClick={() => setView('chain')}>← Chain</Button>
             <Button active={running} onClick={() => setRunning(!running)}>{running ? '❚❚ Pause triggering' : '▶ Start clattering'}</Button>
             <Button onClick={stopAll} title="Escape also does this">■ STOP ALL AUDIO</Button>
+            <Button small onClick={() => foldAll('clatter', false)} title="open every section">▾ open all</Button>
+            <Button small onClick={() => foldAll('clatter', true)} title="close every section">▸ close all</Button>
             <select value="" onChange={(e) => e.target.value && loadPreset(e.target.value)} aria-label="load a preset" style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '8px 10px' }}>
               <option value="">{presets.length ? 'Load a preset…' : 'no presets yet'}</option>
               {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}

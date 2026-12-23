@@ -104,7 +104,7 @@ export function MouthScore({ fire, stopRef }: { fire: (sc: Score) => void; stopR
   const mouthLib = sounds.filter((s) => s.tags.includes('mouth'));
   const n = analysis?.gestures.length ?? 0;
   return (
-    <Panel title={`Mouth score · ${n} gestures`} aside={take ? <span className="label">{take.name} · {take.buf.duration.toFixed(1)} s</span> : undefined}>
+    <Panel fold foldKey="clatter" title={`Mouth score · ${n} gestures`} aside={take ? <span className="label">{take.name} · {take.buf.duration.toFixed(1)} s</span> : undefined}>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <Button active={recording} onClick={() => void toggleRec()}>{recording ? '■ Stop recording' : '● Record a mouth take'}</Button>
         <label style={{ display: 'inline-block' }}>
