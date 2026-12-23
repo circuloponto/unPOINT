@@ -64,3 +64,13 @@ Decisions: family = `family:<name>` tag on a library sound (no new storage forma
 - "Build new sound objects": attack + up to N continuations + ending, crossfaded, with related parts (descendant > same source > same family) preferred; saved as OBJ with parents/family tag.
 - "Compose in phrases": Auto places phrases instead of single sounds.
 - "Save the parts, marked by role": dropped sounds go to the library with `phaseRole`, which Build already uses.
+
+## Stage 4 — done (memory recurrence)
+
+- New **Sonic memory** panel in Clatter: `Independent` (default, unchanged behaviour) / `Memory`.
+- Memory mode counts events. Each new event can bring back an earlier one that has had at least `earliest` and at most `latest` other sounds since; the chance is per new sound (`recProb`). Past `latest` it is forgotten. Each event returns at most once.
+- Three behaviours (weights): **echo** (same sound, pitch ±0.4 st, nearly the same portion/level/path/reverb, same fade and effects), **mutation** (same sound and effect chain, pitch ±7 st, a fresh portion, path and reverb), **distant relative** (another sound of the same family, pitch ±2 st of the parent's, the parent's effect chain; falls back to mutation if the family has no other sound).
+- Returning sounds are not re-processed by the random Transform baking, so they keep their identity. Only existing draw/playback code is used.
+- Safeguards: `depth` (generations a chain may reach; 1 = only first appearances return), `most remembered at once`, one return per event, memory cleared by Stop all and when switching mode.
+- Every event's `parent`, `gen` and `relation` are filled and written to the export csv; the "last sound" line shows `↺ echo of e12 (gen 1)`.
+- Not done: Variation / Identity / Recurrence master controls (Stage 5), event list (Stage 6). There is no composition end in live mode, so "not beyond the end" does not apply.
