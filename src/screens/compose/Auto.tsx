@@ -143,7 +143,10 @@ function partsFor(r: () => number, pool: Obj[], atk: Obj, maxCont: number, coher
   const used = new Set<Obj>([atk]);
   const rank = (o: Obj) => (atk.eid && o.parent === atk.eid ? 4 : 0) + (atk.srcId && o.srcId === atk.srcId ? 2 : 0) + (atk.fam && o.fam === atk.fam ? 1 : 0);
   const pick = (role: PhaseRole) => {
-    const c = pool.filter((o) => o.role === role && !used.has(o));
+    let c = pool.filter((o) => o.role === role && !used.has(o));
+    // a pool without continuations (or without endings) still gets follow-on sounds: the related ones first, else any
+    if (!c.length && role === 'continuation') c = pool.filter((o) => !used.has(o) && (!coherent || rank(o) > 0));
+    if (!c.length && role === 'continuation') c = pool.filter((o) => !used.has(o));
     if (!c.length) return null;
     let best = c;
     if (coherent) { const mx = Math.max(...c.map(rank)); if (mx > 0) best = c.filter((o) => rank(o) === mx); }
@@ -152,9 +155,10 @@ function partsFor(r: () => number, pool: Obj[], atk: Obj, maxCont: number, coher
     return o;
   };
   const parts = [atk];
-  const nc = Math.floor(r() * (maxCont + 1));
+  // every object has a body: at least one continuation, up to `maxCont`, then (usually) an ending
+  const nc = maxCont > 0 ? 1 + Math.floor(r() * maxCont) : 0;
   for (let i = 0; i < nc; i++) { const o = pick('continuation'); if (o) parts.push(o); }
-  const e = pick('ending');
+  const e = r() < 0.9 ? pick('ending') : null;
   if (e) parts.push(e);
   return parts;
 }
@@ -194,7 +198,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const [bits, setBits] = useState<16 | 24 | 32>(24);
   const [exportMode, setExportMode] = useState<'each' | 'tracks'>('tracks');
   const [maxTracks, setMaxTracks] = useState(12);
-  const [phrases, setPhrases] = useState(false);
+  const [phrases, setPhrases] = useState(true);
   const [maxCont, setMaxCont] = useState(2);
   const [coherent, setCoherent] = useState(true);
   const [overlapMs, setOverlapMs] = useState(120);
@@ -263,6 +267,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
 
   /** decides what happens when: the random composition, before any audio is made */
   const plan = (): Ev[] => {
+    const stat = { objects: 0, single: 0 };
     const r = rng(seed * 7919 + 13);
     const evs: Ev[] = [];
     // sections of the piece for the "sections" form
@@ -309,10 +314,12 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
           tp += dur - Math.min(overlapMs / 1000, dur * 0.5);
         }
         active.push(end);
+        if (parts.length > 1) stat.objects++; else stat.single++;
       }
       const rate2 = density * densityAt(form, t / seconds, secs);
       t += -Math.log(1 - r()) / Math.max(0.01, rate2);
     }
+    planStat.current = stat;
     return evs;
   };
 
@@ -360,6 +367,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
     }
     return out;
   };
+  const planStat = useRef({ objects: 0, single: 0 });
   const irRef = useRef<AudioBuffer>(null as unknown as AudioBuffer);
   const tailOf = () => Math.min(14, rev.time * 1.15) + rev.pre / 1000;
 
@@ -381,7 +389,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       for (let c = 0; c < 2; c++) { const d = out.getChannelData(c); for (let i = 0; i < d.length; i++) d[i] *= k; }
       setEvents(evs.map((e) => ({ ...e, gain: e.gain * k })));
       setPiece(out);
-      setMsg({ text: `composed ${evs.length} objects over ${mmss(out.duration, 1)}${exact ? ' (the length you set)' : ` (you set ${mmss(seconds)})`} from ${pool.length} sounds` });
+      setMsg({ text: `composed ${planStat.current.objects} sound objects (attack → body → ending) and ${planStat.current.single} single sounds, ${evs.length} sounds in all, over ${mmss(out.duration, 1)}${exact ? ' (the length you set)' : ` (you set ${mmss(seconds)})`} from ${pool.length} sounds` });
     } catch (e) {
       setMsg({ text: e instanceof Error ? e.message : 'composing failed', error: true });
     }
