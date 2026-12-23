@@ -7,6 +7,7 @@ import { secs } from '../lib/format';
 import { confirmDeleteSound, confirmDeleteSounds } from '../lib/ingest';
 import type { LibraryKind } from '../lib/types';
 import { useApp } from '../state/store';
+import { CATEGORIES, isVocal, matchesVocal } from '../lib/vocal';
 import { TYPOMORPHOLOGY } from './Settings';
 
 const KINDS: LibraryKind[] = ['RAW', 'TRANSF', 'OBJ'];
@@ -39,7 +40,12 @@ export function Library({ footer }: { footer?: ReactNode }) {
     window.addEventListener('mouseup', up);
     return () => window.removeEventListener('mouseup', up);
   }, []);
-  const list = sounds.filter((s) => s.kind === libraryTab && (!q || s.tags.some((t) => t.includes(q))));
+  // vocal gestures: a filter by IPA / name / articulation / role, and by category
+  const [vocalOn, setVocalOn] = useState(false);
+  const [vq, setVq] = useState('');
+  const [vcat, setVcat] = useState('');
+  const nVocal = sounds.filter(isVocal).length;
+  const list = sounds.filter((s) => s.kind === libraryTab && (!q || s.tags.some((t) => t.includes(q))) && (!vocalOn || (isVocal(s) && (!vcat || s.vocal?.category === vcat) && matchesVocal(s, vq))));
   const ids = list.map((x) => x.id);
   const range = (a: string, b: string) => {
     const x = ids.indexOf(a), y = ids.indexOf(b);
@@ -74,6 +80,20 @@ export function Library({ footer }: { footer?: ReactNode }) {
           ))}
         </select>
       </div>
+      {nVocal > 0 && (
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', padding: '4px 8px', flexWrap: 'wrap' }}>
+          <Button small active={vocalOn} onClick={() => setVocalOn((v) => !v)} title="show only vocal gestures">vocal gestures {nVocal}</Button>
+          {vocalOn && (
+            <>
+              <input className="field" style={{ flex: 1, minWidth: 80 }} value={vq} placeholder="ǀ  click  uvular  question…" spellCheck={false} onChange={(e) => setVq(e.target.value)} />
+              <select className="select" value={vcat} onChange={(e) => setVcat(e.target.value)} aria-label="vocal category">
+                <option value="">all categories</option>
+                {[...new Set([...CATEGORIES, ...sounds.filter(isVocal).map((x) => x.vocal?.category ?? '')])].filter(Boolean).map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </>
+          )}
+        </div>
+      )}
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', padding: '4px 8px', flexWrap: 'wrap' }}>
         <Button small onClick={() => setTicked(new Set(list.map((x) => x.id)))} disabled={!list.length} title="select every sound listed here">select all</Button>
         <Button small onClick={() => setTicked(new Set())} disabled={!ticked.size}>clear</Button>
@@ -131,7 +151,7 @@ export function Library({ footer }: { footer?: ReactNode }) {
                   }}
                 />
               ) : (
-                <span style={{ flex: 1, wordBreak: 'break-all' }} title="double-click to rename" onDoubleClick={(e) => { e.stopPropagation(); setDraft(s.name); setEditing(s.id); }}>{s.name}</span>
+                <span style={{ flex: 1, wordBreak: 'break-all' }} title="double-click to rename" onDoubleClick={(e) => { e.stopPropagation(); setDraft(s.name); setEditing(s.id); }}>{s.vocal?.ipaSymbol ? <b style={{ color: 'var(--accent)', marginRight: 6 }}>{s.vocal.ipaSymbol}</b> : null}{s.name}</span>
               )}
               <button
                 className="btn small row-delete"

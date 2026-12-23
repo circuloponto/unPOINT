@@ -19,6 +19,27 @@ export type LibraryKind = 'RAW' | 'TRANSF' | 'OBJ';
 export type Origin = 'REC' | 'IMP' | 'TRF' | 'OBJ';
 export type PhaseRole = 'attack' | 'continuation' | 'ending';
 
+/** What is known about a recorded vocal articulation. Every field except the name and category may be left empty: nothing is guessed. */
+export interface VocalGestureMetadata {
+  ipaSymbol?: string;
+  displayName: string;
+  category: string;
+  articulationPlace?: string;
+  articulationManner?: string;
+  voicing?: 'voiced' | 'voiceless' | 'mixed' | 'not-applicable';
+  airflow?: string;
+  language?: string;
+  dialectOrVariety?: string;
+  speakerLabel?: string;
+  delivery?: 'neutral' | 'whispered' | 'breathy' | 'voiced' | 'exaggerated' | 'other';
+  takeNumber?: number;
+  /** 'unknown' is the default: rights are never assumed */
+  sourceType?: 'self-recorded' | 'licensed-recording' | 'public-domain' | 'reference' | 'other' | 'unknown';
+  sourceUrl?: string;
+  licence?: string;
+  attribution?: string;
+}
+
 export interface Sound {
   id: string;
   name: string;
@@ -29,6 +50,10 @@ export interface Sound {
   tags: string[];
   notes: string;
   phaseRole?: PhaseRole;
+  /** present when the sound is a vocal gesture */
+  vocal?: VocalGestureMetadata;
+  /** punctuation roles the composer gave it (a user's musical association, never a linguistic one) */
+  punct?: string[];
   loop?: { start: number; end: number };
   /** ids of source sounds, for the family tree */
   parents: string[];

@@ -62,6 +62,8 @@ export async function trimSound(id: string, start: number, end: number, mode: Tr
     tags: [...sound.tags],
     notes: '',
     phaseRole: sound.phaseRole,
+    vocal: sound.vocal,
+    punct: sound.punct,
     parents: [sound.id],
   });
   await Promise.all([db.saveAudio(copy.id, blob), db.savePeaks(copy.id, peaks)]);

@@ -15,6 +15,8 @@ import type { Audio, ModuleDef, PaletteTab, Values } from '../../dsp/types';
 import { TABS } from './Palette';
 import { save } from '../../lib/exportSounds';
 import { addRendered } from '../../lib/ingest';
+import type { Sound } from '../../lib/types';
+import { CATEGORIES, PUNCT, exportable, isVocal } from '../../lib/vocal';
 import { analyse, roleFrom } from '../../lib/roles';
 import { HOP, mono, rmsEnv } from '../../lib/voice';
 import { MouthScore } from './MouthScore';
@@ -35,7 +37,10 @@ const TRAJ: [Traj, string][] = [
   ['journey', 'journey: dry attack near, then away to the far field with tremolo and Doppler'],
 ];
 /** `sourceId` is the library sound id when the sound came from the library, otherwise a stable id made from the file */
-interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string }
+/** set for vocal gestures: the IPA symbol, category and roles travel with every event, and `ok` says whether the rights allow handing the sound to someone else */
+interface VocalInfo { ipa: string; cat: string; roles: string; ok: boolean }
+interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string; vocal?: VocalInfo }
+const vocOf = (x: Sound): VocalInfo | undefined => (x.vocal ? { ipa: x.vocal.ipaSymbol ?? '', cat: x.vocal.category, roles: (x.punct ?? []).join(' '), ok: exportable(x) } : undefined);
 type Norm = 'off' | 'peak' | 'loud';
 
 function measure(buf: AudioBuffer) {
@@ -734,6 +739,8 @@ export function ClatterView() {
   const setRev = (k: Partial<RevP>) => setRevState((r) => ({ ...r, ...k }));
   const sounds = useApp((st) => st.sounds);
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [vCat, setVCat] = useState('');
+  const [vRole, setVRole] = useState('');
   const [filter, setFilter] = useState('');
   const [slice, setSlice] = useState(true);
   const [sliceMin, setSliceMin] = useState(60);
@@ -826,14 +833,14 @@ export function ClatterView() {
     setMsg({ text: `bank ${bank}: loaded ${out.length} sounds${bad ? `, ${bad} could not be decoded` : ''}` });
   };
 
-  const addFromLibrary = async (bank: 'P' | 'Q') => {
-    const chosen = sounds.filter((x) => picked.has(x.id));
-    if (!chosen.length) { setMsg({ text: 'tick some library sounds first', error: true }); return; }
+  const addFromLibrary = async (bank: 'P' | 'Q', only?: Sound[]) => {
+    const chosen = only ?? sounds.filter((x) => picked.has(x.id));
+    if (!chosen.length) { setMsg({ text: only ? 'no vocal gestures match that choice' : 'tick some library sounds first', error: true }); return; }
     const out: Item[] = [];
     for (let i = 0; i < chosen.length; i++) {
       setLoading(`bank ${bank}: loading ${i + 1} / ${chosen.length}`);
       const buf = await getBuffer(chosen[i].id);
-      if (buf) out.push({ name: chosen[i].name, buf, sourceId: chosen[i].id, familyId: famOf(chosen[i].tags), ...measure(buf) });
+      if (buf) out.push({ name: chosen[i].name, buf, sourceId: chosen[i].id, familyId: famOf(chosen[i].tags), vocal: vocOf(chosen[i]), ...measure(buf) });
     }
     setLoading(null);
     setBanks((b) => ({ ...b, [bank]: [...b[bank], ...out] }));
@@ -993,7 +1000,7 @@ export function ClatterView() {
       }
       const m = measure(out);
       if (!(m.peak > 1e-5) || !Number.isFinite(m.peak)) return plan;
-      const item: Item = { name: `${plan.item.name} [${names.join(' > ')}]`, buf: out, sourceId: plan.item.sourceId, familyId: plan.item.familyId, ...m };
+      const item: Item = { name: `${plan.item.name} [${names.join(' > ')}]`, buf: out, sourceId: plan.item.sourceId, familyId: plan.item.familyId, vocal: plan.item.vocal, ...m };
       const fix = l.norm === 'peak' ? 0.9 / m.peak : l.norm === 'loud' ? Math.min(Math.pow(10, l.target / 20) / Math.max(1e-6, m.rms), 0.95 / m.peak) : 1;
       const span = out.duration;
       return { ...plan, item, off: 0, span, dur: span / plan.rate, sliced: true, level: (0.45 + 0.55 * (1 - plan.y)) * fix * Math.pow(10, -plan.tamed / 20), mods: names, ...(l.depthOn ? { depth: l.depth / 100, depthDb: l.depthDb, depthRev: l.depthRev / 100 } : {}) };
@@ -1181,7 +1188,9 @@ export function ClatterView() {
   };
 
   const exportStems = async () => {
-    const evs = events.current;
+    const evs = events.current.filter((e) => e.plan.item.vocal?.ok !== false);
+    const heldBack = events.current.length - evs.length;
+    if (!evs.length && heldBack) { setMsg({ text: `every sound in this performance is a vocal gesture whose rights are not established (${heldBack}); set its source in the Collect screen first`, error: true }); return; }
     if (!evs.length) { setMsg({ text: 'record a performance first: every sound triggered while recording is kept for the export', error: true }); return; }
     try {
       const ctx0 = await engine.ensure();
@@ -1191,7 +1200,7 @@ export function ClatterView() {
       const lenOf = (pl: Plan) => pl.dur + pl.tail + (withReverb && (pl.wet > 0 || (pl.depthRev ?? 0) > 0) ? revT : 0) + 0.1;
       const ir = reverb.current && reverb.current.sig === revSig(revP) ? reverb.current.ir : makeIr(ctx0, revP);
       const files: { name: string; data: Uint8Array }[] = [];
-      const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects,event_id,source_id,family,parent_event,generation,relation,dur_s,onset_ms,peak_pos,tail_ratio,peak_db,role,portion_start_pct,portion_end_pct'];
+      const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects,event_id,source_id,family,parent_event,generation,relation,dur_s,onset_ms,peak_pos,tail_ratio,peak_db,role,portion_start_pct,portion_end_pct,ipa,vocal_category,punct_roles'];
       const render = async (items: { t: number; plan: Plan }[], seconds: number) => {
         const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
         const bus = makeBand(oc, oc.destination, { on: L.current.bandOn, f: L.current.bandF, w: L.current.bandW }).input;
@@ -1215,6 +1224,7 @@ export function ClatterView() {
         const m = f ? [f.dur.toFixed(3), f.onsetMs.toFixed(0), f.peakPos.toFixed(3), f.tailRatio.toFixed(3), f.peakDb.toFixed(1), roleFrom(f)] : ['', '', '', '', '', ''];
         return [...m, a.toFixed(1), b.toFixed(1)].join(',');
       };
+      const vocCols = (pl: Plan) => [pl.item.vocal?.ipa ?? '', pl.item.vocal?.cat ?? '', pl.item.vocal?.roles ?? ''].map((v) => `"${v.replace(/"/g, '""')}"`).join(',');
       const fxText = (pl: Plan) => [...pl.mods, ...pl.fx.map((f) => f.text)].join(' > ');
       if (exportMode === 'each') {
         for (let i = 0; i < evs.length; i++) {
@@ -1225,7 +1235,7 @@ export function ClatterView() {
           // measured on the sound itself, not on the reverb tail that follows it
           const feat = analyse(ch.map((c) => c.subarray(0, Math.min(c.length, Math.ceil((e.plan.dur + 0.05) * sr)))), sr);
           files.push({ name, data: await wav(ch, name) });
-          csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, feat)}`);
+          csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, feat)},${vocCols(e.plan)}`);
         }
       } else {
         // greedy packing: a sound goes on the first track that is free at its start; when all tracks are busy it joins the one that frees up first
@@ -1244,12 +1254,12 @@ export function ClatterView() {
           setExporting(`rendering track ${i + 1} / ${tracks.length}`);
           const name = `track_${String(i + 1).padStart(2, '0')}.wav`;
           files.push({ name, data: await wav(await render(tracks[i].items.map((e) => ({ t: e.t, plan: e.plan })), end), name) });
-          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, null)}`);
+          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, null)},${vocCols(e.plan)}`);
         }
       }
       files.push({ name: 'sounds.csv', data: new TextEncoder().encode(csv.join('\n')) });
       save(makeZip(files), exportMode === 'each' ? 'clatter_sounds.zip' : 'clatter_tracks.zip');
-      setMsg({ text: `exported ${files.length - 1} ${exportMode === 'each' ? 'sounds, one file each' : 'tracks'} from ${evs.length} triggered sounds` });
+      setMsg({ text: `exported ${files.length - 1} ${exportMode === 'each' ? 'sounds, one file each' : 'tracks'} from ${evs.length} triggered sounds${heldBack ? ` · ${heldBack} left out: vocal gestures with no established rights` : ''}` });
     } catch (e) {
       setMsg({ text: e instanceof Error ? e.message : 'export failed', error: true });
     }
@@ -1297,6 +1307,11 @@ export function ClatterView() {
         <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>or add files</span>
       </label>
       <Button small onClick={() => void addFromLibrary(b)} title="adds the sounds ticked in the library list below">+ ticked library sounds ({picked.size})</Button>
+      <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
+        <select className="select" value={vCat} onChange={(e) => setVCat(e.target.value)} aria-label="vocal category"><option value="">all vocal categories</option>{[...new Set([...CATEGORIES, ...sounds.filter(isVocal).map((x) => x.vocal?.category ?? '')])].filter(Boolean).map((c) => <option key={c} value={c}>{c}</option>)}</select>
+        <select className="select" value={vRole} onChange={(e) => setVRole(e.target.value)} aria-label="punctuation role"><option value="">any role</option>{PUNCT.map(([r]) => <option key={r} value={r}>{r}</option>)}</select>
+        <Button small onClick={() => void addFromLibrary(b, sounds.filter((x) => isVocal(x) && (!vCat || x.vocal?.category === vCat) && (!vRole || (x.punct ?? []).includes(vRole))))} title="adds the library's vocal gestures of that category and role (all of them when both are left open)">+ vocal gestures ({sounds.filter((x) => isVocal(x) && (!vCat || x.vocal?.category === vCat) && (!vRole || (x.punct ?? []).includes(vRole))).length})</Button>
+      </span>
       <div style={{ maxHeight: 90, overflow: 'auto', fontSize: 12, lineHeight: 1.5, marginTop: 6 }}>{banks[b].map((i) => i.name).join(' · ') || 'empty'}</div>
     </Panel>
   );

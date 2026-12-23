@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Recorder, listInputs, unlockInputLabels, type InputDevice } from '../audio/recorder';
+import { VocalInspector, VocalRecordPanel } from '../components/VocalPanels';
 import { LoadAudioButton } from '../components/LoadAudioButton';
 import { Button, Panel, Select } from '../components/ui';
 import { confirmDeleteSound, importFiles, ingestBlob, nextRecordingName, type ImportResult } from '../lib/ingest';
@@ -227,6 +228,8 @@ export function Collect() {
           <UploadPanel />
           <RecordPanel />
           <SelectedPanel />
+          <VocalInspector />
+          <VocalRecordPanel />
         </>
       }
     />
