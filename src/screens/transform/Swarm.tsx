@@ -484,6 +484,7 @@ function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
   };
 
   // ---------------------------------------------------------------- the rows of controls
+  const agitateAll = (on: boolean) => edit((d) => { for (const [k] of PARAMS) d.p[k].on = on; if (on) d.run = true; });
   const grp = S.groups[G];
   const moving = (k: PKey) => S.run && playing && frozen && live && live[k] !== undefined && (S.p[k].on || (REG.includes(k) && REG.some((j) => S.p[j].on)));
   const row = (k: PKey, label: string) => {
@@ -527,6 +528,8 @@ function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
           </div>
           {!sound && !frozen && <div style={{ color: 'var(--danger)', fontSize: 13 }}>select a sound in the library, or record one, to freeze it</div>}
           {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.5fr) minmax(340px,1fr)', gap: 16, alignItems: 'start' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
           <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
             Drag inside the green selection: sideways to scrub it, up to widen it, down to narrow it. Drag an edge to move only that edge, or press outside to jump there. The orange dots are grain heads: drag one sideways to choose where in the selection it grains from and up or down for its pitch. The small white ticks along the top are the loops; the yellow dots are grains sounding. Sliders turn orange while agitation moves them.
           </span>
@@ -535,6 +538,30 @@ function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
           <div style={{ fontSize: 12 }}>
             {frozen ? `${dur.toFixed(2)} s frozen` : mode === 'live' ? 'listening: the last 12 seconds are kept' : 'nothing frozen yet'} · {Math.round(2 * Math.pow(128, S.p.loops.n))} loops · {S.heads.length} heads
           </div>
+                    <Panel title="Memories" foldKey="swarm-mem" fold>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(8, minmax(0,1fr))', gap: 6 }}>
+              {Array.from({ length: 16 }, (_, i) => <Button key={i} small active={i === cur} onClick={() => recall(i)} title={i === 14 ? 'nudge the sound a little' : i === 15 ? 'a full surprise' : `memory ${i + 1}`}>{i + 1}</Button>)}
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+              <Button small active={store} onClick={() => { setStore(!store); say(store ? '' : 'Pick a memory from 1 to 14 to overwrite.'); }}>Store in a memory</Button>
+              <span className="label">Glide</span>
+              <input type="range" min={0} max={1} step={0.005} value={glide} onChange={(e) => setGlide(+e.target.value)} style={{ accentColor: '#00ff9c', width: 160 }} />
+              <span style={{ fontSize: 12 }}>{(glide * glide * 10).toFixed(1)} s</span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0,1fr) auto', gap: 10, alignItems: 'center', marginTop: 8 }}>
+              <select className="select" value={mixA} onChange={(e) => setMixA(+e.target.value)} aria-label="Morph from">{Array.from({ length: 14 }, (_, i) => <option key={i} value={i}>{i + 1}</option>)}</select>
+              <input type="range" min={0} max={1} step={0.001} value={mixX} onChange={(e) => morph(+e.target.value)} aria-label="Morph between two memories" style={{ accentColor: '#00ff9c' }} />
+              <select className="select" value={mixB} onChange={(e) => setMixB(+e.target.value)} aria-label="Morph to">{Array.from({ length: 14 }, (_, i) => <option key={i} value={i}>{i + 1}</option>)}</select>
+            </div>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Memories hold every value, the agitation groups and the grain heads. They are kept in this browser. Memory 15 nudges the sound; 16 is a full surprise.</span>
+          </Panel>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0, maxHeight: 'calc(100vh - 150px)', overflowY: 'auto', paddingRight: 6 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <Button small onClick={() => agitateAll(true)} title="turn agitation on for every value of this voice">Agitate all</Button>
+              <Button small onClick={() => agitateAll(false)} title="turn agitation off for every value of this voice, so it holds still at its set values">Remove all agitation</Button>
+              <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{PARAMS.filter(([k]) => S.p[k].on).length} of {PARAMS.length} agitated</span>
+            </div>
 
           <Panel title="Selection" foldKey="swarm-sel" fold>{section('sel')}</Panel>
           <Panel title="Loops (after Givre)" foldKey="swarm-loops" fold>{section('loop')}</Panel>
@@ -562,23 +589,8 @@ function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Press the circle beside a value to agitate it, and the letter to put it in a group. Each group has its own amount and speed. Agitation swings equally above and below the set value, so put a slider in the middle to use its whole range. Ease bends each move (negative: slow then quick; positive: quick then slow; the ends are jumps). Jitter varies how long each move lasts.</span>
           </Panel>
 
-          <Panel title="Memories" foldKey="swarm-mem" fold>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(8, minmax(0,1fr))', gap: 6 }}>
-              {Array.from({ length: 16 }, (_, i) => <Button key={i} small active={i === cur} onClick={() => recall(i)} title={i === 14 ? 'nudge the sound a little' : i === 15 ? 'a full surprise' : `memory ${i + 1}`}>{i + 1}</Button>)}
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
-              <Button small active={store} onClick={() => { setStore(!store); say(store ? '' : 'Pick a memory from 1 to 14 to overwrite.'); }}>Store in a memory</Button>
-              <span className="label">Glide</span>
-              <input type="range" min={0} max={1} step={0.005} value={glide} onChange={(e) => setGlide(+e.target.value)} style={{ accentColor: '#00ff9c', width: 160 }} />
-              <span style={{ fontSize: 12 }}>{(glide * glide * 10).toFixed(1)} s</span>
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0,1fr) auto', gap: 10, alignItems: 'center', marginTop: 8 }}>
-              <select className="select" value={mixA} onChange={(e) => setMixA(+e.target.value)} aria-label="Morph from">{Array.from({ length: 14 }, (_, i) => <option key={i} value={i}>{i + 1}</option>)}</select>
-              <input type="range" min={0} max={1} step={0.001} value={mixX} onChange={(e) => morph(+e.target.value)} aria-label="Morph between two memories" style={{ accentColor: '#00ff9c' }} />
-              <select className="select" value={mixB} onChange={(e) => setMixB(+e.target.value)} aria-label="Morph to">{Array.from({ length: 14 }, (_, i) => <option key={i} value={i}>{i + 1}</option>)}</select>
-            </div>
-            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Memories hold every value, the agitation groups and the grain heads. They are kept in this browser. Memory 15 nudges the sound; 16 is a full surprise.</span>
-          </Panel>
+          </div>
+          </div>
     </div>
   );
 }
