@@ -16,6 +16,7 @@ import { LpgView } from './transform/LowPassGate';
 import { BreathView } from './transform/Breath';
 import { HachoirView } from './transform/Hachoir';
 import { LoopsView } from './transform/Loops';
+import { SwarmView } from './transform/Swarm';
 import { CorpusView } from './transform/Corpus';
 import { StudyView } from './transform/Study';
 import { ClatterView } from './transform/Clatter';
@@ -323,6 +324,7 @@ export function Transform() {
   if (view === 'breath') return <BreathView />;
   if (view === 'hachoir') return <HachoirView />;
   if (view === 'loops') return <LoopsView />;
+  if (view === 'swarm') return <SwarmView />;
   if (view === 'corpus') return <CorpusView />;
   if (view === 'study') return <StudyView />;
 
