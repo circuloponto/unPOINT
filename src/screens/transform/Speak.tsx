@@ -13,6 +13,7 @@ import { useApp } from '../../state/store';
 
 const BASE = 'abcdefghijklmnopqrstuvwxyz'.split('');
 const EXTRA_KEY = 'unpoint.speak.extra';
+const MINE = 'speak-letter';
 /** "a", "a_2", "A take 3" all stand for the letter a */
 const keyOf = (name: string) => {
   const n = name.toLowerCase().replace(/\.[a-z0-9]{2,4}$/, '').trim();
@@ -79,7 +80,8 @@ export function SpeakView() {
   const keys = useMemo(() => [...BASE, ...extra], [extra]);
   const takes = useMemo(() => {
     const m = new Map<string, string[]>();
-    for (const s of sounds) { const k = keyOf(s.name); if (keys.includes(k)) m.set(k, [...(m.get(k) ?? []), s.id]); }
+    // only letters recorded here count: old cut or imported sounds that happen to be named like a letter would mix in wrong takes
+    for (const s of sounds) { if (!s.tags.includes(MINE)) continue; const k = keyOf(s.name); if (keys.includes(k)) m.set(k, [...(m.get(k) ?? []), s.id]); }
     return m;
   }, [sounds, keys]);
 
@@ -149,7 +151,7 @@ export function SpeakView() {
     const buf = await decodeBlob(take.blob);
     const ch = tighten(buf);
     if (!ch) { setMsg({ t: `nothing was heard for “${k}”: check the microphone level and try again`, err: true }); return 'nothing'; }
-    await addRendered({ channels: ch, sampleRate: buf.sampleRate, name: k, parents: [], tags: ['letter'], recipe: [{ module: 'Letter recording', params: { letter: k } }] });
+    await addRendered({ channels: ch, sampleRate: buf.sampleRate, name: k, parents: [], tags: ['letter', MINE], recipe: [{ module: 'Letter recording', params: { letter: k } }] });
     return 'saved';
   };
   const recordLetter = async (k: string) => {
@@ -165,7 +167,10 @@ export function SpeakView() {
     let n = 0;
     for (const k of todo) {
       if (cancelSeq.current) break;
-      setMsg({ t: `say “${k}” (${n + 1} of ${todo.length}), then wait a moment` });
+      setMsg({ t: `get ready to say “${k}” (${n + 1} of ${todo.length}) …` });
+      await new Promise((r) => setTimeout(r, 900)); // time to stop, so the end of one letter is never taken for the next
+      if (cancelSeq.current) break;
+      setMsg({ t: `say “${k}” now (${n + 1} of ${todo.length}), then stay quiet for a moment` });
       const r = await recordOne(k, true);
       if (r === 'cancelled') break;
       if (r === 'saved') n++;
