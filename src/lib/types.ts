@@ -52,6 +52,8 @@ export interface Sound {
   phaseRole?: PhaseRole;
   /** present when the sound is a vocal gesture */
   vocal?: VocalGestureMetadata;
+  /** the words of a recording and when each is said (an estimate until corrected by hand); `machine` is true when the text came from speech recognition */
+  transcript?: { text: string; language?: string; machine?: boolean; words: { w: string; a: number; b: number; reviewed?: boolean }[] };
   /** a clip harvested from a longer recording: where it came from (the source is never changed) and the context kept around the chosen range */
   harvest?: { sourceId: string; start: number; end: number; padBefore: number; padAfter: number; orthography?: string; context?: string };
   /** punctuation roles the composer gave it (a user's musical association, never a linguistic one) */

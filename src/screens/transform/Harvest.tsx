@@ -11,10 +11,41 @@ import { Button, Panel, Select, Slider } from '../../components/ui';
 import { addRendered } from '../../lib/ingest';
 import type { Sound, VocalGestureMetadata } from '../../lib/types';
 import { CATEGORIES, DELIVERY, SOURCES, VOICING, nextTake, setVocal } from '../../lib/vocal';
-import { findGestures, mono, rmsEnv } from '../../lib/voice';
+import { HOP, findGestures, mono, rmsEnv } from '../../lib/voice';
 import { useApp } from '../../state/store';
 
 interface Range { a: number; b: number }
+type Word = { w: string; a: number; b: number; reviewed?: boolean };
+
+/**
+ * A first guess at when each word is said: the stretch where there is speech is shared out by how long each word is written,
+ * and each boundary slides to the quietest moment nearby. When the recording has exactly as many separate sounds as words,
+ * they are taken one to one. Only an estimate: it is meant to be corrected by ear.
+ */
+function estimateWords(text: string, buf: AudioBuffer): Word[] {
+  const ws = text.split(/\s+/).filter(Boolean);
+  if (!ws.length) return [];
+  const x = mono(Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c)));
+  const env = rmsEnv(x, buf.sampleRate);
+  const gs = findGestures(env, 0.45, 40, 120);
+  if (!gs.length) return [];
+  if (gs.length === ws.length) return ws.map((w, i) => ({ w, a: gs[i].t0, b: gs[i].t1 }));
+  const a0 = gs[0].t0, b0 = gs[gs.length - 1].t1;
+  const weight = ws.map((w) => Math.max(1, [...w.replace(/[^\p{L}\p{N}]/gu, '')].length));
+  const total = weight.reduce((p, q) => p + q, 0);
+  const cuts = [a0];
+  let acc = 0;
+  for (let i = 0; i < ws.length - 1; i++) {
+    acc += weight[i];
+    const t = a0 + ((b0 - a0) * acc) / total;
+    const k0 = Math.max(0, Math.round((t - 0.12) / HOP)), k1 = Math.min(env.length - 1, Math.round((t + 0.12) / HOP));
+    let best = Math.round(t / HOP);
+    for (let k = k0; k <= k1; k++) if (env[k] < env[best]) best = k;
+    cuts.push(Math.max(cuts[cuts.length - 1] + 0.02, best * HOP));
+  }
+  cuts.push(b0);
+  return ws.map((w, i) => ({ w, a: cuts[i], b: Math.max(cuts[i] + 0.02, cuts[i + 1]) }));
+}
 const opts = (xs: readonly string[]) => xs.map((x) => ({ value: x, label: x }));
 const input: React.CSSProperties = { background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '4px 8px', font: 'inherit', fontSize: 12, minWidth: 0 };
 const row: React.CSSProperties = { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' };
@@ -46,6 +77,10 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
   const [rights, setRights] = useState<NonNullable<VocalGestureMetadata['sourceType']>>('unknown');
   const [licence, setLicence] = useState('');
   const [url, setUrl] = useState('');
+  // transcript and word timing
+  const [text, setText] = useState('');
+  const [words, setWords] = useState<Word[]>([]);
+  const [wsel, setWsel] = useState(-1);
   const canvas = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{ kind: 'new' | 'a' | 'b'; anchor: number } | null>(null);
   const playing = useRef<AudioBufferSourceNode | null>(null);
@@ -60,6 +95,7 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
     setBuf(null); setRange(null); setGestures([]); setGi(-1); setView({ a: 0, b: 1 });
     if (!src) return;
     void getBuffer(src.id).then((b) => { if (!off && b) { setBuf(b); setView({ a: 0, b: b.duration }); } }).catch(() => undefined);
+    setText(src.transcript?.text ?? ''); setWords(src.transcript?.words ?? []); setWsel(-1);
     setRights(src.vocal?.sourceType ?? (src.origin === 'REC' ? 'self-recorded' : 'unknown'));
     setLicence(src.vocal?.licence ?? ''); setUrl(src.vocal?.sourceUrl ?? '');
     setLanguage(src.vocal?.language ?? ''); setSpeaker(src.vocal?.speakerLabel ?? '');
@@ -100,6 +136,14 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
       const lo = peaks[i * 2], hi = peaks[i * 2 + 1];
       g.fillRect(i, H / 2 - hi * (H / 2) * 0.95, 1, Math.max(1, (hi - lo) * (H / 2) * 0.95));
     }
+    // the words, as a strip along the bottom
+    words.forEach((w, i) => {
+      const x0 = px(w.a), x1 = px(w.b);
+      if (x1 < 0 || x0 > W) return;
+      g.fillStyle = i === wsel ? 'rgba(0,255,156,0.35)' : w.reviewed ? 'rgba(90,160,255,0.28)' : 'rgba(255,255,255,0.14)';
+      g.fillRect(x0, H - 16, Math.max(1, x1 - x0 - 1), 16);
+      if (x1 - x0 > 22) { g.fillStyle = '#fff'; g.font = '11px ui-monospace, Menlo, monospace'; g.fillText(w.w, x0 + 3, H - 4, Math.max(8, x1 - x0 - 6)); }
+    });
     g.fillStyle = 'rgba(255,255,255,0.35)';
     for (const x of gestures) g.fillRect(px(x.t0), 0, 1, 6);
     if (range) {
@@ -107,7 +151,7 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
       g.fillRect(px(range.a) - 1, 0, 2, H);
       g.fillRect(px(range.b) - 1, 0, 2, H);
     }
-  }, [peaks, range, padA, padB, gestures, view.a, view.b]);
+  }, [peaks, range, padA, padB, gestures, words, wsel, view.a, view.b]);
 
   const timeAt = (e: React.PointerEvent) => {
     const r = canvas.current!.getBoundingClientRect();
@@ -160,6 +204,44 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
     playing.current = s;
   };
 
+  const saveText = (t: string, ws: Word[], machine = false) => {
+    if (!src) return;
+    useApp.getState().updateSound(src.id, { transcript: { text: t, language: language || undefined, machine: machine || undefined, words: ws } });
+  };
+  const estimate = () => {
+    if (!buf) return;
+    const ws = estimateWords(text, buf);
+    if (!ws.length) { setMsg(text.trim() ? 'could not find speech to place the words in' : 'type or paste the transcript first'); return; }
+    setWords(ws); setWsel(-1); saveText(text, ws);
+    setMsg(`${ws.length} words placed by estimate, not by listening: click each word and correct its edges`);
+  };
+  const pickWord = (i: number) => {
+    const w = words[i];
+    if (!w) return;
+    setWsel(i);
+    setRange({ a: w.a, b: w.b });
+    setContext(w.w);
+    const span = Math.max(w.b - w.a, 0.3) * 4, mid = (w.a + w.b) / 2;
+    setView({ a: Math.max(0, mid - span / 2), b: Math.min(dur, mid + span / 2) });
+    void hear({ a: w.a, b: w.b });
+  };
+  const setWordTime = () => {
+    if (!range || wsel < 0) return;
+    const ws = words.map((w, i) => (i === wsel ? { ...w, a: range.a, b: range.b, reviewed: true } : w));
+    setWords(ws); saveText(text, ws);
+    setMsg(`“${words[wsel].w}” now runs ${range.a.toFixed(3)}–${range.b.toFixed(3)} s`);
+  };
+  const mergeNext = () => {
+    if (wsel < 0 || wsel >= words.length - 1) return;
+    const ws = words.slice();
+    ws.splice(wsel, 2, { w: `${ws[wsel].w} ${ws[wsel + 1].w}`, a: ws[wsel].a, b: ws[wsel + 1].b, reviewed: true });
+    setWords(ws); saveText(text, ws);
+  };
+  const dropWord = () => {
+    if (wsel < 0) return;
+    const ws = words.filter((_, i) => i !== wsel);
+    setWords(ws); setWsel(-1); saveText(text, ws);
+  };
   const find = () => {
     if (!buf) return;
     const x = mono(Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c)));
@@ -229,6 +311,30 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
             <Button small disabled={!range} onClick={() => range && void hear(range)}>Listen with context</Button>
             <Button small disabled={!range} onClick={() => range && void hear(range, true)}>Listen to the bare mark</Button>
             <Button small onClick={stopHear}>Stop</Button>
+          </div>
+          <div style={{ borderTop: '1px solid var(--line-strong)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <span className="label">Transcript (type or paste what is said; it is only text until you place it)</span>
+            <textarea value={text} onChange={(e) => setText(e.target.value)} onBlur={() => saveText(text, words, src.transcript?.machine)} rows={2} spellCheck={false} aria-label="transcript" style={{ ...input, width: '100%', resize: 'vertical' }} />
+            <div style={row}>
+              <Button small disabled={!text.trim() || !buf} onClick={estimate}>Place the words (estimate)</Button>
+              {words.length > 0 && <span className="label">{words.length} words · {words.filter((w) => w.reviewed).length} corrected by you</span>}
+            </div>
+            {words.length > 0 && (
+              <>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {words.map((w, i) => (
+                    <button key={`${w.w}-${i}`} onClick={() => pickWord(i)} title={`${w.a.toFixed(2)}–${w.b.toFixed(2)} s`} style={{ background: i === wsel ? 'rgba(0,255,156,0.2)' : 'none', color: w.reviewed ? '#7ab6ff' : 'var(--fg)', border: '1px solid var(--line-strong)', font: 'inherit', fontSize: 12, padding: '2px 6px', cursor: 'pointer' }}>{w.w}</button>
+                  ))}
+                </div>
+                <div style={row}>
+                  <Button small disabled={wsel < 0 || !range} onClick={setWordTime}>Save the mark as this word's timing</Button>
+                  <Button small disabled={wsel < 0 || wsel >= words.length - 1} onClick={mergeNext}>Merge with the next word</Button>
+                  <Button small disabled={wsel < 0} onClick={dropWord}>Remove this word</Button>
+                  <Button small onClick={() => { setWords([]); setWsel(-1); saveText(text, []); }}>Forget the timing</Button>
+                </div>
+                <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Click a word to mark and hear it. Drag the green edges where the word really starts and ends, then save the mark. A corrected word turns blue. Then harvest it as it is, or mark a smaller part of it (a syllable, a consonant) and harvest that.</span>
+              </>
+            )}
           </div>
           <Slider label="Context before" value={padB} min={0} max={300} step={5} format={(v) => `${v} ms`} onChange={setPadB} />
           <Slider label="Context after" value={padA} min={0} max={500} step={5} format={(v) => `${v} ms`} onChange={setPadA} />
