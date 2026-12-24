@@ -67,6 +67,8 @@ class SwarmProcessor extends AudioWorkletProcessor {
     this.pi = 0;
     this.done = false;
     this.c = 0;
+    this.og = 1; // the voice volume, smoothed so moving it makes no clicks
+    this.opk = 0; // peak of what this voice outputs, for the meter
     this.lp = Array.from({ length: 256 }, (_, i) => ({ o: 0, b: 0, q: 0, x: 0, xt: 1, len: 1e9, r: 1, u: 0, v: 0, gn: 0, side: ((i * 0.61803) % 1) * 2 - 1, fresh: true, pl: 1, pr: 1, nb: 0 }));
     this.vs = [];
     this.port.onmessage = (e) => this.msg(e.data);
@@ -101,7 +103,7 @@ class SwarmProcessor extends AudioWorkletProcessor {
   setState(s) {
     this.s = s;
     while (this.vs.length < s.heads.length) {
-      const v = { ag: {}, n: {}, wait: Math.floor(Math.random() * 0.05 * this.sr), gr: Array.from({ length: 24 }, () => ({ on: false, pos: 0, i: 0, L: 1, a: 0, b: 0, env: 0 })), ratio: 1, gl: 0, gr_: 0, tl: 0, tr: 0, semi: 0 };
+      const v = { ag: {}, n: {}, wait: Math.floor(Math.random() * 0.05 * this.sr), gr: Array.from({ length: 24 }, () => ({ on: false, pos: 0, i: 0, L: 1, a: 0, b: 0, env: 0 })), ratio: 1, gl: 0, gr_: 0, tl: 0, tr: 0, semi: 0, lv: 0 };
       for (const k of GRAIN_KEYS) v.ag[k] = newAg();
       this.vs.push(v);
     }
@@ -244,7 +246,7 @@ class SwarmProcessor extends AudioWorkletProcessor {
       const an = (side * N.stereo + 1) * Math.PI / 4;
       const dens = 0.5 * Math.pow(2, N.gdens * 6); // grains starting per grain length
       v.dens = dens;
-      const gain = Math.pow(10, h.g / 20) / Math.sqrt(Math.max(1, dens * 0.5)); // a thicker cloud is not louder
+      const gain = (h.g <= -59.5 ? 0 : Math.pow(10, h.g / 20)) / Math.sqrt(Math.max(1, dens * 0.5)); // a thicker cloud is not louder
       v.tl = gain * Math.cos(an) * 1.4142;
       v.tr = gain * Math.sin(an) * 1.4142;
     }
@@ -358,8 +360,10 @@ class SwarmProcessor extends AudioWorkletProcessor {
               g.pos += v.ratio;
               if (++g.i >= g.L) g.on = false;
             }
-            gl += a * v.gl;
-            gr += a * v.gr_;
+            const yl = a * v.gl, yr = a * v.gr_;
+            v.lv = Math.max(Math.abs(yl) + Math.abs(yr), v.lv * 0.9995);
+            gl += yl;
+            gr += yr;
           }
           l += gl * norm * wg;
           r += gr * norm * wg;
@@ -368,8 +372,11 @@ class SwarmProcessor extends AudioWorkletProcessor {
         r *= this.z;
       }
       if (this.mode === 'live') { const d = 1 - this.z; l += ml * d; r += mr * d; }
-      oL[t] = lim(l * out * this.master);
-      if (oR !== oL) oR[t] = lim(r * out * this.master);
+      this.og += (out - this.og) * 0.002;
+      oL[t] = lim(l * this.og * this.master);
+      if (oR !== oL) oR[t] = lim(r * this.og * this.master);
+      const pa = Math.abs(oL[t]);
+      this.opk = pa > this.opk ? pa : this.opk * 0.9998;
     }
     this.c += n;
     if (this.c >= 1600) { this.c = 0; this.port.postMessage(this.viz()); }
@@ -382,7 +389,7 @@ class SwarmProcessor extends AudioWorkletProcessor {
       for (let i = 0; i < this.cnt; i++) { const v = this.lp[i]; f.push((((v.b + v.o) / this.len) % 1 + 1) % 1); }
       this.vs.forEach((v, i) => v.gr.forEach((q) => { if (q.on) g.push(i, ((q.pos / this.len) % 1 + 1) % 1, q.env, v.semi); }));
     }
-    const m = { f, g, n: { ...this.N }, mode: this.mode, rn: this.rn, done: this.done, frozen: this.frozen, secs: this.len / this.sr, pk: (this.frozen ? this.fpk : this.pk).slice(), newPk: this.newPk };
+    const m = { f, g, n: { ...this.N }, mode: this.mode, rn: this.rn, done: this.done, frozen: this.frozen, secs: this.len / this.sr, pk: (this.frozen ? this.fpk : this.pk).slice(), newPk: this.newPk, hl: this.vs.map((v) => v.lv), ol: this.opk };
     this.done = false;
     this.newPk = false;
     return m;

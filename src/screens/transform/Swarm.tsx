@@ -23,7 +23,7 @@ interface PV { n: number; on: boolean; g: number }
 interface Group { amp: number; spd: number; ease: number; jit: number }
 interface Head { x: number; y: number; g: number }
 interface St { p: Record<PKey, PV>; groups: Group[]; run: boolean; poly: boolean; follow: boolean; out: number; heads: Head[] }
-interface Viz { f: number[]; g: number[]; n: Partial<Record<PKey, number>>; mode: string; rn: number; done: boolean; frozen: boolean; secs: number; pk: Float32Array; newPk: boolean }
+interface Viz { f: number[]; g: number[]; n: Partial<Record<PKey, number>>; mode: string; rn: number; done: boolean; frozen: boolean; secs: number; pk: Float32Array; newPk: boolean; hl: number[]; ol: number }
 
 const PARAMS: [PKey, string, number, Sec][] = [
   ['begin', 'Begin', 0.1, 'sel'], ['end', 'End', 0.2, 'sel'], ['center', 'Centre', 0.15, 'sel'], ['width', 'Width', 0.46, 'sel'],
@@ -82,6 +82,8 @@ const FACT: St[] = [
   ...Array.from({ length: 4 }, () => mk()),
 ].map(reg);
 
+/** a level as a share of a meter that runs from −60 dB to 0 dB */
+const meterPc = (x: number) => `${Math.round(clamp((20 * Math.log10(x + 1e-6) + 60) / 60, 0, 1) * 100)}%`;
 const clone = <T,>(o: T): T => JSON.parse(JSON.stringify(o));
 const valid = (o: St | null | undefined): o is St => !!o && !!o.p && PARAMS.every(([k]) => o.p[k] && isFinite(o.p[k].n) && o.p[k].g >= 0 && o.p[k].g < 4) && Array.isArray(o.groups) && o.groups.length === 4 && Array.isArray(o.heads) && o.heads.length > 0 && o.heads.length <= 16;
 
@@ -571,9 +573,12 @@ function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
               {S.heads.map((h, i) => (
                 <div key={i} style={{ display: 'grid', gridTemplateColumns: '28px minmax(0,1fr) 78px', gap: 8, alignItems: 'center', minHeight: 28 }}>
                   <button onClick={() => setSel(i)} title="select this head" style={{ width: 24, height: 24, borderRadius: '50%', border: i === sel ? '2px solid #f6eedd' : '2px solid transparent', background: '#ff7d54', color: '#2b0e05', font: 'inherit', fontSize: 11, fontWeight: 700, cursor: 'pointer', padding: 0 }}>{i + 1}</button>
-                  <input type="range" min={-36} max={6} step={0.5} value={h.g} style={{ accentColor: '#ff7d54' }} aria-label={`Gain of head ${i + 1}`}
-                    onPointerDown={() => mark()} onChange={(e) => edit((d) => { d.heads[i].g = +e.target.value; }, false)} onDoubleClick={() => edit((d) => { d.heads[i].g = 0; })} />
-                  <span style={{ fontSize: 12, textAlign: 'right' }}>{sg(h.g, 1)} dB</span>
+                  <div style={{ position: 'relative' }}>
+                    <input type="range" min={-60} max={6} step={0.5} value={h.g} style={{ accentColor: '#ff7d54', width: '100%' }} aria-label={`Gain of head ${i + 1}`}
+                      onPointerDown={() => mark()} onChange={(e) => edit((d) => { d.heads[i].g = +e.target.value; }, false)} onDoubleClick={() => edit((d) => { d.heads[i].g = 0; })} />
+                    <div style={{ position: 'absolute', left: 0, bottom: 1, height: 3, width: meterPc(V.current?.hl?.[i] ?? 0), background: '#ffd58a', pointerEvents: 'none' }} />
+                  </div>
+                  <span style={{ fontSize: 12, textAlign: 'right' }}>{h.g <= -59.5 ? 'off' : `${sg(h.g, 1)} dB`}</span>
                 </div>
               ))}
             </div>
@@ -585,6 +590,7 @@ function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
           <Panel title="Balance and output" foldKey="swarm-out" fold>
             {section('mix')}
             {small('Volume', S.out, -36, 6, 0.1, `${sg(S.out, 1)} dB`, (v) => edit((d) => { d.out = v; }, false))}
+            <div title="what this voice is sending out now" style={{ height: 6, background: '#111', border: '1px solid var(--line-strong)' }}><div style={{ height: '100%', width: meterPc(V.current?.ol ?? 0), background: (V.current?.ol ?? 0) > 0.9 ? 'var(--danger)' : 'var(--accent)' }} /></div>
           </Panel>
 
           <Panel title="Agitation" foldKey="swarm-ag" fold aside={<Button small active={S.run} onClick={() => edit((d) => { d.run = !d.run; })}>{S.run ? 'running' : 'off'}</Button>}>
