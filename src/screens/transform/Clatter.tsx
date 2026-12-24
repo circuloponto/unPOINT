@@ -1595,7 +1595,8 @@ export function ClatterView() {
     const total = item.buf.duration;
     const span = o.maxDur > 0 ? Math.min(total, o.maxDur * p.rate) : total;
     const dur = span / p.rate;
-    void trigger(o.y, undefined, { ...p, off: 0, span, dur, sliced: false, fadeIn: 0.002, fadeOut: Math.min(0.04, dur / 3) });
+    // speech is said plainly: no noise, no random effects, no Doppler (it bends pitch downward), no tremolo, not moving
+    void trigger(o.y, undefined, { ...p, off: 0, span, dur, sliced: false, fadeIn: 0.002, fadeOut: Math.min(0.04, dur / 3), noise: undefined, fx: [], trem: undefined, spc: { dop: 0, amt: 0 }, tail: 0.05, curve: p.curve.map(() => p.curve[0]), wet: Math.min(p.wet, 0.12) });
   };
   const follow = (pp: Plan) => {
     const l = L.current;
