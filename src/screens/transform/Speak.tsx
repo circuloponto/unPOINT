@@ -68,22 +68,34 @@ export function SpeakView() {
   const [recKey, setRecKey] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
   const [seq, setSeq] = useState(false);
+  const [sel, setSel] = useState<string | null>(null);
+  const [perLetter, setPerLetter] = useState(3);
+  const [shuffle, setShuffle] = useState(true);
+  const [off, setOff] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('unpoint.speak.off') ?? '[]') as string[]; } catch { return []; } });
   const stopRec = useRef<((cancel?: boolean) => void) | null>(null);
   const cancelSeq = useRef(false);
   const nodes = useRef<AudioBufferSourceNode[]>([]);
   const timers = useRef<number[]>([]);
-  const cursor = useRef(new Map<string, number>());
+  const round = useRef(new Map<string, string[]>());
+  const lastTake = useRef(new Map<string, string>());
   const bufs = useRef(new Map<string, AudioBuffer>());
   const loopRef = useRef(loop);
   loopRef.current = loop;
 
   const keys = useMemo(() => [...BASE, ...extra], [extra]);
-  const takes = useMemo(() => {
+  /** every take of every letter (the bank), and the ones switched on, which are the ones used when saying */
+  const bank = useMemo(() => {
     const m = new Map<string, string[]>();
     // only letters recorded here count: old cut or imported sounds that happen to be named like a letter would mix in wrong takes
     for (const s of sounds) { if (!s.tags.includes(MINE)) continue; const k = keyOf(s.name); if (keys.includes(k)) m.set(k, [...(m.get(k) ?? []), s.id]); }
     return m;
   }, [sounds, keys]);
+  const takes = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const [k, ids] of bank) { const on = ids.filter((id) => !off.includes(id)); if (on.length) m.set(k, on); }
+    return m;
+  }, [bank, off]);
+  const toggleTake = (id: string) => setOff((o) => { const n = o.includes(id) ? o.filter((x) => x !== id) : [...o, id]; try { localStorage.setItem('unpoint.speak.off', JSON.stringify(n)); } catch { /* not stored */ } return n; });
 
   // ---- hearing and recording a letter
   const stopAll = () => {
@@ -109,9 +121,21 @@ export function SpeakView() {
   const nextTake = (k: string): string | null => {
     const l = takes.get(k);
     if (!l?.length) return null;
-    const c = ((cursor.current.get(k) ?? Math.floor(Math.random() * l.length)) + 1) % l.length;
-    cursor.current.set(k, c);
-    return l[c];
+    if (l.length === 1) return l[0];
+    if (!shuffle) { // random, never the same twice in a row
+      const last = lastTake.current.get(k);
+      const c = l.filter((x) => x !== last);
+      const pick = c[Math.floor(Math.random() * c.length)];
+      lastTake.current.set(k, pick);
+      return pick;
+    }
+    // a shuffled round: every take is used once before any comes back
+    let b = round.current.get(k);
+    if (!b || !b.length) { b = [...l].sort(() => Math.random() - 0.5); if (b[b.length - 1] === lastTake.current.get(k)) b.unshift(b.pop()!); }
+    const id = b.pop()!;
+    round.current.set(k, b);
+    lastTake.current.set(k, id);
+    return l.includes(id) ? id : l[0];
   };
   const hear = async (k: string) => {
     const id = nextTake(k);
@@ -165,13 +189,13 @@ export function SpeakView() {
     if (r === 'saved') setMsg({ t: `“${k}” saved. Press the letter to hear it; record again for another take.` });
   };
   const recordMissing = async () => {
-    const todo = keys.filter((k) => !takes.has(k));
-    if (!todo.length) { setMsg({ t: 'every letter already has a sound' }); return; }
+    const todo = keys.flatMap((k) => Array.from({ length: Math.max(0, perLetter - (bank.get(k)?.length ?? 0)) }, () => k));
+    if (!todo.length) { setMsg({ t: `every letter already has ${perLetter} takes` }); return; }
     setSeq(true); cancelSeq.current = false;
     let n = 0;
     for (const k of todo) {
       if (cancelSeq.current) break;
-      setMsg({ t: `get ready to say “${k}” (${n + 1} of ${todo.length}) …` });
+      setMsg({ t: `get ready to say “${k}” (${n + 1} of ${todo.length}): ${(bank.get(k)?.length ?? 0) + todo.slice(0, n).filter((x) => x === k).length + 1}${' '}of ${perLetter} takes …` });
       await new Promise((r) => setTimeout(r, 900)); // time to stop, so the end of one letter is never taken for the next
       if (cancelSeq.current) break;
       setMsg({ t: `say “${k}” now (${n + 1} of ${todo.length}), then stay quiet for a moment` });
@@ -276,11 +300,11 @@ export function SpeakView() {
         </span>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {keys.map((k) => {
-            const n = takes.get(k)?.length ?? 0;
+            const n = bank.get(k)?.length ?? 0;
             const rec = recKey === k;
             return (
-              <div key={k} style={{ width: 62, border: `1px solid ${rec ? 'var(--danger)' : n ? 'var(--line-strong)' : 'var(--fg-dim)'}`, display: 'flex', flexDirection: 'column', alignItems: 'center', padding: 4, gap: 2, opacity: n || rec ? 1 : 0.7 }}>
-                <button onClick={() => void hear(k)} disabled={!n} title={n ? 'hear it' : 'not recorded yet'} style={{ background: 'none', border: 0, color: n ? 'var(--accent)' : 'var(--fg-dim)', font: 'inherit', fontSize: 20, cursor: n ? 'pointer' : 'default' }}>{k}</button>
+              <div key={k} style={{ width: 62, border: `1px solid ${rec ? 'var(--danger)' : sel === k ? 'var(--accent)' : n ? 'var(--line-strong)' : 'var(--fg-dim)'}`, display: 'flex', flexDirection: 'column', alignItems: 'center', padding: 4, gap: 2, opacity: n || rec ? 1 : 0.7 }}>
+                <button onClick={() => { setSel(k); void hear(k); }} disabled={!n} title={n ? 'hear one of its takes, and open its bank below' : 'not recorded yet'} style={{ background: 'none', border: 0, color: n ? 'var(--accent)' : 'var(--fg-dim)', font: 'inherit', fontSize: 20, cursor: n ? 'pointer' : 'default' }}>{k}</button>
                 <span className="label" style={{ fontSize: 10 }}>{n ? `${n} take${n > 1 ? 's' : ''}` : 'none'}</span>
                 <div style={{ display: 'flex', gap: 2 }}>
                   <button onClick={() => void recordLetter(k)} disabled={seq || (!!recKey && !rec)} title={rec ? 'stop and keep' : 'record this letter'} style={{ background: rec ? 'var(--danger)' : 'none', color: rec ? '#000' : 'var(--danger)', border: '1px solid var(--line-strong)', font: 'inherit', fontSize: 11, padding: '0 6px', cursor: 'pointer' }}>{rec ? '■' : '●'}</button>
@@ -292,10 +316,36 @@ export function SpeakView() {
           })}
         </div>
         <div style={row}>
-          {seq ? <Button onClick={stopSeq}>■ Stop recording</Button> : <Button onClick={() => void recordMissing()} disabled={!!recKey}>● Record the missing ones, one after another</Button>}
+          {seq ? <Button onClick={stopSeq}>■ Stop recording</Button> : <Button onClick={() => void recordMissing()} disabled={!!recKey}>● Record every letter, {perLetter} takes each, one after another</Button>}
+          <span className="label">takes each</span>
+          <input type="number" min={1} max={8} value={perLetter} onChange={(e) => setPerLetter(Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 1)))} style={{ ...input, width: 52 }} aria-label="takes of each letter" />
+          <Button small active={shuffle} onClick={() => setShuffle(!shuffle)} title="shuffled: every take of a letter is used once before any comes back. Random: any take, never the same twice in a row">{shuffle ? 'takes: shuffled rounds' : 'takes: random'}</Button>
           <input style={{ ...input, width: 70 }} value={newKey} onChange={(e) => setNewKey(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addKey(); }} placeholder="sh, é…" aria-label="another sound" title="add a sound that is not a single letter (sh, th, ch, é, ñ…)" />
           <Button small onClick={addKey} disabled={!newKey.trim()}>+ add a sound</Button>
         </div>
+        {sel && (
+          <div style={{ border: '1px solid var(--accent)', padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={row}>
+              <b style={{ fontSize: 18, color: 'var(--accent)' }}>{sel}</b>
+              <span className="label">{bank.get(sel)?.length ?? 0} takes in its bank · {takes.get(sel)?.length ?? 0} switched on</span>
+              <Button small onClick={() => void recordLetter(sel)} disabled={seq || (!!recKey && recKey !== sel)}>{recKey === sel ? '■ keep this take' : '● add another take'}</Button>
+              <Button small onClick={() => setSel(null)}>close</Button>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {(bank.get(sel) ?? []).map((id, i) => {
+                const snd = sounds.find((x) => x.id === id);
+                const on = !off.includes(id);
+                return (
+                  <span key={id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid var(--line-strong)', padding: '2px 6px', fontSize: 12, opacity: on ? 1 : 0.45 }}>
+                    <input type="checkbox" checked={on} onChange={() => toggleTake(id)} title="use this take when saying" aria-label={`use take ${i + 1}`} />
+                    <button onClick={async () => { const b = await bufferOf(id); const ctx = await engine.ensure(); if (!b) return; const src = ctx.createBufferSource(); src.buffer = b; src.connect(engine.input ?? ctx.destination); src.start(); }} style={{ background: 'none', color: 'var(--accent)', border: 0, font: 'inherit', cursor: 'pointer' }}>▶ {i + 1} · {snd ? `${Math.round(snd.duration * 1000)} ms` : ''}</button>
+                    <button onClick={() => confirmDeleteSound(id)} title="delete this take" style={{ background: 'none', color: 'var(--fg-dim)', border: 0, font: 'inherit', cursor: 'pointer' }}>x</button>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {msg && <div style={{ color: msg.err ? 'var(--danger)' : 'var(--accent)', fontSize: 12 }}>{msg.t}</div>}
       </Panel>
       <Panel title="Write and say">
