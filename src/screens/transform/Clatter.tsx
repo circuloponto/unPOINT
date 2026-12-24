@@ -25,6 +25,7 @@ import { cleanSpec, defaultSpec, densityFactor, shape } from '../../lib/form';
 import type { Axes, FormSpec } from '../../lib/form';
 import { MouthScore } from './MouthScore';
 import { Harvest } from './Harvest';
+import { PhoneticLibrary } from './PhoneticLibrary';
 import { TextScore, isLetterName } from './TextScore';
 import type { Score } from './MouthScore';
 import type { Feat } from '../../lib/roles';
@@ -2145,6 +2146,7 @@ export function ClatterView() {
             </span>
           </Panel>
           <MouthScore fire={(sc) => void trigger(sc.y, sc)} stopRef={scoreStop} />
+          <PhoneticLibrary addToBank={(bank, ss) => void addFromLibrary(bank, ss)} />
           <Harvest addToBank={(bank, ss) => void addFromLibrary(bank, ss)} />
           <TextScore items={[...banks.P, ...banks.Q]} fire={speak} stopRef={textStop} addLetters={() => void addFromLibrary('P', sounds.filter((x) => isLetterName(x.name) || !!x.vocal?.ipaSymbol))} />
           <Panel title="Constant-Q balance of the mix" aside={<Button small active={cqOn} onClick={() => setCqOn(!cqOn)}>{cqOn ? 'on' : 'off'}</Button>}>
