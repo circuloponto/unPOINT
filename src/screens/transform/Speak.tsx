@@ -68,7 +68,7 @@ export function SpeakView() {
   const [recKey, setRecKey] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
   const [seq, setSeq] = useState(false);
-  const stopRec = useRef<(() => void) | null>(null);
+  const stopRec = useRef<((cancel?: boolean) => void) | null>(null);
   const cancelSeq = useRef(false);
   const nodes = useRef<AudioBufferSourceNode[]>([]);
   const timers = useRef<number[]>([]);
@@ -94,7 +94,10 @@ export function SpeakView() {
     if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
     setPlaying(false);
   };
-  useEffect(() => () => { stopAll(); cancelSeq.current = true; stopRec.current?.(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    cancelSeq.current = false; // a remount must not leave a stale 'cancelled' behind
+    return () => { stopAll(); cancelSeq.current = true; stopRec.current?.(true); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const bufferOf = async (id: string) => {
     const hit = bufs.current.get(id);
@@ -132,7 +135,7 @@ export function SpeakView() {
       let floor = 0, polls = 0, spoke = false, last = 0;
       const t0 = performance.now();
       const finish = () => { window.clearInterval(iv); stopRec.current = null; done(); };
-      stopRec.current = () => { cancelled = cancelSeq.current; finish(); };
+      stopRec.current = (c) => { cancelled = !!c; finish(); };
       const iv = window.setInterval(() => {
         const l = r.level();
         setLevel(l);
@@ -147,7 +150,8 @@ export function SpeakView() {
     });
     const take = await r.stop();
     setRecKey(null); setLevel(0);
-    if (cancelled || !take) return 'cancelled';
+    if (cancelled) return 'cancelled';
+    if (!take) { setMsg({ t: `nothing came in from the microphone for “${k}”: check that the browser is allowed to use it and that the right input is chosen in your system sound settings`, err: true }); return 'nothing'; }
     const buf = await decodeBlob(take.blob);
     const ch = tighten(buf);
     if (!ch) { setMsg({ t: `nothing was heard for “${k}”: check the microphone level and try again`, err: true }); return 'nothing'; }
@@ -155,7 +159,7 @@ export function SpeakView() {
     return 'saved';
   };
   const recordLetter = async (k: string) => {
-    if (recKey) { stopRec.current?.(); return; }
+    if (recKey) { stopRec.current?.(false); return; }
     setMsg({ t: `recording “${k}”: say it, then press ■ (or the letter again)` });
     const r = await recordOne(k, false);
     if (r === 'saved') setMsg({ t: `“${k}” saved. Press the letter to hear it; record again for another take.` });
@@ -178,7 +182,7 @@ export function SpeakView() {
     setSeq(false);
     setMsg({ t: cancelSeq.current ? `stopped after ${n} letters` : `${n} letters recorded` });
   };
-  const stopSeq = () => { cancelSeq.current = true; stopRec.current?.(); };
+  const stopSeq = () => { cancelSeq.current = true; stopRec.current?.(true); };
 
   const addKey = () => {
     const k = [...newKey.trim().toLowerCase()].slice(0, 3).join('');
