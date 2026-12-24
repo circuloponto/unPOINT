@@ -113,6 +113,7 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
   const [longest, setLongest] = useState(500);
   const [loose, setLoose] = useState(8);
   const [rise, setRise] = useState(4);
+  const [blend, setBlend] = useState(0);
   // a voice to say the words the recordings cannot (it can be heard but not captured: the browser does not hand that audio over)
   const [fill, setFill] = useState(true);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -222,7 +223,7 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
           if (!it) missing.add(g.toLowerCase());
           const dur = it ? it.buf.duration : 0.12;
           ev.push({ t, item: it, y: cap ? 0.05 : 0.3, semis: 0, ch: g });
-          const base = own ? Math.min(dur, longest / 1000) * 0.85 : step / 1000;
+          const base = (own ? Math.min(dur, longest / 1000) * 0.85 : step / 1000) * (1 - blend / 100);
           t += Math.max(0.03, (base * (1 + ((Math.random() * 2 - 1) * loose) / 100)) / sp);
         });
         if (!whole && lexOn) words.current.set(wk, used);
@@ -419,6 +420,7 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
         <Button small onClick={() => { words.current.clear(); setMsg('the words are forgotten'); }}>Forget the words</Button>
       </div>
       {lexOn && <Slider label="Drift: chance a letter of a known word takes another take" value={drift} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setDrift} />}
+      <Slider label="Blend: letters overlap, so a word runs together" value={blend} min={0} max={80} step={1} format={(v) => `${v}%`} onChange={setBlend} />
       <Slider label="How far a question rises" value={rise} min={0} max={12} step={0.5} format={(v) => `+${v} st`} onChange={setRise} />
       <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
         Name each recording after its letter: a, b, c… Several takes can be a_2, a_3, or sounds that share a letter are used in turn. A vocal gesture with an IPA symbol is found by that symbol. A sound named like a whole word (hello) is played whole when the word appears. Letters with no sound are rests. A comma is a short soft gap, a full stop a firm one, a question rises, an exclamation is louder, an ellipsis trails away and a capital is stressed. Each sound goes through Clatter's own settings (space, effects, noise), so the voice can be bent as much as you like.
