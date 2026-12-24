@@ -18,7 +18,7 @@ import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
 
 const KEY = 'unpoint.couvee.v1';
-interface CViz { f: number[]; pk: Float32Array; n: Partial<Record<CKey, number>>; mode: string; rn: number; done: boolean; c: number; t: number }
+interface CViz { src?: number; pl?: boolean; f: number[]; pk: Float32Array; n: Partial<Record<CKey, number>>; mode: string; rn: number; done: boolean; c: number; t: number }
 const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
 const sg = (x: number, d: number) => (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toFixed(d);
 const pc = (x: number) => `${Math.round(x * 100)} %`;
@@ -134,11 +134,12 @@ export function CouveeView() {
         const t = performance.now();
         if (t - lastLive.current > 80) { lastLive.current = t; setLive(m.n); }
       };
+      n.onprocessorerror = () => say('The Couvée audio engine hit an error and stopped. Reload the page.', true);
       n.connect(engine.input ?? ctx.destination);
       node.current = n;
       n.port.postMessage({ t: 'state', s: SR.current });
       setReady(true);
-    })();
+    })().catch((err) => say(`Couvée could not start its audio: ${err instanceof Error ? err.message : String(err)}`, true));
     return () => {
       dead = true;
       closeMic();
@@ -489,6 +490,9 @@ export function CouveeView() {
                 onPointerDown={(e) => { mark(); drag.current = true; e.currentTarget.setPointerCapture(e.pointerId); toPad(e); }}
                 onPointerMove={(e) => drag.current && toPad(e)} onPointerUp={() => { drag.current = false; }} onPointerCancel={() => { drag.current = false; }} onKeyDown={padKey}
                 style={{ width: '100%', height: 'auto', aspectRatio: `${W} / ${H}`, border: '1px solid var(--line-strong)', touchAction: 'none', cursor: 'crosshair' }} />
+              <div style={{ fontSize: 12 }}>
+                {!ready ? 'starting the audio engine…' : V.current ? `${V.current.src ? `${V.current.src.toFixed(1)} s of sound in the engine` : 'no sound in the engine yet: select one in the library or open a file'} · ${playing || mode === 'live' ? `${Math.floor((V.current.f.length) / 7)} grains sounding` : 'stopped'}` : 'waiting for the engine…'}
+              </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <Button small active={S.hold} onClick={() => edit((d) => { d.hold = !d.hold; })} title="stop listening and keep cutting from the last few seconds">{S.hold ? 'Holding sound' : 'Hold sound'}</Button>
                 <Button small active={S.lock} onClick={() => edit((d) => { d.lock = !d.lock; })} title="births snap to musical notes, so a fast birth rate plays a pitch">Birth plays notes</Button>

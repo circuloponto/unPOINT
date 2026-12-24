@@ -154,11 +154,12 @@ function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
         const t = performance.now();
         if (t - lastLive.current > 80) { lastLive.current = t; setLive(m.n); }
       };
+      n.onprocessorerror = () => say('The Swarm audio engine hit an error and stopped. Reload the page.', true);
       n.connect(engine.input ?? ctx.destination);
       node.current = n;
       n.port.postMessage({ t: 'state', s: SR.current });
       setReady(true);
-    })();
+    })().catch((err) => say(`Swarm could not start its audio: ${err instanceof Error ? err.message : String(err)}`, true));
     return () => {
       dead = true;
       closeMic();

@@ -18,7 +18,7 @@ registerProcessor('${name}', class extends AudioWorkletProcessor {
   process(i, o) { ${process} }
 });
 `;
-const simple = 'const a = i[0], b = o[0]; this.e.process(a[0], a[1], b[0], b[1] || b[0], b[0].length); this.c += b[0].length; if (this.c >= 1600) { this.c = 0; this.port.postMessage(this.e.viz()); } return true;';
+const simple = 'const a = i[0], b = o[0]; this.e.process(a[0], a[1], b[0], b[1] || b[0], b[0].length); this.c += b[0].length; if (this.c >= 1600) { this.c = 0; const m = this.e.viz(); m.src = this.e.src ? this.e.src[0].length / (this.e.rate * sampleRate) : 0; m.pl = this.e.playing; this.port.postMessage(m); } return true;';
 
 export const COUVEE_WORKLET = wrap('couvee', couveeSrc, simple);
 export const SWARM_WORKLET = wrap('swarm-processor', swarmSrc, 'return this.e.process(i, o);');
