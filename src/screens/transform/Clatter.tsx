@@ -24,6 +24,7 @@ import { FormPanel } from '../../components/FormPanel';
 import { cleanSpec, defaultSpec, densityFactor, shape } from '../../lib/form';
 import type { Axes, FormSpec } from '../../lib/form';
 import { MouthScore } from './MouthScore';
+import { TextScore, isLetterName } from './TextScore';
 import type { Score } from './MouthScore';
 import type { Feat } from '../../lib/roles';
 import { makeZip } from '../../lib/zip';
@@ -1253,6 +1254,7 @@ export function ClatterView() {
   const live = useRef(new Set<AudioBufferSourceNode>());
   const evSeq = useRef(0);
   const scoreStop = useRef<(() => void) | null>(null);
+  const textStop = useRef<(() => void) | null>(null);
   const jTimers = useRef<number[]>([]);
   /** what Memory mode remembers: every event so far, counted, with the ones that can still return */
   const mem = useRef<{ n: number; hist: { plan: Plan; n: number; done: boolean }[] }>({ n: 0, hist: [] });
@@ -1586,6 +1588,15 @@ export function ClatterView() {
   };
 
   /** the sound that answers a journey in the far field: a relative of the first (same family if there is one), starting far away where the journey ended */
+  /** the text score says one letter: a chosen sound, whole (or its first part), at a loudness and pitch the text decides, through Clatter's own space and effects */
+  const speak = (item: Item, o: { y: number; semis: number; maxDur: number }) => {
+    const p = draw(o.y, { item, semis: o.semis });
+    if (!p) return;
+    const total = item.buf.duration;
+    const span = o.maxDur > 0 ? Math.min(total, o.maxDur * p.rate) : total;
+    const dur = span / p.rate;
+    void trigger(o.y, undefined, { ...p, off: 0, span, dur, sliced: false, fadeIn: 0.002, fadeOut: Math.min(0.04, dur / 3) });
+  };
   const follow = (pp: Plan) => {
     const l = L.current;
     const kin = pp.item.familyId ? [...l.banks.P, ...l.banks.Q].filter((i) => i.familyId === pp.item.familyId && i.sourceId !== pp.item.sourceId) : [];
@@ -1625,6 +1636,7 @@ export function ClatterView() {
     live.current.clear();
     act.current = [];
     scoreStop.current?.();
+    textStop.current?.();
     formStop.current?.();
     jTimers.current.forEach((t) => window.clearTimeout(t));
     jTimers.current = [];
@@ -2131,6 +2143,7 @@ export function ClatterView() {
             </span>
           </Panel>
           <MouthScore fire={(sc) => void trigger(sc.y, sc)} stopRef={scoreStop} />
+          <TextScore items={[...banks.P, ...banks.Q]} fire={speak} stopRef={textStop} addLetters={() => void addFromLibrary('P', sounds.filter((x) => isLetterName(x.name) || !!x.vocal?.ipaSymbol))} />
           <Panel title="Constant-Q balance of the mix" aside={<Button small active={cqOn} onClick={() => setCqOn(!cqOn)}>{cqOn ? 'on' : 'off'}</Button>}>
             <Slider label="Amount" value={Math.round(cqAmt * 100)} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => setCqAmt(v / 100)} />
             <Slider label="Most it may change one band" value={cqMax} min={1} max={18} step={0.5} format={(v) => `±${v} dB`} onChange={setCqMax} />
