@@ -513,7 +513,6 @@ function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
       <span style={{ fontSize: 12, textAlign: 'right' }}>{fmt}</span>
     </div>
   );
-  const head = S.heads[Math.min(sel, S.heads.length - 1)];
   const spdS = secsOf(grp.spd);
 
   return (
@@ -567,7 +566,17 @@ function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
           <Panel title="Loops (after Givre)" foldKey="swarm-loops" fold>{section('loop')}</Panel>
           <Panel title="Grain heads (after Essaim)" foldKey="swarm-grain" fold aside={<span style={{ display: 'flex', gap: 6 }}><Button small onClick={addHead} disabled={S.heads.length > 15}>Add head</Button><Button small onClick={delHead} disabled={S.heads.length < 2}>Remove head</Button></span>}>
             {section('grain')}
-            {small(`Gain of head ${Math.min(sel, S.heads.length - 1) + 1}`, head.g, -36, 6, 0.5, `${sg(head.g, 1)} dB`, (v) => edit((d) => { d.heads[Math.min(sel, d.heads.length - 1)].g = v; }, false))}
+            <div style={{ borderTop: '1px solid var(--line-strong)', marginTop: 6, paddingTop: 6 }}>
+              <span className="label">Gain of each head (click a number to select the head)</span>
+              {S.heads.map((h, i) => (
+                <div key={i} style={{ display: 'grid', gridTemplateColumns: '28px minmax(0,1fr) 78px', gap: 8, alignItems: 'center', minHeight: 28 }}>
+                  <button onClick={() => setSel(i)} title="select this head" style={{ width: 24, height: 24, borderRadius: '50%', border: i === sel ? '2px solid #f6eedd' : '2px solid transparent', background: '#ff7d54', color: '#2b0e05', font: 'inherit', fontSize: 11, fontWeight: 700, cursor: 'pointer', padding: 0 }}>{i + 1}</button>
+                  <input type="range" min={-36} max={6} step={0.5} value={h.g} style={{ accentColor: '#ff7d54' }} aria-label={`Gain of head ${i + 1}`}
+                    onPointerDown={() => mark()} onChange={(e) => edit((d) => { d.heads[i].g = +e.target.value; }, false)} onDoubleClick={() => edit((d) => { d.heads[i].g = 0; })} />
+                  <span style={{ fontSize: 12, textAlign: 'right' }}>{sg(h.g, 1)} dB</span>
+                </div>
+              ))}
+            </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 6 }}>
               <Button small active={S.follow} onClick={() => edit((d) => { d.follow = !d.follow; })} title="heads sit inside the selection, so scrubbing the selection sweeps them across the sound">{S.follow ? 'heads ride the selection' : 'heads fixed on the whole sound'}</Button>
               <Button small active={S.poly} onClick={() => edit((d) => { d.poly = !d.poly; })} title="each head wanders on its own, or all of them move together">{S.poly ? 'each head agitated on its own' : 'heads agitated together'}</Button>
