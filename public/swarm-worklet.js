@@ -101,7 +101,7 @@ class SwarmProcessor extends AudioWorkletProcessor {
   setState(s) {
     this.s = s;
     while (this.vs.length < s.heads.length) {
-      const v = { ag: {}, n: {}, wait: Math.floor(Math.random() * 0.05 * this.sr), gr: Array.from({ length: 24 }, () => (() => ({ on: false, pos: 0, i: 0, L: 1, a: 0, b: 0, env: 0 }))), ratio: 1, gl: 0, gr_: 0, tl: 0, tr: 0, semi: 0 };
+      const v = { ag: {}, n: {}, wait: Math.floor(Math.random() * 0.05 * this.sr), gr: Array.from({ length: 24 }, () => ({ on: false, pos: 0, i: 0, L: 1, a: 0, b: 0, env: 0 })), ratio: 1, gl: 0, gr_: 0, tl: 0, tr: 0, semi: 0 };
       for (const k of GRAIN_KEYS) v.ag[k] = newAg();
       this.vs.push(v);
     }
