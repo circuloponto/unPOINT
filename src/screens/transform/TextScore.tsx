@@ -29,6 +29,64 @@ const SEG = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new (Intl as un
 const graphemes = (s: string): string[] => (SEG ? [...SEG.segment(s)].map((x) => x.segment) : Array.from(s));
 const ALPHABET = 'abcdefghijklmnopqrstuvwxyz';
 
+/**
+ * A grammar writes the text. One rule per line: NAME -> choice | choice | choice. A choice is a row of symbols; a symbol that
+ * is a rule name is replaced by one of that rule's choices, anything else is written as it is. (3) at the end of a choice
+ * is its weight, {1,3} after a symbol repeats it one to three times, _ is a space and _nl a new line. Lines starting with #
+ * are notes. The rule START (or the first rule) is where writing begins.
+ */
+export const GRAMMAR_EXAMPLE = `# a made-up language: syllables, words, phrases
+START -> PHRASE{2,4}
+PHRASE -> WORD{1,3} PUNCT _
+WORD -> SYL{1,3} _
+SYL -> CONS VOW (3) | CONS VOW CONS | VOW
+CONS -> k | t | p | m | n | r | s (2)
+VOW -> a | e | i | o | u
+PUNCT -> . (3) | , (2) | ? | !`;
+interface GAlt { w: number; syms: { s: string; min: number; max: number }[] }
+export function parseGrammar(src: string): { rules: Map<string, GAlt[]>; first: string; error: string | null } {
+  const rules = new Map<string, GAlt[]>();
+  let first = '';
+  let error: string | null = null;
+  src.split('\n').forEach((raw, ln) => {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || error) return;
+    const m = line.match(/^([A-Za-z]\w*)\s*->\s*(.+)$/);
+    if (!m) { error = `line ${ln + 1}: write it as NAME -> choice | choice`; return; }
+    const alts: GAlt[] = [];
+    for (const part of m[2].split('|')) {
+      const toks = part.trim().split(/\s+/).filter(Boolean);
+      let w = 1;
+      const wm = toks.length ? toks[toks.length - 1].match(/^\((\d+(?:\.\d+)?)\)$/) : null;
+      if (wm) { w = Math.max(0, parseFloat(wm[1])); toks.pop(); }
+      if (!toks.length) { error = `line ${ln + 1}: a choice is empty`; return; }
+      alts.push({ w, syms: toks.map((t) => { const q = t.match(/^(.*?)(?:\{(\d+)(?:,(\d+))?\})?$/); const s2 = q?.[1] || t; const a = q?.[2] ? parseInt(q[2], 10) : 1; const b = q?.[3] ? parseInt(q[3], 10) : a; return { s: s2, min: Math.min(a, b), max: Math.max(a, b) }; }) });
+    }
+    rules.set(m[1], [...(rules.get(m[1]) ?? []), ...alts]);
+    if (!first) first = m[1];
+  });
+  if (!error && !rules.size) error = 'write at least one rule';
+  return { rules, first: rules.has('START') ? 'START' : first, error };
+}
+export function expandGrammar(src: string): { text: string; error: string | null } {
+  const g = parseGrammar(src);
+  if (g.error) return { text: '', error: g.error };
+  const out: string[] = [];
+  let len = 0;
+  const go = (sym: string, depth: number) => {
+    if (len > 800 || depth > 14) return;
+    const alts = g.rules.get(sym);
+    if (!alts) { const t = sym === '_' ? ' ' : sym === '_nl' ? '\n' : sym; out.push(t); len += t.length; return; }
+    const tot = alts.reduce((a, b) => a + b.w, 0);
+    let r = Math.random() * (tot || 1);
+    let alt = alts[alts.length - 1];
+    for (const a of alts) { r -= a.w; if (r <= 0) { alt = a; break; } }
+    for (const q of alt.syms) { const n = q.min + Math.floor(Math.random() * (q.max - q.min + 1)); for (let i = 0; i < n; i++) go(q.s, depth + 1); }
+  };
+  go(g.first, 0);
+  return { text: out.join('').replace(/[ \t]+([.,!?…;:])/g, '$1').trim(), error: null };
+}
+
 export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters }: {
   items: T[];
   fire: (item: T, o: { y: number; semis: number; maxDur: number }) => void;
@@ -38,6 +96,11 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
   const sounds = useApp((s) => s.sounds);
   const selectedId = useApp((s) => s.selectedId);
   const [text, setText] = useState('Hello, who is there? Nobody… and then a sudden knock!');
+  const [mode, setMode] = useState<'text' | 'grammar'>('text');
+  const [grammar, setGrammar] = useState(GRAMMAR_EXAMPLE);
+  const [preview, setPreview] = useState('');
+  const [lexOn, setLexOn] = useState(true);
+  const [drift, setDrift] = useState(15);
   const [loop, setLoop] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
@@ -55,6 +118,7 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
   const [found, setFound] = useState<{ t0: number; t1: number }[] | null>(null);
   const [busy, setBusy] = useState(false);
   const timers = useRef<number[]>([]);
+  const words = useRef(new Map<string, (T | null)[]>());
   const bag = useRef(new Map<string, { order: number[]; at: number }>());
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -84,7 +148,7 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
   };
 
   /** the text as a list of sounds with times */
-  const score = (): { ev: Ev<T>[]; end: number; missing: string[] } => {
+  const score = (src: string): { ev: Ev<T>[]; end: number; missing: string[] } => {
     const ev: Ev<T>[] = [];
     const missing = new Set<string>();
     const sp = Math.max(0.1, speed);
@@ -100,19 +164,29 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
       else if (mark === ',') stress(from0, 1, 0.1);
       from0 = ev.length;
     };
-    for (const m of text.match(/[\p{L}\p{M}]+|\s+|[^\p{L}\p{M}\s]+/gu) ?? []) {
+    for (const m of src.match(/[\p{L}\p{M}]+|\s+|[^\p{L}\p{M}\s]+/gu) ?? []) {
       if (/^[\p{L}\p{M}]/u.test(m)) {
         const whole = m.length > 1 ? pick(m.toLowerCase()) : null;
         const parts = whole ? [m] : graphemes(m);
-        for (const g of parts) {
-          const it = whole ?? pick(g.toLowerCase()) ?? pick(g);
+        // the same word comes back as the same takes (a few drift to another take each time, so words slowly change)
+        const wk = m.toLowerCase();
+        const known = !whole && lexOn ? words.current.get(wk) : undefined;
+        const used: (T | null)[] = [];
+        parts.forEach((g, gi) => {
+          let it: T | null = whole;
+          if (!it) {
+            const old = known?.[gi];
+            it = old && itemsRef.current.includes(old) && Math.random() * 100 >= drift ? old : pick(g.toLowerCase()) ?? pick(g);
+          }
+          used.push(it);
           const cap = g !== g.toLowerCase() && g === g.toUpperCase();
           if (!it) missing.add(g.toLowerCase());
           const dur = it ? it.buf.duration : 0.12;
           ev.push({ t, item: it, y: cap ? 0.05 : 0.3, semis: 0, ch: g });
           const base = own ? Math.min(dur, longest / 1000) * 0.85 : step / 1000;
           t += Math.max(0.03, (base * (1 + ((Math.random() * 2 - 1) * loose) / 100)) / sp);
-        }
+        });
+        if (!whole && lexOn) words.current.set(wk, used);
       } else if (/^\s/.test(m)) {
         const nl = (m.match(/\n/g) ?? []).length;
         t += gap(nl ? wordGap * (2 + nl) : wordGap);
@@ -145,7 +219,14 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
     setMsg(null);
     setPlaying(true);
     const round = () => {
-      const { ev, end, missing } = score();
+      let src = text;
+      if (mode === 'grammar') {
+        const g = expandGrammar(grammar);
+        if (g.error) { setMsg(`grammar: ${g.error}`); setPlaying(false); return; }
+        src = g.text;
+        setPreview(src);
+      }
+      const { ev, end, missing } = score(src);
       if (missing.length) setMsg(`no sound for: ${missing.join(' ')}`);
       ev.forEach((e) => {
         if (!e.item) return;
@@ -197,8 +278,25 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
 
   return (
     <Panel title="Text score: speak with your recordings" foldKey="clatter-text" fold aside={<span className="label">{letterCount} letters · {wordCount} words in the banks</span>}>
-      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} spellCheck={false} aria-label="text to say"
-        style={{ width: '100%', background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: 8, font: 'inherit', fontSize: 13, resize: 'vertical' }} />
+      <div style={{ display: 'flex', gap: 6 }}>
+        <Button small active={mode === 'text'} onClick={() => setMode('text')}>write the text</Button>
+        <Button small active={mode === 'grammar'} onClick={() => setMode('grammar')}>a grammar writes it</Button>
+      </div>
+      {mode === 'text' ? (
+        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} spellCheck={false} aria-label="text to say"
+          style={{ width: '100%', background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: 8, font: 'inherit', fontSize: 13, resize: 'vertical' }} />
+      ) : (
+        <>
+          <textarea value={grammar} onChange={(e) => setGrammar(e.target.value)} rows={9} spellCheck={false} aria-label="grammar"
+            style={{ width: '100%', background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: 8, font: 'ui-monospace, Menlo, monospace', fontSize: 12, resize: 'vertical' }} />
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Button small onClick={() => { const g = expandGrammar(grammar); setPreview(g.error ? `grammar: ${g.error}` : g.text); }} title="write one text from the grammar, without saying it">Write one now</Button>
+            <Button small onClick={() => setGrammar(GRAMMAR_EXAMPLE)}>Reset the example</Button>
+          </div>
+          <div style={{ fontSize: 12, minHeight: 18, color: 'var(--fg-dim)', whiteSpace: 'pre-wrap' }}>{preview ? `last text: ${preview}` : 'each pass writes a new text from the rules'}</div>
+          <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>One rule per line: NAME -&gt; choice | choice. A symbol that is a rule name is replaced by one of its choices; anything else is written as it is, and then said letter by letter (so k, t, m make syllables, and ka, ta are spelled). (3) at the end of a choice is its weight, {'{1,3}'} after a symbol repeats it one to three times, _ is a space, _nl a new line, # starts a note. START is where writing begins. A rule can use words you recorded as whole sounds, and punctuation shapes the delivery as it does in typed text.</span>
+        </>
+      )}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <Button active={playing} onClick={() => (playing ? stop() : start())}>{playing ? '■ Stop' : '▶ Say it'}</Button>
         <Button small active={loop} onClick={() => setLoop(!loop)} title="say the text again and again (each pass picks other takes)">{loop ? 'looping' : 'say once'}</Button>
@@ -213,6 +311,11 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
       <Slider label="Gap between words (punctuation scales from this)" value={wordGap} min={40} max={1200} step={10} format={(v) => `${v} ms`} onChange={setWordGap} />
       <Slider label="Longest a letter may sound (0 = whole)" value={longest} min={0} max={3000} step={10} format={(v) => (v === 0 ? 'whole' : `${v} ms`)} onChange={setLongest} />
       <Slider label="Looseness of the timing" value={loose} min={0} max={50} step={1} format={(v) => `${v}%`} onChange={setLoose} />
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <Button small active={lexOn} onClick={() => setLexOn(!lexOn)} title="a word that comes back is said with the same takes, so words become recognisable">{lexOn ? 'words keep their takes' : 'every word freshly drawn'}</Button>
+        <Button small onClick={() => { words.current.clear(); setMsg('the words are forgotten'); }}>Forget the words</Button>
+      </div>
+      {lexOn && <Slider label="Drift: chance a letter of a known word takes another take" value={drift} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setDrift} />}
       <Slider label="How far a question rises" value={rise} min={0} max={12} step={0.5} format={(v) => `+${v} st`} onChange={setRise} />
       <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
         Name each recording after its letter: a, b, c… Several takes can be a_2, a_3, or sounds that share a letter are used in turn. A vocal gesture with an IPA symbol is found by that symbol. A sound named like a whole word (hello) is played whole when the word appears. Letters with no sound are rests. A comma is a short soft gap, a full stop a firm one, a question rises, an exclamation is louder, an ellipsis trails away and a capital is stressed. Each sound goes through Clatter's own settings (space, effects, noise), so the voice can be bent as much as you like.
