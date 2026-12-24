@@ -9,7 +9,7 @@
  * constructor; the render loop allocates nothing except the picture sent to the page about 30 times a second.
  *
  * Messages in: set (all values, in physical units, from src/dsp/void/void-state.ts), run, mute, cut, scope, freeze,
- * release, fzlevel, fzget, kill. Messages out: viz (meters, scope, freeze position), fz (the frozen loop, on request).
+ * release, fzlevel, fzget, jack (a cable plugged into or pulled out of a matrix cell), touch (a finger on a jack tip), kill. Messages out: viz (meters, scope, freeze position), fz (the frozen loop, on request).
  */
 const VN = 8;
 const DMAX = 1 << 17;
@@ -44,6 +44,9 @@ class VoidEngine {
     this.ph = f(); this.car = f(); this.apy = f(); this.ap = new Float64Array(VN * 4); this.crk = f();
     this.waT = f(); this.waC = f(); this.wbT = f(); this.wbC = f(); this.wcnt = f(); this.wk = f();
     this.dr = f(); this.drC = f();
+    // cables: contact bounce per matrix cell, and per channel the pop (a coupling capacitor charging) and mains hum
+    this.jk = new Int32Array(64); this.jkNext = new Int32Array(64); this.jkSt = new Uint8Array(64); this.jkAmt = new Float64Array(64); this.jkFinal = new Float64Array(64); this.jkN = 0;
+    this.pop = f(); this.hum = f(); this.humA = f(); this.humPh = 0; this.humHz = 50;
     this.buf = Array.from({ length: VN }, () => new Float32Array(DMAX));
     this.wi = 0;
 
@@ -69,6 +72,7 @@ class VoidEngine {
     this.mdamp = 1 - Math.exp((-2 * Math.PI * 4500) / sr);
     this.cdamp = 1 - Math.exp((-2 * Math.PI * 7000) / sr);
     this.runUp = tc(0.4); this.runDn = tc(0.05); this.muteK = tc(0.01); this.cutDn = tc(0.004); this.cutUp = tc(0.08);
+    this.popK = Math.exp(-1 / (0.03 * sr)); this.humK = Math.exp(-1 / (0.09 * sr));
     this.fzK = tc(0.02); this.limRel = tc(0.15); this.cAtt = tc(0.005); this.cRel = tc(0.15);
 
     // run, mute, cut
@@ -125,6 +129,19 @@ class VoidEngine {
       case 'release': this.fzT = 0; this.fzPending = 0; break;
       case 'fzlevel': this.fzLevel = num(d.v, 0, 2, this.fzLevel); break;
       case 'fzget': this.sendFrozen(); break;
+      case 'jack': { // plugging or pulling a cable: the contacts bounce, the capacitor pops, sometimes the tip hums
+        const k = num(d.k, 0, 63, -1) | 0, amt = num(d.amt, -2, 2, 0);
+        if (k < 0) break;
+        const i = k & 7, sr = this.sr, plug = !!d.plug, u = () => this.rnd() * 0.5 + 0.5;
+        if (this.jk[k] === 0) this.jkN++;
+        this.jk[k] = Math.round(sr * (plug ? 0.015 + u() * 0.05 : 0.005 + u() * 0.03));
+        this.jkNext[k] = 1; this.jkSt[k] = plug ? 0 : 1; this.jkAmt[k] = plug ? amt : this.mC[k] || amt; this.jkFinal[k] = plug ? amt : 0;
+        this.pop[i] += (this.rnd() < 0 ? -1 : 1) * (plug ? 0.35 + u() * 0.6 : 0.2 + u() * 0.4);
+        if (u() < (plug ? 0.6 : 0.3)) { this.hum[i] = 1; this.humA[i] = 0.15 + u() * 0.35; }
+        break;
+      }
+      case 'touch': { const i = num(d.i, 0, 7, -1) | 0; if (i >= 0) { this.hum[i] = 1; this.humA[i] = 0.4; this.pop[i] += this.rnd() * 0.3; } break; }
+      case 'hz': this.humHz = d.v === 60 ? 60 : 50; break;
       case 'kill': this.dead = true; break;
     }
   }
@@ -152,6 +169,7 @@ class VoidEngine {
   /** clears what circulates inside the channels: filters, delays, combs, envelopes */
   flushCh() {
     for (let i = 0; i < VN; i++) {
+      this.pop[i] = this.hum[i] = 0;
       this.s[i] = this.sN[i] = this.ic1[i] = this.ic2[i] = this.dcx[i] = this.dcy[i] = this.bw[i] = this.env[i] = this.damp[i] = this.apy[i] = this.crk[i] = 0;
       this.buf[i].fill(0);
     }
@@ -230,6 +248,18 @@ class VoidEngine {
     for (let n = 0; n < len; n++) {
       // ---- smoothing of every value
       for (let k = 0; k < 64; k++) mC[k] += (mT[k] - mC[k]) * sm;
+      if (this.jkN > 0) for (let k = 0; k < 64; k++) { // cables in motion: the connection snaps on and off, unsmoothed
+        if (this.jk[k] === 0) continue;
+        if (--this.jkNext[k] <= 0) {
+          this.jkSt[k] ^= 1;
+          this.jkNext[k] = 8 + ((this.rnd() * 0.5 + 0.5) * sr * 0.004) | 0;
+          mC[k] = mT[k] = this.jkSt[k] ? this.jkAmt[k] : 0;
+          this.pop[k & 7] += this.rnd() * 0.12; // every contact is a small crackle
+        }
+        if (--this.jk[k] === 0) { mC[k] = mT[k] = this.jkFinal[k]; this.jkN--; }
+      }
+      this.humPh += this.humHz / sr; if (this.humPh >= 1) this.humPh -= 1;
+      const buzz = Math.tanh(3 * Math.sin(TWO_PI * this.humPh)) + 0.3 * Math.sin(TWO_PI * 3 * this.humPh);
       for (let i = 0; i < VN; i++) {
         this.gC[i] += (this.gT[i] - this.gC[i]) * sm;
         this.fC[i] += (this.fT[i] - this.fC[i]) * (i === 2 ? this.smSlow : sm); // the Memory's time slides like tape
@@ -254,6 +284,8 @@ class VoidEngine {
         let x = 0;
         for (let j = 0; j < VN; j++) x += mC[j * 8 + i] * s[j];
         x = x * cut + this.rnd() * this.nf[i] + this.leak[i];
+        if (this.pop[i] !== 0) { x += this.pop[i]; this.pop[i] *= this.popK; if (this.pop[i] < 1e-6 && this.pop[i] > -1e-6) this.pop[i] = 0; }
+        if (this.hum[i] > 0) { x += buzz * this.humA[i] * this.hum[i]; this.hum[i] *= this.humK; if (this.hum[i] < 1e-4) this.hum[i] = 0; }
 
         const dri = this.drC[i] * ins;
         const g = this.gC[i] * (1 + dri * 0.15), r = this.rC[i], d = this.dC[i], md = this.mdC[i], rt = this.rtC[i];

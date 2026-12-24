@@ -89,6 +89,8 @@ export function VoidView() {
   const [xy, setXy] = useState<[MacKey, MacKey]>(['cpl', 'fb']);
   const [midi, setMidi] = useState(false);
   const [hover, setHover] = useState<number | null>(null);
+  const [jack, setJack] = useState(() => localStorage.getItem('unpoint.void.jack') !== 'off');
+  const parked = useRef<number[]>(Array<number>(64).fill(0.5));
 
   const node = useRef<AudioWorkletNode | null>(null);
   const an = useRef<AnalyserNode | null>(null);
@@ -263,6 +265,13 @@ export function VoidView() {
   };
   const mDrag = useRef<{ k: number; y: number; v: number; moved: boolean } | null>(null);
   const setCell = (k: number, v: number) => edit((d) => { d.m[k] = clamp(v, -1, 1); });
+  /** jack mode: a click plugs a cable into the cell (at the amount it had) or pulls it out, with bounce, pop and maybe hum */
+  const plug = (k: number) => {
+    const was = SR.current.m[k], on = Math.abs(was) < 0.001;
+    if (!on) parked.current[k] = was;
+    setCell(k, on ? parked.current[k] : 0);
+    post({ t: 'jack', k, plug: on, amt: on ? toEngine(SR.current).m[k] : 0 });
+  };
 
   // ---------------------------------------------------------------- drawing, about 60 times a second
   useEffect(() => {
@@ -494,17 +503,20 @@ export function VoidView() {
                   const sign = d.v < 0 ? -1 : 1;
                   setCell(d.k, sign * clamp(Math.abs(d.v) + dy / (e.shiftKey ? 600 : 150), 0, 1));
                 }}
-                onPointerUp={() => { const d = mDrag.current; mDrag.current = null; if (d && !d.moved && Math.abs(d.v) < 0.001) setCell(d.k, 0.3); }}
+                onPointerUp={() => { const d = mDrag.current; mDrag.current = null; if (!d || d.moved) return; if (jack) plug(d.k); else if (Math.abs(d.v) < 0.001) setCell(d.k, 0.3); }}
                 onPointerLeave={() => { if (!mDrag.current) setHover(null); }}
-                onDoubleClick={(e) => { const k = cellAt(e); if (k !== null) setCell(k, 0); }}
+                onDoubleClick={(e) => { if (jack) return; const k = cellAt(e); if (k !== null) setCell(k, 0); }}
                 onContextMenu={(e) => { e.preventDefault(); const k = cellAt(e); if (k !== null) setCell(k, -S.m[k]); }}
                 onWheel={(e) => { const k = cellAt(e); if (k === null) return; const sign = S.m[k] < 0 ? -1 : 1; setCell(k, sign * clamp(Math.abs(S.m[k]) - Math.sign(e.deltaY) * 0.01, 0, 1)); }} />
               <span className="label" style={{ textTransform: 'none', letterSpacing: 0, maxWidth: MX + CS * 8, lineHeight: 1.4 }}>
                 {hk !== null
                   ? `${(hk >> 3) + 1} ${NAMES[hk >> 3]} → ${(hk & 7) + 1} ${NAMES[hk & 7]}: ${hv === 0 ? 'off' : `${hv > 0 ? '+' : '−'}${Math.round(Math.abs(hv) * 100)} %`}`
-                  : 'Drag a cell up or down to connect (shift: fine). Click an empty cell for 30 %. Right-click or shift-click flips polarity (green +, orange −). Double-click clears. The bright square is what flows through it now.'}
+                  : jack
+                    ? 'Click a cell to plug or pull a cable: it clicks, pops and sometimes hums. Drag up or down to set how much it sends (shift: fine). Right-click or shift-click flips polarity (green +, orange −). The bright square is what flows through it now.'
+                    : 'Drag a cell up or down to connect (shift: fine). Click an empty cell for 30 %. Right-click or shift-click flips polarity (green +, orange −). Double-click clears. The bright square is what flows through it now.'}
               </span>
               <div style={{ display: 'flex', gap: 6 }}>
+                <Button small active={jack} onClick={() => { const n = !jack; setJack(n); localStorage.setItem('unpoint.void.jack', n ? 'on' : 'off'); }} title="on: a click on a cell plugs or pulls a cable, with contact bounce, a pop and sometimes mains hum. off: connections fade in and out silently">{jack ? 'cables: jacks (click and pop)' : 'cables: silent'}</Button>
                 <Button small onClick={() => edit((d) => { d.m = d.m.map(() => 0); })} title="every connection off: the network falls silent">Clear matrix</Button>
                 <Button small onClick={() => glideTo(base(), 1.5)} title="no connections, macros in the middle, master low">Safe state</Button>
               </div>
@@ -555,6 +567,7 @@ export function VoidView() {
               <Button small active={ch.mute} onClick={() => flag(sel, 'mute')}>mute</Button>
               <Button small active={ch.solo} onClick={() => flag(sel, 'solo')}>solo</Button>
               <Button small onClick={() => edit((d) => { for (let j = 0; j < 8; j++) { d.m[sel * 8 + j] = 0; d.m[j * 8 + sel] = 0; } })}>clear its connections</Button>
+              <Button small onClick={() => post({ t: 'touch', i: sel })} title="a finger on the tip of a cable going into this channel: a burst of mains hum and a crackle">touch the jack tip</Button>
             </div>
           </Panel>
 
