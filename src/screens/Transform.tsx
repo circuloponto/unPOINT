@@ -337,7 +337,16 @@ export function Transform() {
       <ScreenFrame
         title="Transform"
         subtitle="select a sound in the library"
-        main={<div className="placeholder">pick a sound from the library to put on the deck</div>}
+        main={
+          <>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <Button primary onClick={() => useApp.getState().setView('speak')} title="record the sound of each letter, write a text, and the letters are assembled into the written words">Speak: letters → words →</Button>
+              <span className="label">needs no sound from the library</span>
+            </div>
+            <div className="placeholder">pick a sound from the library to put on the deck, or open an instrument below</div>
+            <Palette />
+          </>
+        }
       />
     );
   }
