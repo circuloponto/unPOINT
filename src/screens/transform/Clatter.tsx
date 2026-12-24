@@ -24,11 +24,6 @@ import { FormPanel } from '../../components/FormPanel';
 import { cleanSpec, defaultSpec, densityFactor, shape } from '../../lib/form';
 import type { Axes, FormSpec } from '../../lib/form';
 import { MouthScore } from './MouthScore';
-import { feedFromTranscripts } from '../../lib/feed';
-import { Harvest } from './Harvest';
-import { PhoneticLibrary } from './PhoneticLibrary';
-import { Speech } from './Speech';
-import { TextScore, isLetterName } from './TextScore';
 import type { Score } from './MouthScore';
 import type { Feat } from '../../lib/roles';
 import { makeZip } from '../../lib/zip';
@@ -1592,16 +1587,6 @@ export function ClatterView() {
   };
 
   /** the sound that answers a journey in the far field: a relative of the first (same family if there is one), starting far away where the journey ended */
-  /** the text score says one letter: a chosen sound, whole (or its first part), at a loudness and pitch the text decides, through Clatter's own space and effects */
-  const speak = (item: Item, o: { y: number; semis: number; maxDur: number }) => {
-    const p = draw(o.y, { item, semis: o.semis });
-    if (!p) return;
-    const total = item.buf.duration;
-    const span = o.maxDur > 0 ? Math.min(total, o.maxDur * p.rate) : total;
-    const dur = span / p.rate;
-    // speech is said plainly: no noise, no random effects, no Doppler (it bends pitch downward), no tremolo, not moving
-    void trigger(o.y, undefined, { ...p, off: 0, span, dur, sliced: false, fadeIn: 0.002, fadeOut: Math.min(0.04, dur / 3), noise: undefined, fx: [], trem: undefined, spc: { dop: 0, amt: 0 }, tail: 0.05, curve: p.curve.map(() => p.curve[0]), wet: Math.min(p.wet, 0.12) });
-  };
   const follow = (pp: Plan) => {
     const l = L.current;
     const kin = pp.item.familyId ? [...l.banks.P, ...l.banks.Q].filter((i) => i.familyId === pp.item.familyId && i.sourceId !== pp.item.sourceId) : [];
@@ -2148,10 +2133,6 @@ export function ClatterView() {
             </span>
           </Panel>
           <MouthScore fire={(sc) => void trigger(sc.y, sc)} stopRef={scoreStop} />
-          <Speech />
-          <PhoneticLibrary addToBank={(bank, ss) => void addFromLibrary(bank, ss)} />
-          <Harvest addToBank={(bank, ss) => void addFromLibrary(bank, ss)} />
-          <TextScore items={[...banks.P, ...banks.Q]} fire={speak} stopRef={textStop} feed={() => void (async () => { setMsg({ text: 'cutting the words of your transcribed recordings…' }); try { const r = await feedFromTranscripts(); if (r.made.length) await addFromLibrary('P', r.made); else setMsg({ text: r.skipped ? 'those recordings were already cut: their words are in the library, use + letters or the Phonetic library to put them in a bank' : 'no recording has a transcript with word timing yet: open Phonetic harvest, paste the transcript and place the words', error: !r.skipped }); } catch (e) { setMsg({ text: `could not cut the words: ${(e as Error).message}`, error: true }); } })()} addLetters={() => void addFromLibrary('P', sounds.filter((x) => isLetterName(x.name) || !!x.vocal?.ipaSymbol))} />
           <Panel title="Constant-Q balance of the mix" aside={<Button small active={cqOn} onClick={() => setCqOn(!cqOn)}>{cqOn ? 'on' : 'off'}</Button>}>
             <Slider label="Amount" value={Math.round(cqAmt * 100)} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => setCqAmt(v / 100)} />
             <Slider label="Most it may change one band" value={cqMax} min={1} max={18} step={0.5} format={(v) => `±${v} dB`} onChange={setCqMax} />

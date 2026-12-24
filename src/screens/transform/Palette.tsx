@@ -44,6 +44,9 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
           <Button small onClick={() => setView('particle')} title="the granulator mode lives in the Particle engine">Generate a grain stream → Particle engine (Granulator mode)</Button>
         )}
         {tab === 'generate' && (
+          <Button small onClick={() => setView('speak')} title="record the sound of each letter, write a text, and the letters are assembled into the written words">Instrument · Speak (letters → words) →</Button>
+        )}
+        {tab === 'generate' && (
           <button
             className="btn primary"
             style={{ textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 4, textTransform: 'none', letterSpacing: 0 }}
