@@ -18,6 +18,7 @@ import { HachoirView } from './transform/Hachoir';
 import { LoopsView } from './transform/Loops';
 import { SwarmView } from './transform/Swarm';
 import { SpeakView } from './transform/Speak';
+import { VoidView } from './transform/Void';
 import { CouveeView } from './transform/Couvee';
 import { CorpusView } from './transform/Corpus';
 import { StudyView } from './transform/Study';
@@ -328,6 +329,7 @@ export function Transform() {
   if (view === 'loops') return <LoopsView />;
   if (view === 'swarm') return <SwarmView />;
   if (view === 'speak') return <SpeakView />;
+  if (view === 'void') return <VoidView />;
   if (view === 'couvee') return <CouveeView />;
   if (view === 'corpus') return <CorpusView />;
   if (view === 'study') return <StudyView />;
@@ -341,7 +343,8 @@ export function Transform() {
           <>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <Button primary onClick={() => useApp.getState().setView('speak')} title="record the sound of each letter, write a text, and the letters are assembled into the written words">Speak: letters → words →</Button>
-              <span className="label">needs no sound from the library</span>
+              <Button primary onClick={() => useApp.getState().setView('void')} title="a no-input mixer: eight channels feeding themselves and each other through a feedback matrix">VOID: no-input mixer →</Button>
+              <span className="label">need no sound from the library</span>
             </div>
             <div className="placeholder">pick a sound from the library to put on the deck, or open an instrument below</div>
             <Palette />

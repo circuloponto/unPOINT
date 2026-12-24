@@ -77,6 +77,7 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
         )}
         {tab === 'generate' && (
           <>
+            <Button small onClick={() => setView('void')} title="a no-input mixer: eight channels feed themselves and each other through a feedback matrix; needs no sound">Instrument · VOID (no-input mixer) →</Button>
             <Button small onClick={() => setView('morph')} title="a reel, splices and genes, after the Morphagene">Instrument · Reel &amp; Genes (Morphagene-style) →</Button>
             <Button small onClick={() => setView('lpg')} title="strike pads that open a filter and volume together: struck, organic envelopes">Instrument · Low pass gate (strike pads) →</Button>
             <Button small onClick={() => setView('clatter')} title="BEAST Clatter: banks of sounds triggered by moving over a field, with a gesture-recording copycat">Instrument · Clatter (BEAST) →</Button>

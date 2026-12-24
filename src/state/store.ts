@@ -71,8 +71,8 @@ interface State extends SessionData {
   selectModule: (uid: string | null) => void;
 
   /** Transform shows the effect chain or the texture engine */
-  view: 'chain' | 'texture' | 'particle' | 'phono' | 'micro' | 'waveset' | 'morph' | 'lpg' | 'clatter' | 'breath' | 'hachoir' | 'loops' | 'swarm' | 'couvee' | 'speak' | 'corpus' | 'study';
-  setView: (v: 'chain' | 'texture' | 'particle' | 'phono' | 'micro' | 'waveset' | 'morph' | 'lpg' | 'clatter' | 'breath' | 'hachoir' | 'loops' | 'swarm' | 'couvee' | 'speak' | 'corpus' | 'study') => void;
+  view: 'chain' | 'texture' | 'particle' | 'phono' | 'micro' | 'waveset' | 'morph' | 'lpg' | 'clatter' | 'breath' | 'hachoir' | 'loops' | 'swarm' | 'couvee' | 'speak' | 'void' | 'corpus' | 'study';
+  setView: (v: 'chain' | 'texture' | 'particle' | 'phono' | 'micro' | 'waveset' | 'morph' | 'lpg' | 'clatter' | 'breath' | 'hachoir' | 'loops' | 'swarm' | 'couvee' | 'speak' | 'void' | 'corpus' | 'study') => void;
   particle: ParticleProject;
   setParticle: (patch: Partial<ParticleProject>) => void;
   texture: TextureProject;
