@@ -9,7 +9,7 @@ import { engine } from '../../audio/engine';
 import { TapRecorder } from '../../audio/tapRecorder';
 import { Button, Panel } from '../../components/ui';
 import { loadWorklet } from '../../dsp/grm/worklets';
-import { ABOUT, KNOBS, MACROS, MASTER_SHOW, NAMES, SHORT, STUDIES, base, cloneV, lerpV, showGain, showLevel, showPan, toEngine, validV } from '../../dsp/void/void-state';
+import { ABOUT, KNOBS, MACROS, MASTER_SHOW, NAMES, SHORT, STUDIES, WN, base, cloneV, lerpV, randomV, showGain, showLevel, showPan, toEngine, validV, wanderV } from '../../dsp/void/void-state';
 import type { CK, Chan, MacKey, VState } from '../../dsp/void/void-state';
 import { VOID_WORKLET } from '../../dsp/void/worklet';
 import { addRendered } from '../../lib/ingest';
@@ -89,6 +89,13 @@ export function VoidView() {
   const [xy, setXy] = useState<[MacKey, MacKey]>(['cpl', 'fb']);
   const [midi, setMidi] = useState(false);
   const [hover, setHover] = useState<number | null>(null);
+  const [wander, setWander] = useState(false);
+  const [wAmt, setWAmt] = useState(0.3);
+  const [wSpd, setWSpd] = useState(0.35);
+  const wOpt = useRef({ amt: 0.3, spd: 0.35 });
+  wOpt.current = { amt: wAmt, spd: wSpd };
+  /** while wandering: base eases toward target (where edits, presets and scenes go), and every value circles around base */
+  const Wd = useRef<{ base: VState; target: VState; ph: Float64Array; fr: Float64Array } | null>(null);
   const [jack, setJack] = useState(() => localStorage.getItem('unpoint.void.jack') !== 'off');
   const parked = useRef<number[]>(Array<number>(64).fill(0.5));
 
@@ -117,7 +124,12 @@ export function VoidView() {
   const post = (m: object) => node.current?.port.postMessage(m);
   const commit = (n: VState) => { SR.current = n; setS(n); post(toEngine(n)); };
   const stopGlide = () => { if (glide.current !== null) cancelAnimationFrame(glide.current); glide.current = null; };
-  const edit = (fn: (d: VState) => void) => { stopGlide(); const d = cloneV(SR.current); fn(d); commit(d); };
+  const edit = (fn: (d: VState) => void) => {
+    stopGlide();
+    const w = Wd.current;
+    if (w) { fn(w.target); fn(w.base); }
+    const d = cloneV(SR.current); fn(d); commit(d);
+  };
   const setCh = (i: number, k: CK, v: number) => edit((d) => { (d.ch[i] as unknown as Record<string, number>)[k] = v; });
   const flag = (i: number, k: 'on' | 'mute' | 'solo') => edit((d) => { d.ch[i][k] = !d.ch[i][k]; });
   const setMac = (k: MacKey, v: number) => edit((d) => { d.mac[k] = clamp(v, 0, 1); });
@@ -125,6 +137,7 @@ export function VoidView() {
   /** moves from where the network is now to another state over some seconds */
   const glideTo = (to: VState, secs: number) => {
     stopGlide();
+    if (Wd.current) { Wd.current.target = cloneV(to); return; } // wandering: the base eases there by itself
     if (secs <= 0.05) { commit(cloneV(to)); return; }
     const from = cloneV(SR.current), t0 = performance.now();
     const step = () => {
@@ -180,6 +193,30 @@ export function VoidView() {
       an.current = null;
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // wander: every knob drifts slowly around where it was, about 25 times a second
+  useEffect(() => {
+    if (!wander) { Wd.current = null; return; }
+    stopGlide();
+    const ph = new Float64Array(WN), fr = new Float64Array(WN);
+    for (let q = 0; q < WN; q++) { ph[q] = Math.random() * Math.PI * 2; fr[q] = 0.5 + Math.random(); }
+    Wd.current = { base: cloneV(SR.current), target: cloneV(SR.current), ph, fr };
+    let raf = 0, last = performance.now(), tt = 0, acc = 0;
+    const step = () => {
+      raf = requestAnimationFrame(step);
+      const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      tt += dt * 0.01 * Math.pow(50, wOpt.current.spd); // 0.01 to 0.5 Hz
+      acc += dt;
+      const w = Wd.current;
+      if (!w || acc < 0.04) return;
+      w.base = lerpV(w.base, w.target, Math.min(1, acc * 1.5));
+      acc = 0;
+      commit(wanderV(w.base, tt, wOpt.current.amt, w.ph, w.fr));
+    };
+    raf = requestAnimationFrame(step);
+    return () => { cancelAnimationFrame(raf); Wd.current = null; };
+  }, [wander]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // keep the state between visits
   useEffect(() => {
@@ -550,6 +587,13 @@ export function VoidView() {
               </div>
             ))}
             {xyPad}
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+              <Button primary={!wander} active={wander} onClick={() => setWander(!wander)} title="every knob drifts slowly on its own around where you left it; your moves, presets and scenes still steer it">{wander ? '■ Stop wandering' : '~ Wander'}</Button>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <Knob label="how far" show={`${Math.round(wAmt * 100)} %`} value={wAmt} dflt={0.3} onChange={setWAmt} />
+                <Knob label="how fast" show={`${(0.01 * Math.pow(50, wSpd)).toFixed(2)} Hz`} value={wSpd} dflt={0.35} onChange={setWSpd} />
+              </div>
+            </div>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(8, minmax(0, 1fr))', gap: 6 }}>{S.ch.map(strip)}</div>
@@ -628,14 +672,15 @@ export function VoidView() {
               morph
               <select className="select" value={mA} onChange={(e) => setMA(+e.target.value)}>{'ABCDEFGH'.split('').map((l, i) => <option key={i} value={i} disabled={!scenes[i]}>{l}</option>)}</select>
               <input type="range" min={0} max={1} step={0.001} value={morph} disabled={!scenes[mA] || !scenes[mB]} style={{ accentColor: ACC, flex: 1 }}
-                onChange={(e) => { const t = +e.target.value; setMorph(t); const a = scenes[mA], b = scenes[mB]; if (a && b) { stopGlide(); commit(lerpV(a, b, t)); } }} />
+                onChange={(e) => { const t = +e.target.value; setMorph(t); const a = scenes[mA], b = scenes[mB]; if (a && b) { stopGlide(); if (Wd.current) Wd.current.target = lerpV(a, b, t); else commit(lerpV(a, b, t)); } }} />
               <select className="select" value={mB} onChange={(e) => setMB(+e.target.value)}>{'ABCDEFGH'.split('').map((l, i) => <option key={i} value={i} disabled={!scenes[i]}>{l}</option>)}</select>
             </div>
           </Panel>
 
-          <Panel title="Studies" foldKey="void-studies" fold>
-            <div style={{ fontSize: 11, color: 'var(--fg-dim)', lineHeight: 1.4, marginBottom: 6 }}>Starting conditions, not finished sounds. Loading one glides there in 1.5 s.</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <Panel title="Presets" foldKey="void-presets">
+            <div style={{ fontSize: 11, color: 'var(--fg-dim)', lineHeight: 1.4, marginBottom: 6 }}>Starting conditions, not finished sounds. Loading one glides there in 1.5 s (while wandering, the wander drifts there).</div>
+            <Button small onClick={() => { glideTo(randomV(), 1.5); say('A random network: a few connections, every channel somewhere new.'); }} title="a few random connections and channel settings, kept restrained">Random network</Button>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginTop: 4 }}>
               {STUDIES.map((s) => (
                 <Button key={s.name} small onClick={() => { glideTo(s.S, 1.5); say(`${s.name}: ${s.about}.`); }} title={s.about} style={{ textAlign: 'left' }}>{s.name}</Button>
               ))}
