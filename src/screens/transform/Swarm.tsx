@@ -221,7 +221,7 @@ function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
     return () => { dead = true; };
   }, [sound?.id, ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { post({ t: 'play', on: playing }); }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { post({ t: 'play', on: playing }); }, [playing, ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // remember the settings
   useEffect(() => {
