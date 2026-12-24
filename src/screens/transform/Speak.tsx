@@ -259,6 +259,7 @@ export function SpeakView() {
   const have = keys.filter((k) => takes.has(k)).length;
   return (
     <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto', height: '100%' }}>
+      <div><Button small onClick={() => useApp.getState().setView('chain')}>← back to Transform</Button></div>
       <Panel title="Speak: your letters become words" aside={<span className="label">{have} of {keys.length} sounds recorded</span>}>
         <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
           1. Give each letter a sound: press ● under a letter and say it (press ■ to finish), or press “Record the missing ones, one after another” and just say each letter when asked.
