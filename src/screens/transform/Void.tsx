@@ -3,6 +3,7 @@
  * outside. The performer does not pick a sound, they set up the conditions a sound appears in. Engine:
  * src/dsp/void/void-engine.js (an audio worklet); values, macros and studies: src/dsp/void/void-state.ts.
  */
+import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, MouseEvent as RMouseEvent, PointerEvent as RPointerEvent } from 'react';
 import { engine } from '../../audio/engine';
@@ -167,7 +168,7 @@ export function VoidView() {
         }
       };
       n.onprocessorerror = () => say('The VOID audio engine hit an error and stopped. Reload the page.', true);
-      n.connect(engine.input ?? ctx.destination);
+      n.connect(fxIn('void', ctx));
       const a = ctx.createAnalyser();
       a.fftSize = 4096;
       a.smoothingTimeConstant = 0.2;

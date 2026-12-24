@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentType } from 'react';
 import { computePeaks, getBuffer } from '../audio/buffers';
 import { deck } from '../audio/deck';
 import { engine } from '../audio/engine';
@@ -32,6 +33,15 @@ import { Palette } from './transform/Palette';
 import { TextureEngine } from './transform/TextureEngine';
 import { ParticleEngine } from './transform/ParticleEngine';
 import { ScreenFrame } from './ScreenFrame';
+import { FxDock } from './transform/FxDock';
+
+/** the instruments that send their sound through an FX channel of their own (Hachoir plays in its own page, Texture and Particle through the deck) */
+const INSTRUMENT_VIEWS: Record<string, [string, ComponentType]> = {
+  phono: ['Phonogène', PhonogeneView], micro: ['Micromontage', MicromontageView], waveset: ['Wavesets', WavesetView], morph: ['Morph', MorphView],
+  lpg: ['Low-pass gate', LpgView], clatter: ['Clatter', ClatterView], breath: ['Breath', BreathView], loops: ['Loops', LoopsView],
+  swarm: ['Swarm', SwarmView], speak: ['Speak', SpeakView], void: ['VOID', VoidView], couvee: ['Couvée', CouveeView],
+  corpus: ['Corpus', CorpusView], study: ['Object study', StudyView],
+};
 
 /** Turns rendered audio into an AudioBuffer the deck can play. */
 async function toBuffer(a: Audio): Promise<AudioBuffer> {
@@ -318,21 +328,17 @@ export function Transform() {
 
   if (view === 'texture') return <TextureEngine />;
   if (view === 'particle') return <ParticleEngine />;
-  if (view === 'phono') return <PhonogeneView />;
-  if (view === 'micro') return <MicromontageView />;
-  if (view === 'waveset') return <WavesetView />;
-  if (view === 'morph') return <MorphView />;
-  if (view === 'lpg') return <LpgView />;
-  if (view === 'clatter') return <ClatterView />;
-  if (view === 'breath') return <BreathView />;
   if (view === 'hachoir') return <HachoirView />;
-  if (view === 'loops') return <LoopsView />;
-  if (view === 'swarm') return <SwarmView />;
-  if (view === 'speak') return <SpeakView />;
-  if (view === 'void') return <VoidView />;
-  if (view === 'couvee') return <CouveeView />;
-  if (view === 'corpus') return <CorpusView />;
-  if (view === 'study') return <StudyView />;
+  const inst = INSTRUMENT_VIEWS[view];
+  if (inst) {
+    const V = inst[1];
+    return (
+      <>
+        <V />
+        <FxDock key={view} id={view} label={inst[0]} />
+      </>
+    );
+  }
 
   if (!sound) {
     return (

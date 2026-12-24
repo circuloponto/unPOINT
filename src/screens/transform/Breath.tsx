@@ -3,6 +3,7 @@
  * place) follow the pointer: drag up to open the region, down to close it. A smaller region repeats faster, so an
  * impact accelerates as it shrinks and slows as it opens, like something breathing. Both edges of the region fade.
  */
+import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useRef, useState } from 'react';
 import { getBuffer } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
@@ -69,7 +70,7 @@ export function BreathView() {
       if (dead) return;
       const n = new AudioWorkletNode(ctx, 'breath-processor', { outputChannelCount: [2] });
       n.port.onmessage = (e: MessageEvent) => { if (e.data.type === 'pos') setHead(e.data.pos); };
-      n.connect(engine.input ?? ctx.destination);
+      n.connect(fxIn('breath', ctx));
       node.current = n;
       setMsg(null);
     })();

@@ -4,6 +4,7 @@
  * random (automatically, or by moving over the field), and every trigger gets its own random transposition, its own
  * panoramic trajectory across the stereo field, and its own random amount of reverb.
  */
+import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useRef, useState } from 'react';
 import { decodeBlob, getBuffer } from '../../audio/buffers';
 import { deck } from '../../audio/deck';
@@ -1321,7 +1322,7 @@ export function ClatterView() {
       // everything Clatter plays passes one output gain, so the whole thing can be turned down
       const og = ctx.createGain();
       og.gain.value = Math.pow(10, l.outDb / 20);
-      og.connect(engine.input ?? ctx.destination);
+      og.connect(fxIn('clatter', ctx));
       outG.current = og;
       cq.current = makeBalancer(ctx, og, () => ({ on: L.current.cqOn, amt: L.current.cqAmt, max: L.current.cqMax, tilt: L.current.cqTilt }));
       band.current = makeBand(ctx, cq.current.input, p);

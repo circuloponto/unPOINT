@@ -9,6 +9,7 @@
  * the spectrum, a fresh cut is chosen among several candidates for being unlike the loops that are still playing, and
  * every layer is drawn in its own colour with its waveform and a playhead.
  */
+import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useRef, useState } from 'react';
 import { engine } from '../../audio/engine';
 import { decodeBlob, getBuffer } from '../../audio/buffers';
@@ -295,7 +296,7 @@ export function LoopsView() {
     ctxRef.current = ctx;
     const b = ctx.createGain();
     b.gain.value = 0.7;
-    b.connect(engine.input ?? ctx.destination);
+    b.connect(fxIn('loops', ctx));
     bus.current = b;
     L.current = [0, 1, 2, 3, 4].map((i) => {
       const lg = ctx.createGain();

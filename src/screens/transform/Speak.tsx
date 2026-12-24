@@ -3,6 +3,7 @@
  * Nothing else is involved: no banks, no Clatter, no effects. The letter sounds are ordinary library sounds named after the
  * letter (a, b, c… or sh, th, é…), so letters you already cut or recorded elsewhere are found too.
  */
+import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { decodeBlob, getBuffer } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
@@ -145,7 +146,7 @@ export function SpeakView() {
     const ctx = await engine.ensure();
     const s = ctx.createBufferSource();
     s.buffer = b;
-    s.connect(engine.input ?? ctx.destination);
+    s.connect(fxIn('speak', ctx));
     s.start();
   };
 
@@ -242,7 +243,7 @@ export function SpeakView() {
     stopAll();
     if (!text.trim()) return;
     const ctx = await engine.ensure();
-    const out = engine.input ?? ctx.destination;
+    const out = fxIn('speak', ctx);
     const sp = Math.max(0.1, speed / 100);
     // load what is needed before starting, so nothing stutters
     const need = new Set<string>();
@@ -338,7 +339,7 @@ export function SpeakView() {
                 return (
                   <span key={id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid var(--line-strong)', padding: '2px 6px', fontSize: 12, opacity: on ? 1 : 0.45 }}>
                     <input type="checkbox" checked={on} onChange={() => toggleTake(id)} title="use this take when saying" aria-label={`use take ${i + 1}`} />
-                    <button onClick={async () => { const b = await bufferOf(id); const ctx = await engine.ensure(); if (!b) return; const src = ctx.createBufferSource(); src.buffer = b; src.connect(engine.input ?? ctx.destination); src.start(); }} style={{ background: 'none', color: 'var(--accent)', border: 0, font: 'inherit', cursor: 'pointer' }}>▶ {i + 1} · {snd ? `${Math.round(snd.duration * 1000)} ms` : ''}</button>
+                    <button onClick={async () => { const b = await bufferOf(id); const ctx = await engine.ensure(); if (!b) return; const src = ctx.createBufferSource(); src.buffer = b; src.connect(fxIn('speak', ctx)); src.start(); }} style={{ background: 'none', color: 'var(--accent)', border: 0, font: 'inherit', cursor: 'pointer' }}>▶ {i + 1} · {snd ? `${Math.round(snd.duration * 1000)} ms` : ''}</button>
                     <button onClick={() => confirmDeleteSound(id)} title="delete this take" style={{ background: 'none', color: 'var(--fg-dim)', border: 0, font: 'inherit', cursor: 'pointer' }}>x</button>
                   </span>
                 );

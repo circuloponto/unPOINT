@@ -4,6 +4,7 @@
  *  - Micromontage: a step grid of tiny particles taken from positions in the sound, auditioned and committed to the library
  *  - Waveset panel: a waveset-length map of the sound with the waveset operations on it, preview and commit
  */
+import { fxIn, viewId } from '../../audio/fxChannel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getBuffer } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
@@ -26,7 +27,7 @@ async function playChannels(ch: Channels, sr: number): Promise<AudioBufferSource
   ch.forEach((d, c) => buf.copyToChannel(d as Float32Array<ArrayBuffer>, c));
   const src = ctx.createBufferSource();
   src.buffer = buf;
-  src.connect(engine.input ?? ctx.destination);
+  src.connect(fxIn(viewId(), ctx));
   src.start();
   return src;
 }
@@ -80,7 +81,7 @@ export function PhonogeneView() {
     const g = ctx.createGain();
     g.gain.setValueAtTime(0, ctx.currentTime);
     g.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 0.01);
-    src.connect(g).connect(engine.input ?? ctx.destination);
+    src.connect(g).connect(fxIn('phono', ctx));
     src.start(0, (L.start / 100) * b.duration);
     src.onended = () => { if (voices.current.get(note)?.src === src) voices.current.delete(note); setDown((d) => d.filter((n) => n !== note)); };
     voices.current.set(note, { src, g });

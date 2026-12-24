@@ -3,6 +3,7 @@
  * stored apart from the playable library and is never exported or offered to Clatter as sound. On the timeline the
  * composer marks time ranges (segments), moves their edges, and writes down what they hear.
  */
+import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useRef, useState } from 'react';
 import { decodeBlob } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
@@ -89,7 +90,7 @@ export function CorpusView() {
     const t = Math.max(f + 0.01, Math.min(to, b.duration));
     if (lp) { src.loop = true; src.loopStart = f; src.loopEnd = t; src.start(0, f); }
     else src.start(0, f, t - f);
-    src.connect(engine.input ?? ctx.destination);
+    src.connect(fxIn('corpus', ctx));
     play.current = { src, t0: ctx.currentTime, from: f, to: t, loop: lp };
     setPlaying(true);
     const tick = () => {

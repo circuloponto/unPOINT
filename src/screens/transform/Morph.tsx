@@ -3,6 +3,7 @@
  * into splices; the machine plays short overlapping genes from the current splice. Live playback and the committed
  * render share the same gene planner (dsp/morph.ts), so a commit is what you heard.
  */
+import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { decodeBlob, getBuffer } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
@@ -100,7 +101,7 @@ export function MorphView() {
         const gn = ctx.createGain();
         gn.gain.value = 0;
         gn.gain.setValueCurveAtTime(curve.map((x) => x * g.gain), when, Math.max(0.004, g.dur));
-        src.connect(gn).connect(engine.input ?? ctx.destination);
+        src.connect(gn).connect(fxIn('morph', ctx));
         const off = g.reverse ? D - g.src : g.src;
         src.start(when, Math.min(Math.max(0, off), D - 0.001));
         src.stop(when + g.dur + 0.02);

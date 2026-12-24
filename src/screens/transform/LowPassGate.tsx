@@ -4,6 +4,7 @@
  * hand or started from a vactrol / natural / pluck / swell shape. Performances are recorded to the library with the
  * same tap recorder as the scrub deck, from after the limiter, so the take is what you heard.
  */
+import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getBuffer } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
@@ -127,7 +128,7 @@ export function LpgView() {
     lp.frequency.setValueAtTime(freqCurve[0], when);
     lp.frequency.setValueCurveAtTime(freqCurve, when, R);
     g.gain.setValueCurveAtTime(gainCurve, when, R);
-    source.connect(lp).connect(g).connect(engine.input ?? ctx.destination);
+    source.connect(lp).connect(g).connect(fxIn('lpg', ctx));
     if (source instanceof AudioBufferSourceNode && L.src !== 'saw') source.start(when, Math.random() * (source.buffer ? Math.max(0, source.buffer.duration - 0.1) : 0));
     else source.start(when);
     source.stop(when + R + 0.05);

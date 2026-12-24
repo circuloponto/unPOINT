@@ -4,6 +4,7 @@
  * groups of speed and amount, and sixteen memories can be recalled with a glide or morphed between.
  * All the audio is in src/dsp/grm/swarm-engine.js; this page sends it state and draws what it sends back.
  */
+import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useRef, useState } from 'react';
 import { getBuffer } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
@@ -155,7 +156,7 @@ function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
         if (t - lastLive.current > 80) { lastLive.current = t; setLive(m.n); }
       };
       n.onprocessorerror = () => say('The Swarm audio engine hit an error and stopped. Reload the page.', true);
-      n.connect(engine.input ?? ctx.destination);
+      n.connect(fxIn('swarm', ctx));
       node.current = n;
       n.port.postMessage({ t: 'state', s: SR.current });
       setReady(true);

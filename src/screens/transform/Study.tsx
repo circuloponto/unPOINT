@@ -4,6 +4,7 @@
  * saved as an Object Profile. What the composer hears, what was measured and what it might mean in a composition are
  * kept in separate parts of the profile. Nothing here identifies a physical source.
  */
+import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { decodeBlob, getBuffer } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
@@ -148,7 +149,7 @@ export function StudyView() {
     c.ch.forEach((d, i) => b.copyToChannel(d as Float32Array<ArrayBuffer>, i));
     const s = ctx.createBufferSource();
     s.buffer = b;
-    s.connect(engine.input ?? ctx.destination);
+    s.connect(fxIn('study', ctx));
     s.onended = () => { if (player.current === s) { player.current = null; setPlayingKey(''); } };
     s.start();
     player.current = s;
