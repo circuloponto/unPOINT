@@ -55,6 +55,7 @@ export type PaletteTab =
   | 'dynamics'
   | 'mod'
   | 'beast'
+  | 'grm'
   | 'modules';
 
 export interface Env {

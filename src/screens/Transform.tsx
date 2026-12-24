@@ -17,6 +17,7 @@ import { BreathView } from './transform/Breath';
 import { HachoirView } from './transform/Hachoir';
 import { LoopsView } from './transform/Loops';
 import { SwarmView } from './transform/Swarm';
+import { CouveeView } from './transform/Couvee';
 import { CorpusView } from './transform/Corpus';
 import { StudyView } from './transform/Study';
 import { ClatterView } from './transform/Clatter';
@@ -325,6 +326,7 @@ export function Transform() {
   if (view === 'hachoir') return <HachoirView />;
   if (view === 'loops') return <LoopsView />;
   if (view === 'swarm') return <SwarmView />;
+  if (view === 'couvee') return <CouveeView />;
   if (view === 'corpus') return <CorpusView />;
   if (view === 'study') return <StudyView />;
 

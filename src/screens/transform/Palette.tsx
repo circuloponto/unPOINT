@@ -18,6 +18,7 @@ export const TABS: { id: PaletteTab; label: string; about: string }[] = [
   { id: 'dynamics', label: 'Dynamics', about: 'Processors that shape loudness over time: envelopes, compression, gating, ducking.' },
   { id: 'mod', label: 'Modulation', about: 'Processors that vary one thing with another: ring modulation, FM, chorus, phasing, tremolo-like motion.' },
   { id: 'beast', label: 'BEAST', about: 'Ports of BEASTtools (University of Birmingham, BEAST; GPL-3) to stereo: gate/duck, envelope following, levelling, spectral noise reduction, decorrelation, multi-delay, EQ, filter banks, rotation and wandering panning. Modified from the originals: see Credits.' },
+  { id: 'grm', label: 'GRM', about: 'Three granular and shuffling instruments in the GRM manner, each also an effect that renders the sound in the chain: Couvée (streams giving birth to grains), Hachoir (a fragment shuffler) and Swarm (a frozen sound played by hundreds of loops and grain heads). The buttons open the instrument; the cards below add the effect to the chain.' },
   { id: 'modules', label: 'Devices', about: 'Processors inspired by tape machines and experimental hardware. Each is a processor with its own controls; a saved setting of it would be a preset.' },
 ];
 
@@ -64,6 +65,13 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>streams of tiny sounds between order and chaos; opens its own view</span>
           </button>
         )}
+        {tab === 'grm' && (
+          <>
+            <Button small onClick={() => setView('couvee')} title="up to 32 streams give birth to grains, from slow pulses to audible notes; every value has its own modulator">Instrument · Couvée (grain streams) →</Button>
+            <Button small onClick={() => setView('swarm')} title="freeze a sound and play it with up to 256 loops and 16 dense grain heads at once, every value agitated, with sixteen memories">Instrument · Swarm freezer (loops + grains) →</Button>
+            <Button small onClick={() => setView('hachoir')} title="chops the last three seconds into fragments replayed at random delays: several sounds, per-fragment EQ, agitation, memories">Instrument · Hachoir (fragment shuffler) →</Button>
+          </>
+        )}
         {tab === 'generate' && (
           <>
             <Button small onClick={() => setView('morph')} title="a reel, splices and genes, after the Morphagene">Instrument · Reel &amp; Genes (Morphagene-style) →</Button>
@@ -71,10 +79,8 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
             <Button small onClick={() => setView('clatter')} title="BEAST Clatter: banks of sounds triggered by moving over a field, with a gesture-recording copycat">Instrument · Clatter (BEAST) →</Button>
             <Button small onClick={() => setView('breath')} title="a loop region you play with the pointer: shrink it and an impact accelerates">Instrument · Breathing loop (playable loop region) →</Button>
             <Button small onClick={() => setView('loops')} title="drop a folder: up to five loops cut at random from your sounds play together, each for its own span of time and then change, so a rhythm can emerge without a grid">Instrument · Vinyl loops (Otomo-style) →</Button>
-            <Button small onClick={() => setView('swarm')} title="freeze a sound and play it with up to 256 loops and 16 dense grain heads at once, every value agitated, with sixteen memories">Instrument · Swarm freezer (loops + grains) →</Button>
             <Button small onClick={() => setView('corpus')} title="reference recordings for study: mark segments on a timeline and write down what you hear. Kept apart from the sound library">Study · Corpus Observatory →</Button>
             <Button small onClick={() => setView('study')} title="investigate one sound object: describe it, inspect its spectrogram, measure it and save an Object Profile">Study · Object Study →</Button>
-            <Button small onClick={() => setView('hachoir')} title="chops the last three seconds into fragments replayed at random delays: several sounds, per-fragment EQ, agitation, memories">Instrument · Hachoir (fragment shuffler) →</Button>
             <Button small onClick={() => setView('phono')} title="play the selected sound from a keyboard, at pitch">Instrument · Phonogène keyboard →</Button>
             <Button small onClick={() => setView('micro')} title="a step grid of tiny pieces of the selected sound">Instrument · Micromontage →</Button>
           </>

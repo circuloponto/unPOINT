@@ -1,3 +1,4 @@
+// Swarm freezer engine, shared by the instrument (inside an AudioWorklet) and the effect (rendered offline).
 // Swarm freezer: a frozen sound (up to two minutes, mono) that is played by two layers at once.
 //   loops  - up to 128 looping copies of the selection, spread in pitch, phase and length (after Givre)
 //   grains - up to 16 heads that each scatter short grains from inside the selection (after Essaim)
@@ -33,10 +34,9 @@ function stepAg(a, g, dt) {
 }
 const GRAIN_KEYS = ['gdur', 'gscat', 'gpitch'];
 
-class SwarmProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    const sr = sampleRate;
+class Engine {
+  constructor(sr) {
+    this.post = null; // set by whoever listens to the picture of what is happening
     this.sr = sr;
     this.f = new Float32Array(1); // the frozen sound
     this.len = 0;
@@ -71,7 +71,6 @@ class SwarmProcessor extends AudioWorkletProcessor {
     this.opk = 0; // peak of what this voice outputs, for the meter
     this.lp = Array.from({ length: 256 }, (_, i) => ({ o: 0, b: 0, q: 0, x: 0, xt: 1, len: 1e9, r: 1, u: 0, v: 0, gn: 0, side: ((i * 0.61803) % 1) * 2 - 1, fresh: true, pl: 1, pr: 1, nb: 0 }));
     this.vs = [];
-    this.port.onmessage = (e) => this.msg(e.data);
   }
 
   msg(d) {
@@ -96,7 +95,7 @@ class SwarmProcessor extends AudioWorkletProcessor {
       }
     } else if (d.t === 'stop') {
       this.stopRec();
-      this.port.postMessage(this.viz());
+      if (this.post) this.post(this.viz());
     } else if (d.t === 'phase') this.phase(d.rand);
   }
 
@@ -379,7 +378,7 @@ class SwarmProcessor extends AudioWorkletProcessor {
       this.opk = pa > this.opk ? pa : this.opk * 0.9998;
     }
     this.c += n;
-    if (this.c >= 1600) { this.c = 0; this.port.postMessage(this.viz()); }
+    if (this.c >= 1600) { this.c = 0; if (this.post) this.post(this.viz()); }
     return true;
   }
 
@@ -395,4 +394,4 @@ class SwarmProcessor extends AudioWorkletProcessor {
     return m;
   }
 }
-registerProcessor('swarm-processor', SwarmProcessor);
+export { Engine };

@@ -8,7 +8,7 @@ import { useApp } from '../state/store';
 export type Distance = 'original' | 'identity' | 'mutation' | 'transmutation';
 
 const IDENTITY_NAMES = new Set(['scrub deck', 'trim', 'Trim']);
-const FAR_TABS = new Set(['spectral', 'granular', 'distort', 'generate', 'modules']);
+const FAR_TABS = new Set(['spectral', 'granular', 'distort', 'generate', 'grm', 'modules']);
 
 /**
  * How far a sound is from its parent, estimated from how it was made:

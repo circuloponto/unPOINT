@@ -17,6 +17,7 @@ import { MORE_MODULES } from './more';
 import { PITCH_MODULES } from './pitchmods';
 import { CDP_MODULES } from './cdp';
 import { LPG_MODULES } from './lpg';
+import { GRM_MODULES } from './grm/effects';
 import { BEAST1_MODULES } from './beast/tools1';
 import { BEAST2_MODULES } from './beast/tools2';
 import { PITCH_MODULES } from './pitchmods';
@@ -410,6 +411,7 @@ export const MODULES: ModuleDef[] = [
   ...PITCH_MODULES,
   ...CDP_MODULES,
   ...LPG_MODULES,
+  ...GRM_MODULES,
   ...BEAST1_MODULES,
   ...BEAST2_MODULES,
   ...SEGMENT_MODULES,
