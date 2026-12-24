@@ -24,6 +24,46 @@ const sg = (x: number, d: number) => (x > 0 ? '+' : x < 0 ? '−' : '') + Math.a
 const pc = (x: number) => `${Math.round(x * 100)} %`;
 const rateText = (sh: number, cg: boolean, spd: number) => (sh === 4 ? 'each grain' : cg ? `${cyc(spd)} grains` : ((x) => `${x < 1 ? x.toFixed(2) : x.toFixed(1)} Hz`)(Engine.rate(spd)));
 
+/** every number a glide or morph moves: each value, and each modulator's depth, rate, fan out and eight steps */
+type Slot = [CKey, 'n' | 'amp' | 'spd' | 'ph' | number];
+const SLOTS: Slot[] = P.flatMap(([k]) => [[k, 'n'], [k, 'amp'], [k, 'spd'], [k, 'ph'], ...Array.from({ length: 8 }, (_, i) => [k, i])] as Slot[]);
+const getSlot = (s: CState, [k, f]: Slot) => (typeof f === 'number' ? s.p[k].st[f] : s.p[k][f]);
+const setSlot = (s: CState, [k, f]: Slot, v: number) => { if (typeof f === 'number') s.p[k].st[f] = v; else s.p[k][f] = v; };
+
+/** the sound the original page starts with: struck metal, a sliding voice and a noise breath */
+function demo(): { l: Float32Array; r: Float32Array; rate: number } {
+  const sr = 44100, n = sr * 8, l = new Float32Array(n), r = new Float32Array(n);
+  const bell = (t0: number, f: number, a: number) => [1, 2.01, 2.76, 4.07, 5.4, 6.8].forEach((m, k) => {
+    const d = 2.6 / (1 + k * 0.7), w = (2 * Math.PI * f * m) / sr, pan = 0.5 + 0.35 * Math.sin(k * 2 + t0);
+    for (let i = (t0 * sr) | 0, j = 0; i < n && j < d * 3 * sr; i++, j++) {
+      const v = (a / (1 + k * 0.8)) * Math.exp((-j / sr / d) * 2.2) * Math.sin(w * j) * Math.min(1, j / 90);
+      l[i] += v * (1 - pan);
+      r[i] += v * pan;
+    }
+  });
+  bell(0.05, 220, 0.7); bell(1.3, 329.6, 0.55); bell(2.1, 146.8, 0.7); bell(6.1, 440, 0.4); bell(6.7, 293.7, 0.5);
+  let ph = 0, lp = 0;
+  for (let i = (2.9 * sr) | 0; i < 5.9 * sr; i++) {
+    const u = (i / sr - 2.9) / 3, f = 130 + 70 * Math.sin(u * 5) + 4 * Math.sin((i / sr) * 34);
+    ph += f / sr; ph %= 1;
+    const x = ph * 2 - 1, c = 0.04 + 0.16 * Math.pow(Math.sin(u * Math.PI * 2), 2);
+    lp += (x - lp) * c;
+    const e = Math.sin(Math.PI * u) * 0.4;
+    l[i] += lp * e; r[i] += lp * e * 0.85;
+  }
+  let b = 0;
+  for (let i = (4.8 * sr) | 0; i < 6.6 * sr; i++) {
+    const u = (i / sr - 4.8) / 1.8;
+    b += ((Math.random() * 2 - 1) - b) * (0.05 + 0.4 * u);
+    const e = u * u * (1 - u) * 1.6;
+    l[i] += b * e * (1 - u); r[i] += b * e * u;
+  }
+  let m = 0;
+  for (let i = 0; i < n; i++) m = Math.max(m, Math.abs(l[i]), Math.abs(r[i]));
+  for (let i = 0; i < n; i++) { l[i] *= 0.85 / m; r[i] *= 0.85 / m; }
+  return { l, r, rate: sr };
+}
+
 const W = 1200;
 const H = 340;
 const R = 22;
@@ -62,7 +102,9 @@ export function CouveeView() {
   const stp = useRef<HTMLCanvasElement>(null);
   const V = useRef<CViz | null>(null);
   const undo = useRef<string[]>([]);
-  const T = useRef<{ from: Partial<Record<CKey, number>>; to: Partial<Record<CKey, number>>; t0: number; d: number } | null>(null);
+  const T = useRef<{ from: number[]; to: number[]; skip: Set<CKey>; t0: number; d: number } | null>(null);
+  const demoOn = useRef(false);
+  const fileIn = useRef<HTMLInputElement>(null);
   const drag = useRef(false);
   const stepDrag = useRef(false);
   const stepSel = useRef(0);
@@ -74,7 +116,7 @@ export function CouveeView() {
   const mark = () => { undo.current.push(JSON.stringify(SR.current)); if (undo.current.length > 60) undo.current.shift(); setCanUndo(true); };
   const edit = (fn: (d: CState) => void, doMark = true) => { if (doMark) mark(); const d = cloneC(SR.current); fn(d); commit(d); };
   const doUndo = () => { const u = undo.current.pop(); setCanUndo(undo.current.length > 0); if (u) { T.current = null; commit(JSON.parse(u) as CState); } };
-  const setV = (d: CState, k: CKey, n: number) => { d.p[k].n = clamp(n, 0, 1); if (T.current) delete T.current.to[k]; };
+  const setV = (d: CState, k: CKey, n: number) => { d.p[k].n = clamp(n, 0, 1); T.current?.skip.add(k); };
 
   // ---------------------------------------------------------------- the audio node
   useEffect(() => {
@@ -108,7 +150,13 @@ export function CouveeView() {
 
   // the selected library sound is what the streams cut from
   useEffect(() => {
-    if (!ready || !sound) return;
+    if (!ready) return;
+    if (!sound) {
+      // nothing selected in the library: start with the made-up sound, as the original page does
+      if (!demoOn.current && node.current) { demoOn.current = true; closeMic(); node.current.port.postMessage({ t: 'load', ...demo() }); say('A made-up sample sound is loaded. Press Play and drag the ball.'); }
+      return;
+    }
+    demoOn.current = false;
     let dead = false;
     void getBuffer(sound.id).then((b) => {
       if (dead || !b || !node.current) return;
@@ -136,7 +184,7 @@ export function CouveeView() {
       if (!t) return;
       const u = t.d ? clamp((performance.now() - t.t0) / t.d, 0, 1) : 1;
       const d = cloneC(SR.current);
-      for (const k in t.to) { const key = k as CKey; d.p[key].n = (t.from[key] ?? 0) + ((t.to[key] ?? 0) - (t.from[key] ?? 0)) * u; }
+      SLOTS.forEach((sl, i) => { if (!t.skip.has(sl[0])) setSlot(d, sl, t.from[i] + (t.to[i] - t.from[i]) * u); });
       if (u >= 1) T.current = null;
       commit(d);
     }, 25);
@@ -182,6 +230,19 @@ export function CouveeView() {
     setPlaying(false);
     post({ t: 'rec', mode: m });
     say(m === 'take' ? 'Recording, up to one minute. Press again to stop.' : 'Your microphone is going through the streams. Use headphones.');
+  };
+
+  const openFile = async (f: File | undefined) => {
+    if (!f || !node.current) return;
+    try {
+      const ctx = await engine.ensure();
+      const a = await ctx.decodeAudioData(await f.arrayBuffer());
+      const n = Math.min(a.length, a.sampleRate * 300);
+      closeMic();
+      node.current.port.postMessage({ t: 'load', l: a.getChannelData(0).slice(0, n), r: a.getChannelData(Math.min(1, a.numberOfChannels - 1)).slice(0, n), rate: a.sampleRate });
+      say(`Loaded ${f.name}${n < a.length ? ', first five minutes' : ''}. It stays until you select a library sound.`);
+      if (!playing) setPlaying(true);
+    } catch { say('That file could not be read as sound.', true); }
   };
 
   const toggleRec = async () => {
@@ -239,11 +300,10 @@ export function CouveeView() {
     mark();
     setCur(i);
     const m = i === 14 ? nudge(false) : i === 15 ? nudge(true) : cloneC(mem[i]);
-    const from: Partial<Record<CKey, number>> = {}, to: Partial<Record<CKey, number>> = {};
-    const d = cloneC(SR.current);
-    for (const [k] of P) { from[k] = d.p[k].n; to[k] = m.p[k].n; d.p[k] = { ...m.p[k], n: d.p[k].n }; }
-    d.run = m.run; d.hold = m.hold; d.lock = m.lock; d.disc = m.disc; d.filt = m.filt;
-    T.current = { from, to, t0: performance.now(), d: Math.pow(glide, 2) * 10000 };
+    const d = cloneC(m);
+    const from = SLOTS.map((sl) => getSlot(SR.current, sl)), to = SLOTS.map((sl) => getSlot(m, sl));
+    SLOTS.forEach((sl, i) => setSlot(d, sl, from[i]));
+    T.current = { from, to, skip: new Set(), t0: performance.now(), d: Math.pow(glide, 2) * 10000 };
     commit(d);
   };
   const morph = (u: number) => {
@@ -313,6 +373,14 @@ export function CouveeView() {
         g.globalAlpha = 1;
       }
       const bx = X(s.p.delay.n ** 2), by = Y(s.p.pitch.n * 48 - 24);
+      const lq = (k: CKey) => (drag.current || !on || !s.run || !s.p[k].on ? s.p[k].n : v?.n[k] ?? s.p[k].n);
+      const lx = X(lq('delay') ** 2), ly = Y(lq('pitch') * 48 - 24);
+      if (Math.hypot(lx - bx, ly - by) > 3) {
+        g.strokeStyle = '#fff';
+        g.lineWidth = 1.5;
+        g.beginPath(); g.moveTo(bx, by); g.lineTo(lx, ly); g.stroke();
+        g.beginPath(); g.arc(lx, ly, 7, 0, 7); g.stroke();
+      }
       g.fillStyle = '#fff';
       g.beginPath();
       g.arc(bx, by, 13, 0, 7);
@@ -407,9 +475,10 @@ export function CouveeView() {
             <Button active={mode === 'take'} onClick={() => void input('take')}>{mode === 'take' ? `■ Stop recording (${(V.current?.rn ?? 0) / (engine.context?.sampleRate ?? 48000) | 0} s)` : '● Record input'}</Button>
             <Button active={mode === 'live'} onClick={() => void input('live')}>{mode === 'live' ? 'Stop live input' : 'Live input'}</Button>
             <Button active={recording} onClick={() => void toggleRec()}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>
+            <Button onClick={() => fileIn.current?.click()}>Open a sound file</Button>
+            <input ref={fileIn} type="file" accept="audio/*" hidden onChange={(e) => { void openFile(e.target.files?.[0]); e.target.value = ''; }} />
             <Button small disabled={!canUndo} onClick={doUndo}>Undo</Button>
           </div>
-          {!sound && mode === 'idle' && <div style={{ color: 'var(--danger)', fontSize: 13 }}>select a sound in the library, or record one, for the streams to cut from</div>}
           {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.5fr) minmax(360px,1fr)', gap: 16, alignItems: 'start' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
