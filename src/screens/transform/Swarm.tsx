@@ -1,5 +1,5 @@
 /**
- * Swarm freezer: a frozen sound played by two layers at once. Up to 128 loops cut from a selection (after Givre) and
+ * Swarm freezer: a frozen sound played by two layers at once. Up to 256 loops cut from a selection (after Givre) and
  * up to 16 grain heads that scatter short grains from inside it (after Essaim). Any value can be agitated, in four
  * groups of speed and amount, and sixteen memories can be recalled with a glide or morphed between.
  * All the audio is in /swarm-worklet.js; this page sends it state and draws what it sends back.
@@ -17,7 +17,7 @@ const VERSION = 1;
 const loaded = new WeakSet<AudioContext>();
 const KEY = 'unpoint.swarm.v1';
 
-type PKey = 'begin' | 'end' | 'center' | 'width' | 'loops' | 'pitch' | 'offset' | 'rp' | 'rd' | 'stereo' | 'gdur' | 'gscat' | 'gpitch' | 'gfade' | 'gslant' | 'layer';
+type PKey = 'begin' | 'end' | 'center' | 'width' | 'loops' | 'pitch' | 'offset' | 'rp' | 'rd' | 'stereo' | 'gdur' | 'gdens' | 'gscat' | 'gpitch' | 'gfade' | 'gslant' | 'layer';
 type Sec = 'sel' | 'loop' | 'grain' | 'mix';
 interface PV { n: number; on: boolean; g: number }
 interface Group { amp: number; spd: number; ease: number; jit: number }
@@ -28,7 +28,7 @@ interface Viz { f: number[]; g: number[]; n: Partial<Record<PKey, number>>; mode
 const PARAMS: [PKey, string, number, Sec][] = [
   ['begin', 'Begin', 0.1, 'sel'], ['end', 'End', 0.2, 'sel'], ['center', 'Centre', 0.15, 'sel'], ['width', 'Width', 0.46, 'sel'],
   ['loops', 'Loops', 0.5, 'loop'], ['pitch', 'Pitch', 2 / 3, 'loop'], ['offset', 'Pitch offset per loop', 0.5, 'loop'], ['rp', 'Random pitch', 0, 'loop'], ['rd', 'Random length', 0.35, 'loop'], ['stereo', 'Mono to stereo', 0.9, 'loop'],
-  ['gdur', 'Grain length', 0.62, 'grain'], ['gscat', 'Scatter around the head', 0.2, 'grain'], ['gpitch', 'Grain pitch', 0.5, 'grain'], ['gfade', 'Grain fade', 1, 'grain'], ['gslant', 'Fade slant', 0.5, 'grain'],
+  ['gdur', 'Grain length', 0.62, 'grain'], ['gdens', 'Grain density (grains per length)', 1 / 3, 'grain'], ['gscat', 'Scatter around the head', 0.2, 'grain'], ['gpitch', 'Grain pitch', 0.5, 'grain'], ['gfade', 'Grain fade', 1, 'grain'], ['gslant', 'Fade slant', 0.5, 'grain'],
   ['layer', 'Loops ↔ grains', 0.5, 'mix'],
 ];
 const REG: PKey[] = ['begin', 'end', 'center', 'width'];
@@ -46,8 +46,9 @@ function show(k: PKey, n: number, dur: number): string {
     case 'offset': { const x = n * 2 - 1; const v = x * x * x * 2; return `${sg(v, Math.abs(v) < 0.1 && v ? 3 : 2)} st`; }
     case 'rp': return n ? `±${(n * n * 24).toFixed(1)} st` : '0';
     case 'rd': return n ? `±${(n * n * 400).toFixed(0)} ms` : '0';
-    case 'loops': return String(Math.round(2 * Math.pow(64, n)));
+    case 'loops': return String(Math.round(2 * Math.pow(128, n)));
     case 'gdur': return ms(Math.pow(2000, n));
+    case 'gdens': return `${(0.5 * Math.pow(2, n * 6)).toFixed(1)} ×`;
     case 'gpitch': return `${sg(n * 48 - 24, 1)} st`;
     case 'layer': return n < 0.02 ? 'loops only' : n > 0.98 ? 'grains only' : `${Math.round((1 - n) * 100)} / ${Math.round(n * 100)}`;
     default: return pc(n);
@@ -296,7 +297,7 @@ export function SwarmView() {
     rec.current = null;
     setRecording(false);
     if (!take) { say('nothing was recorded', true); return; }
-    const s = await addRendered({ channels: take.channels, sampleRate: take.sampleRate, name: `${sound?.name ?? 'sound'}_swarm`, parents: sound ? [sound.id] : [], tags: sound ? [...sound.tags] : [], recipe: [{ module: 'Swarm freezer (played)', params: { loops: Math.round(2 * Math.pow(64, SR.current.p.loops.n)), heads: SR.current.heads.length } }] });
+    const s = await addRendered({ channels: take.channels, sampleRate: take.sampleRate, name: `${sound?.name ?? 'sound'}_swarm`, parents: sound ? [sound.id] : [], tags: sound ? [...sound.tags] : [], recipe: [{ module: 'Swarm freezer (played)', params: { loops: Math.round(2 * Math.pow(128, SR.current.p.loops.n)), heads: SR.current.heads.length } }] });
     useApp.getState().setLibraryTab('TRANSF');
     say(`saved ${s.name} to the library`);
   };
@@ -539,7 +540,7 @@ export function SwarmView() {
   return (
     <ScreenFrame
       title="Swarm freezer"
-      subtitle="instrument · frozen sound played by up to 128 loops and 16 grain heads, all agitated"
+      subtitle="instrument · frozen sound played by up to 256 loops and 16 dense grain heads, all agitated"
       main={
         <>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -561,7 +562,7 @@ export function SwarmView() {
           <canvas ref={cv} width={W} height={H} tabIndex={0} aria-label="Frozen sound with a selection and grain heads. Arrow keys move the selection, N adds a head, Delete removes the selected one." onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onKeyDown={key}
             style={{ width: '100%', height: 'auto', aspectRatio: `${W} / ${H}`, border: '1px solid var(--line-strong)', touchAction: 'none', cursor: 'crosshair' }} />
           <div style={{ fontSize: 12 }}>
-            {frozen ? `${dur.toFixed(2)} s frozen` : mode === 'live' ? 'listening: the last 12 seconds are kept' : 'nothing frozen yet'} · {Math.round(2 * Math.pow(64, S.p.loops.n))} loops · {S.heads.length} heads
+            {frozen ? `${dur.toFixed(2)} s frozen` : mode === 'live' ? 'listening: the last 12 seconds are kept' : 'nothing frozen yet'} · {Math.round(2 * Math.pow(128, S.p.loops.n))} loops · {S.heads.length} heads
           </div>
 
           <Panel title="Selection" foldKey="swarm-sel" fold>{section('sel')}</Panel>
