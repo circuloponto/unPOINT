@@ -52,6 +52,8 @@ export interface Sound {
   phaseRole?: PhaseRole;
   /** present when the sound is a vocal gesture */
   vocal?: VocalGestureMetadata;
+  /** a clip harvested from a longer recording: where it came from (the source is never changed) and the context kept around the chosen range */
+  harvest?: { sourceId: string; start: number; end: number; padBefore: number; padAfter: number; orthography?: string; context?: string };
   /** punctuation roles the composer gave it (a user's musical association, never a linguistic one) */
   punct?: string[];
   loop?: { start: number; end: number };

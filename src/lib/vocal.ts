@@ -7,7 +7,7 @@ import type { Sound, VocalGestureMetadata } from './types';
 
 export const VOCAL_TAG = 'vocal';
 
-export const CATEGORIES = ['Clicks', 'Ejectives', 'Implosives', 'Uvulars', 'Pharyngeals', 'Glottals', 'Laterals', 'Nasals', 'Trills', 'Vowels', 'Voice qualities', 'Non-lexical gestures'];
+export const CATEGORIES = ['Clicks', 'Ejectives', 'Implosives', 'Uvulars', 'Pharyngeals', 'Glottals', 'Laterals', 'Nasals', 'Trills', 'Vowels', 'Voice qualities', 'Non-lexical gestures', 'Plosives', 'Fricatives', 'Affricates', 'Liquids', 'Breath'];
 
 export const PUNCT: [string, string][] = [
   ['full stop', 'abrupt, closed, decisive transient'], ['comma', 'soft, short, connective'], ['question', 'rising or unresolved'],
