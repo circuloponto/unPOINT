@@ -88,11 +88,13 @@ export function expandGrammar(src: string): { text: string; error: string | null
   return { text: out.join('').replace(/[ \t]+([.,!?…;:])/g, '$1').trim(), error: null };
 }
 
-export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters }: {
+export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters, feed }: {
   items: T[];
   fire: (item: T, o: { y: number; semis: number; maxDur: number }) => void;
   stopRef: React.MutableRefObject<(() => void) | null>;
   addLetters: () => void;
+  /** cuts the words (and phones) of every transcribed recording into library sounds and puts them in a bank */
+  feed: () => void;
 }) {
   const sounds = useApp((s) => s.sounds);
   const selectedId = useApp((s) => s.selectedId);
@@ -188,7 +190,17 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
     for (const m of src.match(/[\p{L}\p{M}]+|\s+|[^\p{L}\p{M}\s]+/gu) ?? []) {
       if (/^[\p{L}\p{M}]/u.test(m)) {
         const whole = m.length > 1 ? pick(m.toLowerCase()) : null;
-        const parts = whole ? [m] : graphemes(m);
+        // spelled in the longest pieces recorded: a recorded "sh" or "th" is used before "s" + "h"
+        const parts = whole ? [m] : (() => {
+          const gs = graphemes(m), out: string[] = [];
+          for (let i = 0; i < gs.length;) {
+            let n = Math.min(3, gs.length - i);
+            while (n > 1 && !lex.has(gs.slice(i, i + n).join('').toLowerCase())) n--;
+            out.push(gs.slice(i, i + n).join(''));
+            i += n;
+          }
+          return out;
+        })();
         // a word with a letter nobody recorded is said by the voice, whole, so it is still heard
         if (fill && !whole && parts.some((g) => !lex.has(g.toLowerCase()) && !lex.has(g))) {
           ev.push({ t, item: null, y: 0.3, semis: 0, ch: m, say: m });
@@ -378,6 +390,7 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
         <Button active={playing} onClick={() => (playing ? stop() : start())}>{playing ? '■ Stop' : '▶ Say it'}</Button>
         <Button small active={loop} onClick={() => setLoop(!loop)} title="say the text again and again (each pass picks other takes)">{loop ? 'looping' : 'say once'}</Button>
         <Button small onClick={addLetters} title="adds every library sound named as a letter or a symbol (a, b_2, k…) to bank P">+ letters from the library</Button>
+        <Button small onClick={feed} title="every recording with a transcript and word timing (Phonetic harvest) is cut into its words and phones, named after what is said, and put in bank P">+ words from my recordings</Button>
       </div>
       {msg && <div style={{ color: 'var(--accent)', fontSize: 12 }}>{msg}</div>}
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>

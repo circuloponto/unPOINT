@@ -24,6 +24,7 @@ import { FormPanel } from '../../components/FormPanel';
 import { cleanSpec, defaultSpec, densityFactor, shape } from '../../lib/form';
 import type { Axes, FormSpec } from '../../lib/form';
 import { MouthScore } from './MouthScore';
+import { feedFromTranscripts } from '../../lib/feed';
 import { Harvest } from './Harvest';
 import { PhoneticLibrary } from './PhoneticLibrary';
 import { Speech } from './Speech';
@@ -2150,7 +2151,7 @@ export function ClatterView() {
           <Speech />
           <PhoneticLibrary addToBank={(bank, ss) => void addFromLibrary(bank, ss)} />
           <Harvest addToBank={(bank, ss) => void addFromLibrary(bank, ss)} />
-          <TextScore items={[...banks.P, ...banks.Q]} fire={speak} stopRef={textStop} addLetters={() => void addFromLibrary('P', sounds.filter((x) => isLetterName(x.name) || !!x.vocal?.ipaSymbol))} />
+          <TextScore items={[...banks.P, ...banks.Q]} fire={speak} stopRef={textStop} feed={() => void (async () => { setMsg({ text: 'cutting the words of your transcribed recordings…' }); try { const r = await feedFromTranscripts(); if (r.made.length) await addFromLibrary('P', r.made); else setMsg({ text: r.skipped ? 'those recordings were already cut: their words are in the library, use + letters or the Phonetic library to put them in a bank' : 'no recording has a transcript with word timing yet: open Phonetic harvest, paste the transcript and place the words', error: !r.skipped }); } catch (e) { setMsg({ text: `could not cut the words: ${(e as Error).message}`, error: true }); } })()} addLetters={() => void addFromLibrary('P', sounds.filter((x) => isLetterName(x.name) || !!x.vocal?.ipaSymbol))} />
           <Panel title="Constant-Q balance of the mix" aside={<Button small active={cqOn} onClick={() => setCqOn(!cqOn)}>{cqOn ? 'on' : 'off'}</Button>}>
             <Slider label="Amount" value={Math.round(cqAmt * 100)} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => setCqAmt(v / 100)} />
             <Slider label="Most it may change one band" value={cqMax} min={1} max={18} step={0.5} format={(v) => `±${v} dB`} onChange={setCqMax} />
