@@ -11,6 +11,7 @@ import { Button, Panel, Slider } from '../../components/ui';
 import { addRendered } from '../../lib/ingest';
 import { findGestures, mono, rmsEnv } from '../../lib/voice';
 import { useApp } from '../../state/store';
+import { engine } from '../../audio/engine';
 
 /** what the panel needs to know of a sound in a bank */
 export interface TextItem { name: string; vocal?: { ipa: string }; buf: { duration: number } }
@@ -255,6 +256,19 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
     setFound(gs.map((g) => ({ t0: g.t0, t1: g.t1 })));
     setCutMsg(`found ${gs.length} sounds in ${sel.name}${gs.length === [...letters].length ? ': that is exactly one for each letter' : `, but the list below has ${[...letters].length} letters`}`);
   };
+  const audition = async (g: { t0: number; t1: number }) => {
+    if (!sel) return;
+    try {
+      const b = await getBuffer(sel.id);
+      const ctx = await engine.ensure();
+      if (!b) return;
+      const src = ctx.createBufferSource();
+      src.buffer = b;
+      src.connect(engine.input ?? ctx.destination);
+      const a = Math.max(0, g.t0 - 0.015);
+      src.start(0, a, Math.min(b.duration - a, g.t1 + 0.04 - a));
+    } catch (e) { setCutMsg(`could not play: ${(e as Error).message}`); }
+  };
   const cut = async () => {
     if (!sel || !found) return;
     const b = await getBuffer(sel.id);
@@ -336,6 +350,24 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
           <Button small disabled={!sel} onClick={() => void analyse()}>Find the letters in {sel ? sel.name : 'the selected recording'}</Button>
           <Button small disabled={!found || busy} onClick={() => void cut()}>{busy ? 'cutting…' : `Cut ${found ? found.length : ''} into letters`}</Button>
         </div>
+        {found && found.length > 0 && (
+          <>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Each found sound, with the letter it will become. Click one to hear it; press x to throw out a breath, click or cough, and the letters after it move up.</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {found.map((g, i) => {
+                const name = graphemes(letters)[i];
+                return (
+                  <span key={`${g.t0}-${i}`} style={{ display: 'inline-flex', border: `1px solid ${name ? 'var(--line-strong)' : 'var(--danger)'}`, fontSize: 11 }}>
+                    <button onClick={() => void audition(g)} title={`${g.t0.toFixed(2)} s, ${Math.round((g.t1 - g.t0) * 1000)} ms`} style={{ background: 'none', color: name ? 'var(--accent)' : 'var(--danger)', border: 0, font: 'inherit', padding: '2px 6px', cursor: 'pointer' }}>
+                      {name ?? '–'} {Math.round((g.t1 - g.t0) * 1000)}ms
+                    </button>
+                    <button onClick={() => { setFound(found.filter((_, k) => k !== i)); setCutMsg(null); }} title="throw this sound out" style={{ background: 'none', color: 'var(--fg-dim)', border: 0, borderLeft: '1px solid var(--line-strong)', font: 'inherit', padding: '2px 6px', cursor: 'pointer' }}>x</button>
+                  </span>
+                );
+              })}
+            </div>
+          </>
+        )}
         {cutMsg && <div style={{ color: 'var(--accent)', fontSize: 12 }}>{cutMsg}</div>}
       </div>
     </Panel>
