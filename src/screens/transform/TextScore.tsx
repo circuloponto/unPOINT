@@ -117,6 +117,7 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
   const [letters, setLetters] = useState(ALPHABET);
   const [found, setFound] = useState<{ t0: number; t1: number }[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cutMsg, setCutMsg] = useState<string | null>(null);
   const timers = useRef<number[]>([]);
   const words = useRef(new Map<string, (T | null)[]>());
   const bag = useRef(new Map<string, { order: number[]; at: number }>());
@@ -244,13 +245,15 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
   // ---- one recording of the alphabet becomes a sound per letter
   const sel = sounds.find((x) => x.id === selectedId);
   const analyse = async () => {
-    if (!sel) { setMsg('select the recording of the alphabet in the library first'); return; }
-    const b = await getBuffer(sel.id);
-    if (!b) { setMsg('could not load that sound'); return; }
+    if (!sel) { setCutMsg('select the recording of the alphabet in the library first'); return; }
+    setCutMsg('looking…');
+    let b: AudioBuffer | null = null;
+    try { b = await getBuffer(sel.id); } catch (e) { setCutMsg(`could not load that sound: ${(e as Error).message}`); return; }
+    if (!b) { setCutMsg('could not load that sound'); return; }
     const x = mono(Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c)));
     const gs = findGestures(rmsEnv(x, b.sampleRate), sens, minMs, 60);
     setFound(gs.map((g) => ({ t0: g.t0, t1: g.t1 })));
-    setMsg(`found ${gs.length} sounds in ${sel.name}${gs.length === [...letters].length ? ': that is exactly one for each letter' : `, but the list below has ${[...letters].length} letters`}`);
+    setCutMsg(`found ${gs.length} sounds in ${sel.name}${gs.length === [...letters].length ? ': that is exactly one for each letter' : `, but the list below has ${[...letters].length} letters`}`);
   };
   const cut = async () => {
     if (!sel || !found) return;
@@ -273,7 +276,7 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
     }
     setBusy(false);
     useApp.getState().setLibraryTab('TRANSF');
-    setMsg(`cut ${n} letters into the library${found.length !== names.length ? ` (${found.length} sounds found, ${names.length} letters listed: only the first ${n} were used)` : ''}. Now add them to a bank.`);
+    setCutMsg(`cut ${n} letters into the library${found.length !== names.length ? ` (${found.length} sounds found, ${names.length} letters listed: only the first ${n} were used)` : ''}. Now add them to a bank.`);
   };
 
   return (
@@ -333,6 +336,7 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
           <Button small disabled={!sel} onClick={() => void analyse()}>Find the letters in {sel ? sel.name : 'the selected recording'}</Button>
           <Button small disabled={!found || busy} onClick={() => void cut()}>{busy ? 'cutting…' : `Cut ${found ? found.length : ''} into letters`}</Button>
         </div>
+        {cutMsg && <div style={{ color: 'var(--accent)', fontSize: 12 }}>{cutMsg}</div>}
       </div>
     </Panel>
   );
