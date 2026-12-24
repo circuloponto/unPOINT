@@ -7,7 +7,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getBuffer } from '../../audio/buffers';
-import { Button, Panel, Slider } from '../../components/ui';
+import { Button, Panel, Select, Slider } from '../../components/ui';
 import { addRendered } from '../../lib/ingest';
 import { findGestures, mono, rmsEnv } from '../../lib/voice';
 import { useApp } from '../../state/store';
@@ -15,7 +15,7 @@ import { engine } from '../../audio/engine';
 
 /** what the panel needs to know of a sound in a bank */
 export interface TextItem { name: string; vocal?: { ipa: string }; buf: { duration: number } }
-interface Ev<T> { t: number; item: T | null; y: number; semis: number; ch: string }
+interface Ev<T> { t: number; item: T | null; y: number; semis: number; ch: string; say?: string }
 
 /** the letter or word a sound's name stands for: "a", "a_2" and "A take 3" are all "a"; "hello_2" is "hello" */
 export const nameKey = (name: string): string => {
@@ -111,6 +111,25 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
   const [longest, setLongest] = useState(500);
   const [loose, setLoose] = useState(8);
   const [rise, setRise] = useState(4);
+  // a voice to say the words the recordings cannot (it can be heard but not captured: the browser does not hand that audio over)
+  const [fill, setFill] = useState(true);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voiceName, setVoiceName] = useState('');
+  useEffect(() => {
+    if (typeof speechSynthesis === 'undefined') return;
+    const f = () => setVoices(speechSynthesis.getVoices());
+    f();
+    speechSynthesis.addEventListener('voiceschanged', f); // voices arrive late in most browsers
+    return () => speechSynthesis.removeEventListener('voiceschanged', f);
+  }, []);
+  const voiceSay = (w: string) => {
+    if (typeof speechSynthesis === 'undefined') return;
+    const u = new SpeechSynthesisUtterance(w);
+    const v = voices.find((x) => x.name === voiceName);
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = Math.max(0.1, Math.min(4, speed));
+    speechSynthesis.speak(u);
+  };
   const [msg, setMsg] = useState<string | null>(null);
   // cutting an alphabet recording into letters
   const [sens, setSens] = useState(0.55);
@@ -170,6 +189,12 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
       if (/^[\p{L}\p{M}]/u.test(m)) {
         const whole = m.length > 1 ? pick(m.toLowerCase()) : null;
         const parts = whole ? [m] : graphemes(m);
+        // a word with a letter nobody recorded is said by the voice, whole, so it is still heard
+        if (fill && !whole && parts.some((g) => !lex.has(g.toLowerCase()) && !lex.has(g))) {
+          ev.push({ t, item: null, y: 0.3, semis: 0, ch: m, say: m });
+          t += Math.max(0.3, m.length * 0.08) / sp;
+          continue;
+        }
         // the same word comes back as the same takes (a few drift to another take each time, so words slowly change)
         const wk = m.toLowerCase();
         const known = !whole && lexOn ? words.current.get(wk) : undefined;
@@ -210,13 +235,14 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
   const stop = () => {
     timers.current.forEach((x) => window.clearTimeout(x));
     timers.current = [];
+    if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
     setPlaying(false);
   };
   stopRef.current = stop;
   useEffect(() => () => stop(), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const start = () => {
-    if (!items.length) { setMsg('put the recorded letters in a bank first ("+ letters from the library" below)'); return; }
+    if (!items.length && !fill) { setMsg('put the recorded letters in a bank first ("+ letters from the library" below), or let the voice fill in'); return; }
     stop();
     setMsg(null);
     setPlaying(true);
@@ -229,15 +255,49 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
         setPreview(src);
       }
       const { ev, end, missing } = score(src);
-      if (missing.length) setMsg(`no sound for: ${missing.join(' ')}`);
+      const said = ev.filter((e) => e.say).map((e) => e.say);
+      if (missing.length) setMsg(fill ? `said by the voice, because no recording has: ${missing.join(' ')}` : `no sound for: ${missing.join(' ')}`);
       ev.forEach((e) => {
+        if (e.say) { const w = e.say; timers.current.push(window.setTimeout(() => voiceSay(w), Math.max(0, e.t * 1000))); return; }
         if (!e.item) return;
         const it = e.item;
         timers.current.push(window.setTimeout(() => fire(it, { y: e.y, semis: e.semis, maxDur: longest / 1000 }), Math.max(0, e.t * 1000)));
       });
+      void said;
       timers.current.push(window.setTimeout(() => { if (loopRef.current) round(); else setPlaying(false); }, Math.max(100, end * 1000 + 500)));
     };
     round();
+  };
+
+  /** ready-made ways of writing the text; they set the text or grammar and the pacing, then you press Say it */
+  const study = (k: 'machine' | 'choir' | 'erode' | 'dislocate') => {
+    const pick1 = <X,>(a: X[]) => a[Math.floor(Math.random() * a.length)];
+    if (k === 'machine') {
+      setGrammar('# a machine of mouth sounds\nSTART -> BAR{4,8}\nBAR -> C C C _ | C C _ | C C C C _ (2)\nC -> p | t (2) | k | b | d | g | s | f');
+      setMode('grammar'); setOwn(false); setStep(70); setWordGap(90); setLoose(25); setLoop(true);
+      setMsg('consonant machinery: press Say it; it loops, writing a new bar each time');
+    } else if (k === 'choir') {
+      setGrammar('# a choir without words\nSTART -> V{4,7} .\nV -> a ~ | e ~ | i ~ | o ~ | u ~ | m ~ | n ~');
+      setMode('grammar'); setOwn(true); setLongest(1600); setStep(260); setWordGap(300); setLoose(15); setLoop(true);
+      setMsg('choir without words: press Say it');
+    } else if (k === 'erode') {
+      const ws = (mode === 'grammar' ? preview || expandGrammar(grammar).text : text).split(/\s+/).filter(Boolean);
+      if (!ws.length) { setMsg('write a text first, then erode it'); return; }
+      const pieces = ws.map((w) => (w.match(/[\p{L}\p{M}]{1,2}/gu) ?? [w]).join(' ')).join('  ');
+      const letters = ws.join('').replace(/[^\p{L}\p{M}]/gu, '').split('').join('~');
+      setText(`${ws.join(' ')} … ${pieces} … ${letters}`);
+      setMode('text'); setOwn(false); setStep(130); setWordGap(220);
+      setMsg('erosion: the text became words, then pieces, then letters. Press Say it');
+    } else {
+      const keys = [...lex.keys()];
+      const long = keys.filter((x) => [...x].length > 1), short = keys.filter((x) => [...x].length === 1);
+      if (!keys.length) { setMsg('nothing is recorded yet to draw from: harvest or cut some sounds and put them in a bank'); return; }
+      const n = 5 + Math.floor(Math.random() * 4);
+      const out: string[] = [];
+      for (let i = 0; i < n; i++) out.push(long.length && Math.random() < 0.6 ? pick1(long) : Array.from({ length: 1 + Math.floor(Math.random() * 3) }, () => pick1(short.length ? short : long)).join(''));
+      setText(out.join(' ') + pick1(['.', '?', '!', '…']));
+      setMode('text'); setMsg('dislocated sentence written from your own sounds: press Say it');
+    }
   };
 
   const letterCount = useMemo(() => [...lex.keys()].filter((k) => [...k].length === 1).length, [lex]);
@@ -320,6 +380,19 @@ export function TextScore<T extends TextItem>({ items, fire, stopRef, addLetters
         <Button small onClick={addLetters} title="adds every library sound named as a letter or a symbol (a, b_2, k…) to bank P">+ letters from the library</Button>
       </div>
       {msg && <div style={{ color: 'var(--accent)', fontSize: 12 }}>{msg}</div>}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <Button small active={fill} onClick={() => setFill(!fill)} title="a word with a letter that was never recorded is said by the browser's voice, so you hear it right away">{fill ? 'a voice says what is not recorded' : 'silent where not recorded'}</Button>
+        {fill && (
+          <Select value={voiceName} options={[{ value: '', label: voices.length ? 'default voice' : 'default voice (none listed yet)' }, ...voices.map((v) => ({ value: v.name, label: `${v.name} (${v.lang})` }))]} onChange={setVoiceName} />
+        )}
+      </div>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span className="label">Studies</span>
+        <Button small onClick={() => study('machine')} title="plosives and fricatives, short and hard">Consonant machinery</Button>
+        <Button small onClick={() => study('choir')} title="vowels and nasals, long and overlapping">Choir without words</Button>
+        <Button small onClick={() => study('erode')} title="rewrites the text above in stages: words, then pieces, then letters">Alphabetic erosion</Button>
+        <Button small onClick={() => study('dislocate')} title="a phrase of words and pieces drawn at random from what you recorded">Dislocated sentence</Button>
+      </div>
       <Slider label="Speed" value={Math.round(speed * 100)} min={25} max={300} step={1} format={(v) => `×${(v / 100).toFixed(2)}`} onChange={(v) => setSpeed(v / 100)} />
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <Button small active={own} onClick={() => setOwn(!own)} title="each letter lasts as long as its own sound, instead of a fixed step">{own ? 'step follows each sound' : 'fixed step between letters'}</Button>

@@ -28,6 +28,26 @@ def mfa_version():
         return None
 
 
+def tts_engine():
+    for e in ("say", "espeak-ng"):
+        if shutil.which(e):
+            return e
+    return None
+
+
+def tts_voices():
+    try:
+        if tts_engine() == "say":
+            out = subprocess.run(["say", "-v", "?"], capture_output=True, text=True, timeout=20).stdout
+            return [l.split("  ")[0].strip() for l in out.splitlines() if l.strip()]
+        if tts_engine() == "espeak-ng":
+            out = subprocess.run(["espeak-ng", "--voices"], capture_output=True, text=True, timeout=20).stdout
+            return [l.split()[3] for l in out.splitlines()[1:] if len(l.split()) > 3]
+    except Exception:
+        pass
+    return []
+
+
 class H(BaseHTTPRequestHandler):
     def _send(self, code, obj):
         body = json.dumps(obj).encode()
@@ -43,6 +63,8 @@ class H(BaseHTTPRequestHandler):
         self._send(204, {})
 
     def do_GET(self):
+        if self.path.startswith("/voices"):
+            return self._send(200, {"engine": tts_engine(), "voices": tts_voices()})
         if self.path.startswith("/health"):
             v = mfa_version()
             self._send(200, {"ok": bool(v), "mfa": v, "note": None if v else "the `mfa` command was not found: activate the environment MFA is installed in"})
@@ -50,6 +72,8 @@ class H(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.path.startswith("/tts"):
+            return self._tts()
         if not self.path.startswith("/align"):
             return self._send(404, {"error": "not found"})
         tmp = tempfile.mkdtemp(prefix="unpoint-align-")
@@ -72,6 +96,31 @@ class H(BaseHTTPRequestHandler):
                 return self._send(500, {"error": "MFA could not align this: " + " | ".join(tail)})
             with open(os.path.join(out, js[0]), encoding="utf-8") as f:
                 self._send(200, json.load(f))
+        except Exception as e:  # noqa: BLE001
+            self._send(500, {"error": str(e)})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def _tts(self):
+        """Speech to a WAV file you can keep: macOS `say`, or espeak-ng where that is installed."""
+        tmp = tempfile.mkdtemp(prefix="unpoint-tts-")
+        try:
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            text, voice = (req.get("text") or "").strip(), (req.get("voice") or "").strip()
+            if not text:
+                return self._send(400, {"error": "no text"})
+            eng, out = tts_engine(), os.path.join(tmp, "take.wav")
+            if eng == "say":
+                cmd = ["say", "-o", out, "--data-format=LEI16@44100"] + (["-v", voice] if voice else []) + ["--", text]
+            elif eng == "espeak-ng":
+                cmd = ["espeak-ng", "-w", out] + (["-v", voice] if voice else []) + ["--", text]
+            else:
+                return self._send(500, {"error": "no speech engine found: install espeak-ng, or use macOS"})
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            if p.returncode != 0 or not os.path.exists(out):
+                return self._send(500, {"error": (p.stderr or "the speech engine produced nothing").strip()[:300]})
+            with open(out, "rb") as f:
+                self._send(200, {"audio": base64.b64encode(f.read()).decode(), "engine": eng, "voice": voice})
         except Exception as e:  # noqa: BLE001
             self._send(500, {"error": str(e)})
         finally:
