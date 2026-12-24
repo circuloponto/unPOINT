@@ -33,6 +33,7 @@ export function PhoneticLibrary({ addToBank }: { addToBank: (bank: 'P' | 'Q', so
   const [now, setNow] = useState<string | null>(null);
   const node = useRef<AudioBufferSourceNode | null>(null);
   const token = useRef(0);
+  const turn = useRef(0);
 
   const vocal = useMemo(() => sounds.filter((s) => s.vocal), [sounds]);
   const uniq = (f: (s: Sound) => string | undefined) => [ALL, ...[...new Set(vocal.map(f).filter((x): x is string => !!x))].sort()];
@@ -59,7 +60,7 @@ export function PhoneticLibrary({ addToBank }: { addToBank: (bank: 'P' | 'Q', so
     return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [shown, byIpa]);
 
-  const stop = () => { token.current++; try { node.current?.stop(); } catch { /* ended */ } node.current = null; setNow(null); };
+  const stop = () => { turn.current++; token.current++; try { node.current?.stop(); } catch { /* ended */ } node.current = null; setNow(null); };
   useEffect(() => stop, []);
   const hear = async (s: Sound): Promise<void> => {
     const mine = ++token.current;
@@ -78,13 +79,13 @@ export function PhoneticLibrary({ addToBank }: { addToBank: (bank: 'P' | 'Q', so
   };
   /** plays several in turn with a short gap, so realisations of one sound can be compared by ear */
   const inTurn = async (ss: Sound[]) => {
-    const mine = token.current + 1;
+    stop();
+    const run = ++turn.current;
     for (const s of ss) {
-      if (token.current + 1 !== mine && token.current !== mine) return;
+      if (turn.current !== run) return;
       await hear(s);
-      if (token.current !== mine) return;
+      if (turn.current !== run) return;
       await new Promise((r) => setTimeout(r, 250));
-      if (token.current !== mine) return;
     }
   };
 
