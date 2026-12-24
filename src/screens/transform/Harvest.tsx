@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { getBuffer } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
 import { Button, Panel, Select, Slider } from '../../components/ui';
+import { LocalHelper, doubtful } from '../../lib/align';
 import { addRendered } from '../../lib/ingest';
 import type { Sound, VocalGestureMetadata } from '../../lib/types';
 import { CATEGORIES, DELIVERY, SOURCES, VOICING, nextTake, setVocal } from '../../lib/vocal';
@@ -16,6 +17,8 @@ import { useApp } from '../../state/store';
 
 interface Range { a: number; b: number }
 type Word = { w: string; a: number; b: number; reviewed?: boolean };
+type Phone = { p: string; a: number; b: number; reviewed?: boolean };
+const ls = (k: string, d: string) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 
 /**
  * A first guess at when each word is said: the stretch where there is speech is shared out by how long each word is written,
@@ -81,6 +84,13 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
   const [text, setText] = useState('');
   const [words, setWords] = useState<Word[]>([]);
   const [wsel, setWsel] = useState(-1);
+  const [phones, setPhones] = useState<Phone[]>([]);
+  const [psel, setPsel] = useState(-1);
+  const [helperUrl, setHelperUrl] = useState(() => ls('unpoint.align.url', 'http://localhost:8765'));
+  const [dict, setDict] = useState(() => ls('unpoint.align.dict', 'english_mfa'));
+  const [acoustic, setAcoustic] = useState(() => ls('unpoint.align.acoustic', 'english_mfa'));
+  const [helperNote, setHelperNote] = useState<string | null>(null);
+  const [aligning, setAligning] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{ kind: 'new' | 'a' | 'b'; anchor: number } | null>(null);
   const playing = useRef<AudioBufferSourceNode | null>(null);
@@ -95,7 +105,7 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
     setBuf(null); setRange(null); setGestures([]); setGi(-1); setView({ a: 0, b: 1 });
     if (!src) return;
     void getBuffer(src.id).then((b) => { if (!off && b) { setBuf(b); setView({ a: 0, b: b.duration }); } }).catch(() => undefined);
-    setText(src.transcript?.text ?? ''); setWords(src.transcript?.words ?? []); setWsel(-1);
+    setText(src.transcript?.text ?? ''); setWords(src.transcript?.words ?? []); setWsel(-1); setPhones(src.transcript?.phones ?? []); setPsel(-1);
     setRights(src.vocal?.sourceType ?? (src.origin === 'REC' ? 'self-recorded' : 'unknown'));
     setLicence(src.vocal?.licence ?? ''); setUrl(src.vocal?.sourceUrl ?? '');
     setLanguage(src.vocal?.language ?? ''); setSpeaker(src.vocal?.speakerLabel ?? '');
@@ -144,6 +154,13 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
       g.fillRect(x0, H - 16, Math.max(1, x1 - x0 - 1), 16);
       if (x1 - x0 > 22) { g.fillStyle = '#fff'; g.font = '11px ui-monospace, Menlo, monospace'; g.fillText(w.w, x0 + 3, H - 4, Math.max(8, x1 - x0 - 6)); }
     });
+    phones.forEach((p, i) => {
+      const x0 = px(p.a), x1 = px(p.b);
+      if (x1 < 0 || x0 > W) return;
+      g.fillStyle = i === psel ? 'rgba(0,255,156,0.45)' : doubtful(p) ? 'rgba(255,90,90,0.35)' : p.reviewed ? 'rgba(90,160,255,0.3)' : 'rgba(255,200,80,0.22)';
+      g.fillRect(x0, H - 33, Math.max(1, x1 - x0 - 1), 16);
+      if (x1 - x0 > 12) { g.fillStyle = '#fff'; g.font = '11px ui-monospace, Menlo, monospace'; g.fillText(p.p, x0 + 2, H - 21, Math.max(6, x1 - x0 - 3)); }
+    });
     g.fillStyle = 'rgba(255,255,255,0.35)';
     for (const x of gestures) g.fillRect(px(x.t0), 0, 1, 6);
     if (range) {
@@ -151,7 +168,7 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
       g.fillRect(px(range.a) - 1, 0, 2, H);
       g.fillRect(px(range.b) - 1, 0, 2, H);
     }
-  }, [peaks, range, padA, padB, gestures, words, wsel, view.a, view.b]);
+  }, [peaks, range, padA, padB, gestures, words, wsel, phones, psel, view.a, view.b]);
 
   const timeAt = (e: React.PointerEvent) => {
     const r = canvas.current!.getBoundingClientRect();
@@ -204,9 +221,49 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
     playing.current = s;
   };
 
-  const saveText = (t: string, ws: Word[], machine = false) => {
+  const saveText = (t: string, ws: Word[], machine = false, ph: Phone[] = phones) => {
     if (!src) return;
-    useApp.getState().updateSound(src.id, { transcript: { text: t, language: language || undefined, machine: machine || undefined, words: ws } });
+    useApp.getState().updateSound(src.id, { transcript: { ...src.transcript, text: t, language: language || undefined, machine: machine || undefined, words: ws, phones: ph } });
+  };
+  const checkHelper = async () => {
+    try { localStorage.setItem('unpoint.align.url', helperUrl); localStorage.setItem('unpoint.align.dict', dict); localStorage.setItem('unpoint.align.acoustic', acoustic); } catch { /* not stored */ }
+    setHelperNote('looking for the helper…');
+    const r = await new LocalHelper(helperUrl, dict, acoustic).check();
+    setHelperNote(r.note);
+  };
+  const runAlign = async () => {
+    if (!buf || !src) return;
+    if (!text.trim()) { setMsg('type or paste the transcript first: the aligner needs to know what is said'); return; }
+    setAligning(true);
+    setMsg('aligning… this can take a while for a long recording');
+    try {
+      const h = new LocalHelper(helperUrl, dict, acoustic);
+      const c = await h.check();
+      if (!c.ok) { setHelperNote(c.note); setMsg(`no alignment: ${c.note}. You can still place the words by estimate and correct them by hand.`); return; }
+      const r = await h.align({ channels: Array.from({ length: buf.numberOfChannels }, (_, k) => buf.getChannelData(k)), sampleRate: buf.sampleRate, transcript: text, language: language || undefined });
+      const ws: Word[] = r.words.map((w) => ({ ...w }));
+      const ph: Phone[] = r.phones.map((p) => ({ ...p }));
+      setWords(ws); setPhones(ph); setWsel(-1); setPsel(-1);
+      useApp.getState().updateSound(src.id, { transcript: { text, language: language || undefined, words: ws, phones: ph, alignment: { provider: r.provider, model: r.model, at: Date.now() } } });
+      const bad = ph.filter(doubtful).length;
+      setMsg(`${ws.length} words and ${ph.length} phones from ${r.provider}. ${bad ? `${bad} phones are marked red (unmatched or very short): check those first. ` : ''}It is an estimate: listen and correct before you harvest.`);
+    } catch (e) { setMsg(`alignment failed: ${(e as Error).message}. Nothing was changed.`); }
+    finally { setAligning(false); }
+  };
+  const pickPhone = (i: number) => {
+    const p = phones[i];
+    if (!p) return;
+    setPsel(i);
+    setRange({ a: p.a, b: p.b });
+    setIpa(/^[A-Z0-9]+$/.test(p.p) ? '' : p.p); // ARPAbet labels are not IPA: leave the symbol for you to set
+    const span = Math.max(p.b - p.a, 0.2) * 5, mid = (p.a + p.b) / 2;
+    setView({ a: Math.max(0, mid - span / 2), b: Math.min(dur, mid + span / 2) });
+    void hear({ a: p.a, b: p.b });
+  };
+  const setPhoneTime = () => {
+    if (!range || psel < 0) return;
+    const ph = phones.map((p, i) => (i === psel ? { ...p, a: range.a, b: range.b, reviewed: true } : p));
+    setPhones(ph); saveText(text, words, false, ph);
   };
   const estimate = () => {
     if (!buf) return;
@@ -317,8 +374,19 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
             <textarea value={text} onChange={(e) => setText(e.target.value)} onBlur={() => saveText(text, words, src.transcript?.machine)} rows={2} spellCheck={false} aria-label="transcript" style={{ ...input, width: '100%', resize: 'vertical' }} />
             <div style={row}>
               <Button small disabled={!text.trim() || !buf} onClick={estimate}>Place the words (estimate)</Button>
+              <Button small disabled={!text.trim() || !buf || aligning} onClick={() => void runAlign()} title="needs the local helper (tools/mfa-helper.py); without it, place the words by estimate">{aligning ? 'aligning…' : 'Align with the helper (words and phones)'}</Button>
               {words.length > 0 && <span className="label">{words.length} words · {words.filter((w) => w.reviewed).length} corrected by you</span>}
             </div>
+            <details>
+              <summary className="label" style={{ cursor: 'pointer' }}>Alignment helper (optional): Montreal Forced Aligner on this computer</summary>
+              <div style={{ ...row, marginTop: 6 }}>
+                <input style={{ ...input, width: 200 }} value={helperUrl} onChange={(e) => setHelperUrl(e.target.value)} aria-label="helper address" />
+                <input style={{ ...input, width: 120 }} value={dict} onChange={(e) => setDict(e.target.value)} aria-label="dictionary" title="pronunciation dictionary name" />
+                <input style={{ ...input, width: 120 }} value={acoustic} onChange={(e) => setAcoustic(e.target.value)} aria-label="acoustic model" title="acoustic model name" />
+                <Button small onClick={() => void checkHelper()}>Check the helper</Button>
+              </div>
+              <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5, display: 'block', marginTop: 4 }}>The aligner needs Python and its models, so it runs outside the browser: see the top of tools/mfa-helper.py to install it, then run <b>python3 tools/mfa-helper.py</b>. Dictionary and model must match the language of the recording. Without it, everything still works by hand.{helperNote ? ` — ${helperNote}` : ''}</span>
+            </details>
             {words.length > 0 && (
               <>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
@@ -330,8 +398,22 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
                   <Button small disabled={wsel < 0 || !range} onClick={setWordTime}>Save the mark as this word's timing</Button>
                   <Button small disabled={wsel < 0 || wsel >= words.length - 1} onClick={mergeNext}>Merge with the next word</Button>
                   <Button small disabled={wsel < 0} onClick={dropWord}>Remove this word</Button>
-                  <Button small onClick={() => { setWords([]); setWsel(-1); saveText(text, []); }}>Forget the timing</Button>
+                  <Button small onClick={() => { setWords([]); setWsel(-1); setPhones([]); setPsel(-1); saveText(text, [], false, []); }}>Forget the timing</Button>
                 </div>
+                {phones.length > 0 && (
+                  <>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+                      {phones.filter((p) => wsel < 0 || (p.a + p.b) / 2 >= words[wsel].a - 0.01 && (p.a + p.b) / 2 <= words[wsel].b + 0.01).map((p) => {
+                        const i = phones.indexOf(p);
+                        return <button key={i} onClick={() => pickPhone(i)} title={`${p.a.toFixed(3)}–${p.b.toFixed(3)} s${doubtful(p) ? ' · unmatched or very short: check it' : ''}`} style={{ background: i === psel ? 'rgba(0,255,156,0.2)' : 'none', color: doubtful(p) ? 'var(--danger)' : p.reviewed ? '#7ab6ff' : 'var(--fg)', border: '1px solid var(--line-strong)', font: 'inherit', fontSize: 12, padding: '1px 5px', cursor: 'pointer' }}>{p.p}</button>;
+                      })}
+                    </div>
+                    <div style={row}>
+                      <Button small disabled={psel < 0 || !range} onClick={setPhoneTime}>Save the mark as this phone's timing</Button>
+                      <span className="label">{src.transcript?.alignment ? `phones from ${src.transcript.alignment.provider}${src.transcript.alignment.model ? ` (${src.transcript.alignment.model})` : ''}; red = unmatched or under 25 ms; blue = corrected by you. Labels may be ARPAbet, not IPA, depending on the model.` : ''}</span>
+                    </div>
+                  </>
+                )}
                 <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Click a word to mark and hear it. Drag the green edges where the word really starts and ends, then save the mark. A corrected word turns blue. Then harvest it as it is, or mark a smaller part of it (a syllable, a consonant) and harvest that.</span>
               </>
             )}
