@@ -90,15 +90,23 @@ const H = 340;
 const R = 18;
 const BAND = 26; // space under the waveform for the time marks
 
-export function SwarmView() {
-  const setView = useApp((s) => s.setView);
-  const sound = useApp((s) => s.sounds.find((x) => x.id === s.selectedId));
+/** what a voice remembers: its settings and memories, kept per voice (the first voice also reads the old single-instrument save) */
+function readVoice(id: string): { S?: St; mem?: St[] } | null {
+  try { return JSON.parse(localStorage.getItem(`${KEY}.${id}`) ?? (id === 'v1' ? localStorage.getItem(KEY) : null) ?? 'null'); } catch { return null; }
+}
+
+interface VoiceProps { id: string; active: boolean; audible: boolean; srcId: string | null; onPlay: () => void }
+
+/** one voice of the choir: its own frozen sound, selection, loops, grain heads, agitation and memories */
+function SwarmVoice({ id, active, audible, srcId, onPlay }: VoiceProps) {
+  const playing = audible;
+  const sound = useApp((s) => s.sounds.find((x) => x.id === srcId));
   const [S, setS] = useState<St>(() => {
-    try { const o = JSON.parse(localStorage.getItem(KEY) ?? 'null'); if (valid(o?.S)) return o.S as St; } catch { /* first visit */ }
+    try { const o = readVoice(id); if (valid(o?.S)) return o.S as St; } catch { /* first visit */ }
     return clone(FACT[0]);
   });
   const [mem, setMem] = useState<St[]>(() => {
-    try { const o = JSON.parse(localStorage.getItem(KEY) ?? 'null'); if (Array.isArray(o?.mem) && o.mem.length === 14 && o.mem.every(valid)) return o.mem as St[]; } catch { /* first visit */ }
+    try { const o = readVoice(id); if (Array.isArray(o?.mem) && o.mem.length === 14 && o.mem.every(valid)) return o.mem as St[]; } catch { /* first visit */ }
     return clone(FACT);
   });
   const [glide, setGlide] = useState(0.3);
@@ -110,19 +118,16 @@ export function SwarmView() {
   const [mixB, setMixB] = useState(1);
   const [mixX, setMixX] = useState(0);
   const [ready, setReady] = useState(false);
-  const [playing, setPlaying] = useState(false);
   const [frozen, setFrozen] = useState(false);
   const [mode, setMode] = useState('idle');
   const [secs, setSecs] = useState(0);
   const [live, setLive] = useState<Partial<Record<PKey, number>> | null>(null);
-  const [recording, setRecording] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
 
   const SR = useRef(S);
   const node = useRef<AudioWorkletNode | null>(null);
   const mic = useRef<{ st: MediaStream; src: MediaStreamAudioSourceNode } | null>(null);
-  const rec = useRef<TapRecorder | null>(null);
   const cv = useRef<HTMLCanvasElement>(null);
   const V = useRef<Viz | null>(null);
   const undo = useRef<string[]>([]);
@@ -220,9 +225,9 @@ export function SwarmView() {
 
   // remember the settings
   useEffect(() => {
-    const id = window.setTimeout(() => { try { localStorage.setItem(KEY, JSON.stringify({ S, mem })); } catch { /* storage full */ } }, 250);
+    const id = window.setTimeout(() => { try { localStorage.setItem(`${KEY}.${id}`, JSON.stringify({ S, mem })); } catch { /* storage full */ } }, 250);
     return () => window.clearTimeout(id);
-  }, [S, mem]);
+  }, [S, mem, id]);
 
   // glide towards a recalled memory
   useEffect(() => {
@@ -238,16 +243,6 @@ export function SwarmView() {
     }, 25);
     return () => window.clearInterval(id);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    const kd = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (e.code === 'Space' && tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'BUTTON' && tag !== 'CANVAS') { e.preventDefault(); setPlaying((p) => !p); }
-      if (e.key === 'Escape') setPlaying(false);
-    };
-    window.addEventListener('keydown', kd);
-    return () => window.removeEventListener('keydown', kd);
-  }, []);
 
   // ---------------------------------------------------------------- input
   function closeMic() {
@@ -276,30 +271,12 @@ export function SwarmView() {
     try { await openMic(); } catch { say('The microphone is not available here. If you just allowed it, press the button again. Otherwise select a sound in the library.', true); return; }
     post({ t: 'rec', mode: m });
     if (m === 'take') say('Recording, up to one minute. Press again to stop and freeze.');
-    else { if (!playing) setPlaying(true); say('You hear the microphone, so use headphones. Press Freeze to catch the last 12 seconds.'); }
+    else { if (!playing) onPlay(); say('You hear the microphone, so use headphones. Press Freeze to catch the last 12 seconds.'); }
   };
   const freezeToggle = () => {
-    if (!frozen && !playing) setPlaying(true);
+    if (!frozen && !playing) onPlay();
     post({ t: 'freeze', on: !frozen });
     say(frozen ? 'Thawed. Press Freeze to catch a moment.' : '');
-  };
-
-  const toggleRec = async () => {
-    if (!recording) {
-      await engine.ensure();
-      if (!engine.heard) return;
-      rec.current = new TapRecorder();
-      await rec.current.start(engine.heard);
-      setRecording(true);
-      return;
-    }
-    const take = rec.current?.stop();
-    rec.current = null;
-    setRecording(false);
-    if (!take) { say('nothing was recorded', true); return; }
-    const s = await addRendered({ channels: take.channels, sampleRate: take.sampleRate, name: `${sound?.name ?? 'sound'}_swarm`, parents: sound ? [sound.id] : [], tags: sound ? [...sound.tags] : [], recipe: [{ module: 'Swarm freezer (played)', params: { loops: Math.round(2 * Math.pow(128, SR.current.p.loops.n)), heads: SR.current.heads.length } }] });
-    useApp.getState().setLibraryTab('TRANSF');
-    say(`saved ${s.name} to the library`);
   };
 
   // ---------------------------------------------------------------- memories
@@ -383,6 +360,7 @@ export function SwarmView() {
   };
 
   useEffect(() => {
+    if (!active) return;
     let raf = 0;
     const draw = () => {
       raf = window.requestAnimationFrame(draw);
@@ -441,7 +419,7 @@ export function SwarmView() {
     };
     raf = window.requestAnimationFrame(draw);
     return () => window.cancelAnimationFrame(raf);
-  }, [playing, sel, dur]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playing, sel, dur, active]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const at = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -538,18 +516,11 @@ export function SwarmView() {
   const spdS = secsOf(grp.spd);
 
   return (
-    <ScreenFrame
-      title="Swarm freezer"
-      subtitle="instrument · frozen sound played by up to 256 loops and 16 dense grain heads, all agitated"
-      main={
-        <>
+    <div style={{ display: active ? 'flex' : 'none', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <Button onClick={() => setView('chain')}>← Chain</Button>
-            <Button active={playing} onClick={() => setPlaying(!playing)}>{playing ? '■ Stop (space)' : '▶ Play (space)'}</Button>
             <Button active={frozen} onClick={freezeToggle} title="hold the sound: a library sound or recording is frozen already; with live input this grabs the last 12 seconds">{frozen ? '❄ Frozen' : '❄ Freeze'}</Button>
             <Button active={mode === 'take'} onClick={() => void input('take')}>{mode === 'take' ? `■ Stop recording (${(V.current?.rn ?? 0) / (engine.context?.sampleRate ?? 48000) | 0} s)` : '● Record input'}</Button>
             <Button active={mode === 'live'} onClick={() => void input('live')}>{mode === 'live' ? 'Stop live input' : 'Live input'}</Button>
-            <Button active={recording} onClick={() => void toggleRec()}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>
             <Button small disabled={!canUndo} onClick={doUndo}>Undo</Button>
             <Button small onClick={() => post({ t: 'phase', rand: false })} title="put every loop back at the start of the selection">Reset phase</Button>
             <Button small onClick={() => post({ t: 'phase', rand: true })} title="scatter the loops through the selection">Random phase</Button>
@@ -608,6 +579,121 @@ export function SwarmView() {
             </div>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Memories hold every value, the agitation groups and the grain heads. They are kept in this browser. Memory 15 nudges the sound; 16 is a full surprise.</span>
           </Panel>
+    </div>
+  );
+}
+
+interface Tab { id: string; name: string; srcId: string | null; muted: boolean; solo: boolean }
+const TABS_KEY = `${KEY}.tabs`;
+const MAX_VOICES = 8;
+
+/** the choir: one tab per voice, all sounding at once */
+export function SwarmView() {
+  const setView = useApp((s) => s.setView);
+  const selectedId = useApp((s) => s.selectedId);
+  const sounds = useApp((s) => s.sounds);
+  const [tabs, setTabs] = useState<Tab[]>(() => {
+    try { const o = JSON.parse(localStorage.getItem(TABS_KEY) ?? 'null'); if (Array.isArray(o?.tabs) && o.tabs.length) return o.tabs as Tab[]; } catch { /* first visit */ }
+    return [{ id: 'v1', name: 'voice 1', srcId: useApp.getState().selectedId ?? null, muted: false, solo: false }];
+  });
+  const [active, setActive] = useState(() => tabs[0].id);
+  const [playing, setPlaying] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
+  const rec = useRef<TapRecorder | null>(null);
+  const first = useRef(true);
+  const anySolo = tabs.some((t) => t.solo);
+  const audible = (t: Tab) => playing && !t.muted && (!anySolo || t.solo);
+  const patch = (id: string, p: Partial<Tab>) => setTabs((ts) => ts.map((t) => (t.id === id ? { ...t, ...p } : t)));
+
+  useEffect(() => { try { localStorage.setItem(TABS_KEY, JSON.stringify({ tabs })); } catch { /* storage full */ } }, [tabs]);
+
+  // choosing a sound in the library gives it to the voice you are looking at
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    if (selectedId) setTabs((ts) => ts.map((t) => (t.id === active ? { ...t, srcId: selectedId } : t)));
+  }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const kd = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (e.code === 'Space' && tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'BUTTON' && tag !== 'CANVAS') { e.preventDefault(); setPlaying((p) => !p); }
+      if (e.key === 'Escape') setPlaying(false);
+    };
+    window.addEventListener('keydown', kd);
+    return () => window.removeEventListener('keydown', kd);
+  }, []);
+
+  const addTab = () => {
+    if (tabs.length >= MAX_VOICES) { setMsg({ text: `${MAX_VOICES} voices is the limit.`, error: true }); return; }
+    const id = `v${Date.now().toString(36)}`;
+    setTabs([...tabs, { id, name: `voice ${tabs.length + 1}`, srcId: selectedId ?? null, muted: false, solo: false }]);
+    setActive(id);
+    setMsg(null);
+  };
+  const delTab = (id: string) => {
+    if (tabs.length < 2) return;
+    const rest = tabs.filter((t) => t.id !== id);
+    setTabs(rest);
+    if (active === id) setActive(rest[0].id);
+    try { localStorage.removeItem(`${KEY}.${id}`); } catch { /* ignore */ }
+  };
+
+  const toggleRec = async () => {
+    if (!recording) {
+      await engine.ensure();
+      if (!engine.heard) return;
+      rec.current = new TapRecorder();
+      await rec.current.start(engine.heard);
+      setRecording(true);
+      return;
+    }
+    const take = rec.current?.stop();
+    rec.current = null;
+    setRecording(false);
+    if (!take) { setMsg({ text: 'nothing was recorded', error: true }); return; }
+    const used = tabs.map((t) => sounds.find((x) => x.id === t.srcId)).filter((x): x is NonNullable<typeof x> => !!x);
+    const s = await addRendered({ channels: take.channels, sampleRate: take.sampleRate, name: `${used[0]?.name ?? 'sound'}_choir`, parents: used.map((x) => x.id), tags: used[0] ? [...used[0].tags] : [], recipe: [{ module: 'Swarm freezer (played)', params: { voices: tabs.length } }] });
+    useApp.getState().setLibraryTab('TRANSF');
+    setMsg({ text: `saved ${s.name} to the library` });
+  };
+
+  const cur = tabs.find((t) => t.id === active) ?? tabs[0];
+  return (
+    <ScreenFrame
+      title="Swarm freezer"
+      subtitle="instrument · a choir of frozen sounds, each played by up to 256 loops and 16 dense grain heads"
+      main={
+        <>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Button onClick={() => setView('chain')}>← Chain</Button>
+            <Button active={playing} onClick={() => setPlaying(!playing)}>{playing ? '■ Stop all (space)' : '▶ Play all (space)'}</Button>
+            <Button active={recording} onClick={() => void toggleRec()}>{recording ? '■ Stop · save to library' : '● Record the choir → library'}</Button>
+          </div>
+          {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'stretch', borderBottom: '1px solid var(--line-strong)', paddingBottom: 8 }}>
+            {tabs.map((t) => {
+              const snd = sounds.find((x) => x.id === t.srcId);
+              const on = t.id === cur.id;
+              return (
+                <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 4, border: `1px solid ${on ? 'var(--accent)' : 'var(--line-strong)'}`, padding: '2px 6px', opacity: audible(t) || !playing ? 1 : 0.5 }}>
+                  <button onClick={() => setActive(t.id)} title={snd ? snd.name : 'no sound yet'} style={{ background: 'transparent', border: 0, color: on ? 'var(--accent)' : 'var(--fg)', cursor: 'pointer', textAlign: 'left', font: 'inherit', fontSize: 12, maxWidth: 190, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {t.name}<span style={{ color: 'var(--fg-dim)' }}>{snd ? ` · ${snd.name}` : ' · empty'}</span>
+                  </button>
+                  <Button small active={t.muted} onClick={() => patch(t.id, { muted: !t.muted })} title="silence this voice">M</Button>
+                  <Button small active={t.solo} onClick={() => patch(t.id, { solo: !t.solo })} title="hear only the voices marked S">S</Button>
+                  <Button small onClick={() => delTab(t.id)} disabled={tabs.length < 2} title="remove this voice">✕</Button>
+                </div>
+              );
+            })}
+            <Button small onClick={addTab} disabled={tabs.length >= MAX_VOICES} title="a new voice, with the library sound you have selected">+ voice</Button>
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="label">Name of this voice</span>
+            <input value={cur.name} onChange={(e) => patch(cur.id, { name: e.target.value })} style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '4px 8px', font: 'inherit', fontSize: 12, width: 180 }} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>A sound you pick in the library goes to the voice you are looking at; the others keep theirs. Each voice has its own selection, loops, heads, agitation and memories.</span>
+          </div>
+          {tabs.map((t) => <SwarmVoice key={t.id} id={t.id} active={t.id === cur.id} audible={audible(t)} srcId={t.srcId} onPlay={() => setPlaying(true)} />)}
         </>
       }
     />
