@@ -22,6 +22,8 @@ interface Viz { pin: number[]; pout: number[]; rms: number[]; mp: [number, numbe
 const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
 const ACC = '#00ff9c';
 const NEG = '#ff7a45';
+/** Wander's speed knob, 0..1, as cycles per second (0.03 to 3 Hz) */
+const wHz = (v: number) => 0.03 * Math.pow(100, v);
 const dbPct = (p: number) => clamp((20 * Math.log10(Math.max(p, 1e-6)) + 60) / 60, 0, 1);
 
 function load(): { S: VState; scenes: (VState | null)[] } {
@@ -91,9 +93,9 @@ export function VoidView() {
   const [midi, setMidi] = useState(false);
   const [hover, setHover] = useState<number | null>(null);
   const [wander, setWander] = useState(false);
-  const [wAmt, setWAmt] = useState(0.3);
-  const [wSpd, setWSpd] = useState(0.35);
-  const wOpt = useRef({ amt: 0.3, spd: 0.35 });
+  const [wAmt, setWAmt] = useState(0.6);
+  const [wSpd, setWSpd] = useState(0.5);
+  const wOpt = useRef({ amt: 0.6, spd: 0.5 });
   wOpt.current = { amt: wAmt, spd: wSpd };
   /** while wandering: base eases toward target (where edits, presets and scenes go), and every value circles around base */
   const Wd = useRef<{ base: VState; target: VState; ph: Float64Array; fr: Float64Array } | null>(null);
@@ -207,7 +209,7 @@ export function VoidView() {
       raf = requestAnimationFrame(step);
       const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
       last = now;
-      tt += dt * 0.01 * Math.pow(50, wOpt.current.spd); // 0.01 to 0.5 Hz
+      tt += dt * wHz(wOpt.current.spd); // 0.03 to 3 Hz
       acc += dt;
       const w = Wd.current;
       if (!w || acc < 0.04) return;
@@ -591,8 +593,8 @@ export function VoidView() {
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
               <Button primary={!wander} active={wander} onClick={() => setWander(!wander)} title="every knob drifts slowly on its own around where you left it; your moves, presets and scenes still steer it">{wander ? '■ Stop wandering' : '~ Wander'}</Button>
               <div style={{ display: 'flex', gap: 4 }}>
-                <Knob label="how far" show={`${Math.round(wAmt * 100)} %`} value={wAmt} dflt={0.3} onChange={setWAmt} />
-                <Knob label="how fast" show={`${(0.01 * Math.pow(50, wSpd)).toFixed(2)} Hz`} value={wSpd} dflt={0.35} onChange={setWSpd} />
+                <Knob label="how far" show={`${Math.round(wAmt * 100)} %`} value={wAmt} dflt={0.6} onChange={setWAmt} />
+                <Knob label="how fast" show={`${wHz(wSpd).toFixed(2)} Hz`} value={wSpd} dflt={0.5} onChange={setWSpd} />
               </div>
             </div>
           </div>

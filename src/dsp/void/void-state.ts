@@ -262,11 +262,11 @@ export function wanderV(b: VState, t: number, amt: number, ph: Float64Array, fr:
     return clamp(x + u * amt * weight * (hi - lo), lo, hi);
   };
   o.ch.forEach((c) => {
-    c.gain = w(c.gain, 0.15, 0, 1); c.freq = w(c.freq, 0.6, 0, 1); c.res = w(c.res, 0.35, 0, 1); c.drive = w(c.drive, 0.4, 0, 1);
-    c.mod = w(c.mod, 0.4, 0, 1); c.rate = w(c.rate, 0.4, 0, 1); c.pan = w(c.pan, 0.5, -1, 1); c.level = w(c.level, 0.2, 0, 1);
+    c.gain = w(c.gain, 0.15, 0, 1); c.freq = w(c.freq, 0.8, 0, 1); c.res = w(c.res, 0.5, 0, 1); c.drive = w(c.drive, 0.6, 0, 1);
+    c.mod = w(c.mod, 0.6, 0, 1); c.rate = w(c.rate, 0.6, 0, 1); c.pan = w(c.pan, 0.8, -1, 1); c.level = w(c.level, 0.3, 0, 1);
   });
-  o.m = o.m.map((x) => { const v = w(Math.abs(x), 0.5, 0, 1); return x === 0 ? 0 : Math.sign(x) * Math.max(0.01, v); });
-  o.mac.fb = w(o.mac.fb, 0.25, 0, 1); o.mac.res = w(o.mac.res, 0.3, 0, 1); o.mac.cpl = w(o.mac.cpl, 0.4, 0, 1); o.mac.ins = w(o.mac.ins, 0.4, 0, 1);
+  o.m = o.m.map((x) => { const v = w(Math.abs(x), 0.7, 0, 1); return x === 0 ? 0 : Math.sign(x) * Math.max(0.01, v); });
+  o.mac.fb = w(o.mac.fb, 0.3, 0, 1); o.mac.res = w(o.mac.res, 0.5, 0, 1); o.mac.cpl = w(o.mac.cpl, 0.6, 0, 1); o.mac.ins = w(o.mac.ins, 0.6, 0, 1);
   o.ms.hp = w(o.ms.hp, 0.2, 0, 1); o.ms.lp = w(o.ms.lp, 0.3, 0, 1); o.ms.sat = w(o.ms.sat, 0.3, 0, 1);
   return o;
 }
