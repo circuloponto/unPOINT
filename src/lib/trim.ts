@@ -85,3 +85,70 @@ export async function restoreOriginal(id: string): Promise<void> {
   app.updateSound(id, { duration: buffer.duration, loop: sound.originalLoop ?? undefined, edited: false, originalLoop: undefined });
   app.bumpAudio();
 }
+
+/** The loudest sample of a sound, in dBFS (−Infinity for silence). */
+export async function peakDb(id: string): Promise<number> {
+  const buffer = await getBuffer(id);
+  if (!buffer) return -Infinity;
+  let p = 0;
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const d = buffer.getChannelData(c);
+    for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > p) p = a; }
+  }
+  return p > 0 ? 20 * Math.log10(p) : -Infinity;
+}
+
+/**
+ * Changes a sound's level by `gainDb`. Same rules as trimSound: RAW sounds are never changed (a copy is made),
+ * 'replace' keeps the untouched original so "Restore original" brings it back, 'copy' adds a new sound.
+ */
+export async function gainSound(id: string, gainDb: number, mode: TrimMode): Promise<string> {
+  const app = useApp.getState();
+  const sound = app.sounds.find((s) => s.id === id);
+  const buffer = await getBuffer(id);
+  if (!sound || !buffer) throw new Error('sound not available');
+  if (mode === 'replace' && sound.kind === 'RAW') mode = 'copy';
+
+  const g = Math.pow(10, gainDb / 20);
+  const sr = buffer.sampleRate;
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => {
+    const d = buffer.getChannelData(c).slice();
+    for (let i = 0; i < d.length; i++) d[i] *= g;
+    return d;
+  });
+  const blob = encodeWav(channels, sr);
+  const peaks = computePeaks(await decodeBlob(blob));
+
+  if (mode === 'replace') {
+    const current = await db.loadAudio(id);
+    if (current) await db.saveOriginal(id, current);
+    await Promise.all([db.saveAudio(id, blob), db.savePeaks(id, peaks)]);
+    forgetBuffer(id);
+    app.setPeaks(id, peaks);
+    app.updateSound(id, { edited: true, originalLoop: sound.edited ? sound.originalLoop : sound.loop ?? null });
+    app.bumpAudio();
+    return id;
+  }
+
+  const taken = new Set(app.sounds.map((s) => s.name));
+  const tag = `${gainDb >= 0 ? '+' : ''}${gainDb.toFixed(1)}dB`.replace('.', 'p');
+  let name = `${sound.name}_${tag}`;
+  for (let i = 2; taken.has(name); i++) name = `${sound.name}_${tag}_${i}`;
+  const copy = app.addSound({
+    name,
+    kind: sound.kind,
+    origin: sound.origin,
+    duration: buffer.duration,
+    sampleRate: sr,
+    tags: [...sound.tags],
+    notes: '',
+    phaseRole: sound.phaseRole,
+    vocal: sound.vocal,
+    punct: sound.punct,
+    loop: sound.loop,
+    parents: [sound.id],
+  });
+  await Promise.all([db.saveAudio(copy.id, blob), db.savePeaks(copy.id, peaks)]);
+  app.setPeaks(copy.id, peaks);
+  return copy.id;
+}

@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { engine } from '../audio/engine';
 import { LoadAudioButton } from '../components/LoadAudioButton';
-import { Button, Chip, Panel } from '../components/ui';
+import { Button, Chip, Panel, Slider } from '../components/ui';
 import { WaveEditor, type Region, type Tool } from '../components/WaveEditor';
 import { secs } from '../lib/format';
 import { confirmDeleteSound } from '../lib/ingest';
-import { restoreOriginal, trimSound } from '../lib/trim';
+import { gainSound, peakDb, restoreOriginal, trimSound } from '../lib/trim';
 import type { PhaseRole, Sound } from '../lib/types';
 import { useApp } from '../state/store';
 import { ScreenFrame } from './ScreenFrame';
@@ -136,6 +136,66 @@ function TrimPanel({
           <Button disabled={busy} onClick={async () => { setBusy(true); try { await restoreOriginal(sound.id); } catch (e) { setError(e instanceof Error ? e.message : 'restore failed'); } setBusy(false); }} title="put back the sound exactly as it was before it was trimmed">↺ Restore original</Button>
         )}
         <Button disabled={!trim || busy} onClick={() => apply('copy')}>Save as new</Button>
+      </div>
+      {error && <div style={{ color: 'var(--danger)', fontSize: 13 }}>{error}</div>}
+    </Panel>
+  );
+}
+
+// ---------------------------------------------------------------- gain
+
+const dbTxt = (d: number) => (Number.isFinite(d) ? `${d >= 0 ? '+' : ''}${d.toFixed(1)} dB` : 'silent');
+
+function GainPanel({ sound }: { sound: Sound }) {
+  const rev = useApp((s) => s.audioRev);
+  const [gain, setGain] = useState(0);
+  const [peak, setPeak] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let dead = false;
+    setPeak(null);
+    void peakDb(sound.id).then((p) => { if (!dead) setPeak(p); });
+    return () => { dead = true; };
+  }, [sound.id, rev]);
+  useEffect(() => { setGain(0); setError(''); }, [sound.id]);
+
+  const after = peak === null ? null : peak + gain;
+  const clips = after !== null && after > 0;
+
+  const apply = async (mode: 'replace' | 'copy') => {
+    if (!gain) return;
+    setBusy(true);
+    setError('');
+    try {
+      const id = await gainSound(sound.id, gain, mode);
+      setGain(0);
+      if (id !== sound.id) useApp.getState().select(id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'gain failed');
+    }
+    setBusy(false);
+  };
+
+  return (
+    <Panel
+      title="Gain"
+      accent={gain !== 0}
+      aside={<span className="label">{peak === null ? 'measuring…' : `peak ${dbTxt(peak)}FS${gain ? ` → ${dbTxt(after!)}FS` : ''}`}</span>}
+    >
+      <Slider label="Gain" min={-36} max={36} step={0.1} value={gain} format={dbTxt} onChange={setGain} />
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {[-6, -3, -1, 1, 3, 6].map((d) => (
+          <Button small key={d} onClick={() => setGain(Math.max(-36, Math.min(36, +(gain + d).toFixed(1))))}>{d > 0 ? `+${d}` : d} dB</Button>
+        ))}
+        <Button small disabled={peak === null || !Number.isFinite(peak)} onClick={() => peak !== null && setGain(+Math.max(-36, Math.min(36, -1 - peak)).toFixed(1))} title="sets the gain so the loudest point lands at −1 dBFS">Normalize to −1 dB</Button>
+        <Button small disabled={!gain} onClick={() => setGain(0)}>Reset</Button>
+      </div>
+      {clips && <div style={{ color: 'var(--danger)', fontSize: 13 }}>The loudest point would go over 0 dBFS and may distort when played or exported.</div>}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <Button primary disabled={!gain || busy} onClick={() => apply('replace')} title={sound.kind === 'RAW' ? 'raw sounds are never changed: this saves a copy at the new level instead' : 'changes this sound\'s level; the original is kept and can be restored'}>{sound.kind === 'RAW' ? 'Apply gain → new copy' : 'Apply gain'}</Button>
+        <Button disabled={!gain || busy} onClick={() => apply('copy')}>Save as new</Button>
       </div>
       {error && <div style={{ color: 'var(--danger)', fontSize: 13 }}>{error}</div>}
     </Panel>
@@ -363,6 +423,7 @@ export function Classify() {
             drag to set {tool} · drag an edge to adjust · click to move playhead · shift-drag to scrub · listen until it stops being its source
           </span>
           <TrimPanel sound={sound} trim={trim} setTrim={setTrim} loop={loop} />
+          <GainPanel sound={sound} />
           <VocabularyPanel sound={sound} />
           <Panel
             title="Phase role · open question"
