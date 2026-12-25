@@ -58,6 +58,8 @@ export function App() {
 
   useEffect(() => {
     void hydrate();
+    // ask the browser not to clear the library when it runs short of space (without this it may, silently)
+    void navigator.storage?.persist?.().catch(() => false);
     return startAutosave();
   }, [hydrate]);
 

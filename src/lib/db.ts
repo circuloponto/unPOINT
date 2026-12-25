@@ -44,6 +44,20 @@ function db() {
   return dbp;
 }
 
+/** a sound that could not be written is gone after a reload: say so loudly, once a minute at most */
+let lastWarn = 0;
+function saveFailed(e: unknown) {
+  console.error('unPOINT: saving to browser storage failed', e);
+  if (Date.now() - lastWarn < 60000) return;
+  lastWarn = Date.now();
+  const full = e instanceof DOMException && e.name === 'QuotaExceededError';
+  alert(
+    full
+      ? 'The browser storage is full: the last sound was NOT saved and will be gone after a reload. Delete some sounds, or save a session file (Settings) to keep everything.'
+      : `A sound could NOT be saved to browser storage and will be gone after a reload (${e instanceof Error ? e.message : String(e)}). Save a session file (Settings) to keep your work.`,
+  );
+}
+
 export const store = {
   async loadSession(): Promise<SessionData | undefined> {
     return (await db()).get('session', 'current');
@@ -55,14 +69,24 @@ export const store = {
     return (await db()).getAll('sounds');
   },
   async saveSound(s: Sound) {
-    await (await db()).put('sounds', s);
+    try {
+      await (await db()).put('sounds', s);
+    } catch (e) {
+      saveFailed(e);
+      throw e;
+    }
   },
   async deleteSound(id: string) {
     const d = await db();
     await Promise.all([d.delete('sounds', id), d.delete('audio', id), d.delete('audio', `orig:${id}`), d.delete('peaks', id)]);
   },
   async saveAudio(id: string, blob: Blob) {
-    await (await db()).put('audio', blob, id);
+    try {
+      await (await db()).put('audio', blob, id);
+    } catch (e) {
+      saveFailed(e);
+      throw e;
+    }
   },
   /** the untouched original of a sound that was edited in place; written once, never overwritten */
   async saveOriginal(id: string, blob: Blob) {
