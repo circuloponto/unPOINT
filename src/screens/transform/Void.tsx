@@ -218,14 +218,34 @@ export function VoidView() {
       commit(wanderV(w.base, tt, wOpt.current.amt, w.ph, w.fr));
     };
     raf = requestAnimationFrame(step);
-    return () => { cancelAnimationFrame(raf); Wd.current = null; };
+    // leaving the screen mid-wander: what gets kept is your sound, not wherever the drift was
+    return () => { cancelAnimationFrame(raf); if (Wd.current) SR.current = Wd.current.target; Wd.current = null; };
   }, [wander]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // keep the state between visits
+  /** stopping Wander glides every knob back to your sound (where you left it, with your moves during the wander) */
+  const toggleWander = () => {
+    if (!wander) { setWander(true); return; }
+    const w = Wd.current;
+    Wd.current = null;
+    setWander(false);
+    if (w) glideTo(w.target, 1);
+  };
+
+  // keep the state between visits: while wandering, your sound (not the drift) is what is kept
+  const scR = useRef(scenes);
+  scR.current = scenes;
+  const saveT = useRef<number | null>(null);
+  const saveNow = () => {
+    if (saveT.current !== null) { window.clearTimeout(saveT.current); saveT.current = null; }
+    try { localStorage.setItem(KEY, JSON.stringify({ S: Wd.current ? Wd.current.target : SR.current, scenes: scR.current })); } catch { /* storage full */ }
+  };
   useEffect(() => {
-    const id = window.setTimeout(() => { try { localStorage.setItem(KEY, JSON.stringify({ S, scenes })); } catch { /* storage full */ } }, 400);
-    return () => window.clearTimeout(id);
-  }, [S, scenes]);
+    if (saveT.current === null) saveT.current = window.setTimeout(saveNow, 400);
+  }, [S, scenes]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    window.addEventListener('beforeunload', saveNow);
+    return () => { window.removeEventListener('beforeunload', saveNow); saveNow(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const start = async () => {
     await engine.ensure();
@@ -591,7 +611,7 @@ export function VoidView() {
             ))}
             {xyPad}
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-              <Button primary={!wander} active={wander} onClick={() => setWander(!wander)} title="every knob drifts slowly on its own around where you left it; your moves, presets and scenes still steer it">{wander ? '■ Stop wandering' : '~ Wander'}</Button>
+              <Button primary={!wander} active={wander} onClick={toggleWander} title="every knob drifts on its own around where you left it; your moves, presets and scenes still steer it. Stopping brings every knob back to your sound">{wander ? '■ Stop wandering' : '~ Wander'}</Button>
               <div style={{ display: 'flex', gap: 4 }}>
                 <Knob label="how far" show={`${Math.round(wAmt * 100)} %`} value={wAmt} dflt={0.6} onChange={setWAmt} />
                 <Knob label="how fast" show={`${wHz(wSpd).toFixed(2)} Hz`} value={wSpd} dflt={0.5} onChange={setWSpd} />
