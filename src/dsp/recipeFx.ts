@@ -56,8 +56,9 @@ const depthReveal: ModuleDef = {
     { kind: 'num', id: 'gapGrow', label: 'Silence grows with depth', min: 0, max: 100, step: 1, def: 25, fmt: pct },
     { kind: 'num', id: 'pitch', label: 'Lower by, each repeat', min: 0, max: 12, step: 0.1, def: 1.5, fmt: (v) => `${v.toFixed(1)} st` },
     { kind: 'num', id: 'depth', label: 'How far the last one is', min: 0, max: 100, step: 1, def: 75, fmt: pct },
+    { kind: 'num', id: 'total', label: 'Whole thing lasts (0 = as set above)', min: 0, max: 120, step: 0.1, def: 0, fmt: (v) => (v > 0 ? `${v.toFixed(1)} s` : 'free') },
   ],
-  summary: (v) => [`${num(v, 'steps')} repeats from ${ms(num(v, 'attack'))}`, `gap ${ms(num(v, 'gap'))}, −${num(v, 'pitch').toFixed(1)} st each`, `depth ${pct(num(v, 'depth'))}`],
+  summary: (v) => [`${num(v, 'steps')} repeats from ${ms(num(v, 'attack'))}`, `gap ${ms(num(v, 'gap'))}, −${num(v, 'pitch').toFixed(1)} st each`, `depth ${pct(num(v, 'depth'))}${num(v, 'total') > 0 ? `, ${num(v, 'total').toFixed(1)} s in all` : ''}`],
   process(a, v) {
     const sr = a.sr;
     const N = Math.round(num(v, 'steps'));
@@ -66,15 +67,35 @@ const depthReveal: ModuleDef = {
     const semi = num(v, 'pitch'), depth = num(v, 'depth') / 100;
     const src: Channels = a.ch.length > 1 ? [a.ch[0], a.ch[1]] : [a.ch[0], a.ch[0]];
     const srcLen = src[0].length;
+    const zOf = (k: number) => (N > 1 ? (k / (N - 1)) * depth : 0); // 0 = close, 1 = far
+    const rateOf = (k: number) => Math.pow(2, (-semi * k) / 12);
+    // f stretches every repeat after the first attack and every silence alike, so the whole lasts the target duration
+    const lenOf = (k: number, f: number) => Math.max(8, Math.min(srcLen, Math.round(att * (k ? Math.pow(grow, k) * f : 1) * sr)));
+    const outOf = (k: number, f: number) => Math.max(8, Math.floor(lenOf(k, f) / rateOf(k)));
+    const gapOf = (k: number, f: number) => Math.round(gap * (1 + gapGrow * k) * f * sr);
+    const tailOf = (k: number) => Math.round((0.004 + 0.03 * zOf(k)) * sr) + Math.round((0.15 + 1.8 * zOf(k)) * sr);
+    const span = (f: number) => {
+      let t = 0;
+      for (let k = 0; k < N - 1; k++) t += outOf(k, f) + gapOf(k, f);
+      return t + outOf(N - 1, f) + tailOf(N - 1);
+    };
+    let f = 1;
+    const target = num(v, 'total') * sr;
+    if (target > 0) {
+      // the length only grows with f: search it on a log scale
+      let lo = -10, hi = 10;
+      for (let it = 0; it < 50; it++) { const mid = (lo + hi) / 2; if (span(Math.exp(mid)) < target) lo = mid; else hi = mid; }
+      f = Math.exp((lo + hi) / 2);
+    }
 
     // build each repeat, then place them one after another with silence between
     const pieces: { at: number; ch: [Float32Array, Float32Array] }[] = [];
     let at = 0;
     for (let k = 0; k < N; k++) {
-      const z = N > 1 ? (k / (N - 1)) * depth : 0; // 0 = close, 1 = far
-      const len = Math.max(8, Math.min(srcLen, Math.round(att * Math.pow(grow, k) * sr)));
-      const rate = Math.pow(2, (-semi * k) / 12);
-      const outLen = Math.max(8, Math.floor(len / rate));
+      const z = zOf(k);
+      const len = lenOf(k, f);
+      const rate = rateOf(k);
+      const outLen = outOf(k, f);
       const fin = Math.min(Math.round(0.001 * sr), outLen >> 2);
       const fout = Math.max(Math.round(0.003 * sr), Math.round(outLen * 0.3));
       const gain = Math.pow(10, (-16 * z) / 20);
@@ -112,7 +133,7 @@ const depthReveal: ModuleDef = {
       }
       pieces.push({ at, ch });
       // the next one starts after this one's direct sound has ended, plus a silence that widens with depth
-      at += outLen + Math.round(gap * (1 + gapGrow * k) * sr);
+      at += outLen + gapOf(k, f);
     }
 
     const total = Math.max(...pieces.map((p) => p.at + p.ch[0].length));
