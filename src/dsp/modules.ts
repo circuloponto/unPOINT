@@ -16,6 +16,7 @@ import { SPECTRAL2_MODULES } from './spectral2';
 import { MORE_MODULES } from './more';
 import { PITCH_MODULES } from './pitchmods';
 import { CDP_MODULES } from './cdp';
+import { RECIPE_MODULES } from './recipeFx';
 import { LPG_MODULES } from './lpg';
 import { GRM_MODULES } from './grm/effects';
 import { BEAST1_MODULES } from './beast/tools1';
@@ -414,6 +415,7 @@ export const MODULES: ModuleDef[] = [
   ...GRM_MODULES,
   ...BEAST1_MODULES,
   ...BEAST2_MODULES,
+  ...RECIPE_MODULES,
   ...SEGMENT_MODULES,
   ...SPECTRAL_MODULES,
   ...GRANULAR_MODULES,

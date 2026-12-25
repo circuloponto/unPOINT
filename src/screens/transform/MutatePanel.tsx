@@ -8,7 +8,7 @@ import { useApp } from '../../state/store';
 
 const FAMILIES: { id: string; label: string }[] = [
   { id: 'time', label: 'Time' }, { id: 'granular', label: 'Granular' }, { id: 'pitch', label: 'Pitch' }, { id: 'spectral', label: 'Spectral' }, { id: 'filter', label: 'Filter' },
-  { id: 'space', label: 'Space' }, { id: 'distort', label: 'Distort' }, { id: 'dynamics', label: 'Dynamics' }, { id: 'mod', label: 'Mod' },
+  { id: 'space', label: 'Space' }, { id: 'distort', label: 'Distort' }, { id: 'dynamics', label: 'Dynamics' }, { id: 'mod', label: 'Mod' }, { id: 'recipes', label: 'Recipes' },
 ];
 
 /** modules whose length or cost can explode when their settings are randomised */

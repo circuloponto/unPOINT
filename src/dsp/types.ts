@@ -56,7 +56,8 @@ export type PaletteTab =
   | 'mod'
   | 'beast'
   | 'grm'
-  | 'modules';
+  | 'modules'
+  | 'recipes';
 
 export interface Env {
   /** global WARMTH from the top bar, 0..1 */

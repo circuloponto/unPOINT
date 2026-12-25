@@ -19,6 +19,7 @@ export const TABS: { id: PaletteTab; label: string; about: string }[] = [
   { id: 'mod', label: 'Modulation', about: 'Processors that vary one thing with another: ring modulation, FM, chorus, phasing, tremolo-like motion.' },
   { id: 'beast', label: 'BEAST', about: 'Ports of BEASTtools (University of Birmingham, BEAST; GPL-3) to stereo: gate/duck, envelope following, levelling, spectral noise reduction, decorrelation, multi-delay, EQ, filter banks, rotation and wandering panning. Modified from the originals: see Credits.' },
   { id: 'grm', label: 'GRM', about: 'Three granular and shuffling instruments in the GRM manner, each also an effect that renders the sound in the chain: Couvée (streams giving birth to grains), Hachoir (a fragment shuffler) and Swarm (a frozen sound played by hundreds of loops and grain heads). The buttons open the instrument; the cards below add the effect to the chain.' },
+  { id: 'recipes', label: 'Recipes', about: 'Effects composed to an idea: each one is a whole gesture over time built from several processes, like an echo that goes deeper into space and reveals more of the sound each time. A growing family.' },
   { id: 'modules', label: 'Devices', about: 'Processors inspired by tape machines and experimental hardware. Each is a processor with its own controls; a saved setting of it would be a preset.' },
 ];
 
