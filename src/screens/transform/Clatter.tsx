@@ -30,7 +30,7 @@ import type { Feat } from '../../lib/roles';
 import { makeZip } from '../../lib/zip';
 import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
-import { captureId, useCaptures } from '../../state/captures';
+import { captureId, isSilent, useCaptures } from '../../state/captures';
 import { ensureAnalysed } from '../../lib/soundmap/analyse';
 import { ScreenFrame } from '../ScreenFrame';
 
@@ -1588,19 +1588,24 @@ export function ClatterView() {
     if (!capIr.current || capIr.current.sig !== sig) { const seed = 1 + Math.floor(Math.random() * 2 ** 30); capIr.current = { sig, seed, ir: seededIr(ctx, p, seed) }; }
     return { rev: { p: { ...p }, ir: capIr.current.ir }, irSeed: capIr.current.seed };
   };
-  const capture = async (plan: Plan, seed: number, origin: 'generate' | 'live') => {
+  /** false when the render came out silent: it is not kept */
+  const capture = async (plan: Plan, seed: number, origin: 'generate' | 'live'): Promise<boolean> => {
     const { rev, irSeed } = await capRev();
     const [buffer, bufferMoving] = await Promise.all([renderPlan(plan, seed, false, null), renderPlan(plan, seed, true, rev)]);
+    if (isSilent({ buffer, bufferMoving })) return false;
     useCaptures.getState().add({ id: captureId(), sourceName: plan.item.name, createdAt: Date.now(), seed, settings: settingsOf(plan, rev.p, irSeed), buffer, bufferMoving, features: null, position: null, kept: false, tags: [], parentId: null, origin, plan, rev });
     ensureAnalysed();
+    return true;
   };
   /** draws and renders sounds without playing them: each plan is drawn from its own seed, then goes through the same steps as a live trigger (processors, depth, balance) */
   const generate = async () => {
     if (!L.current.banks.P.length && !L.current.banks.Q.length) { setMsg({ text: 'load sounds into bank P or Q first', error: true }); return; }
     genStop.current = false;
     let made = 0;
-    for (let i = 0; i < genN && !genStop.current; i++) {
-      setGenBusy(`rendering ${i + 1} / ${genN}`);
+    let silent = 0;
+    // silent renders do not count: it keeps drawing until it has made as many as asked (with a limit, in case everything is silent)
+    for (let i = 0; made < genN && i < genN * 3 && !genStop.current; i++) {
+      setGenBusy(`rendering ${made + 1} / ${genN}`);
       const seed = 1 + Math.floor(Math.random() * 2 ** 30);
       let plan = withSeed(seed, () => draw(R()));
       if (!plan) break;
@@ -1608,10 +1613,10 @@ export function ClatterView() {
       if (l.modChance > 0 && Math.random() * 100 < l.modChance && (plan.kind !== 'journey' || Math.random() * 100 < l.journeyFx)) plan = await bake(plan);
       if (!plan.depth && l.depthOn && l.depthFx && plan.fx.length) plan = { ...plan, depth: l.depth / 200, depthDb: l.depthDb / 2, depthRev: l.depthRev / 200 };
       if (l.balance && (plan.fx.length || plan.noise)) plan = await balanceChain(plan);
-      try { await capture(plan, seed, 'generate'); made++; } catch { /* a sound that fails to render is skipped */ }
+      try { if (await capture(plan, seed, 'generate')) made++; else silent++; } catch { /* a sound that fails to render is skipped */ }
     }
     setGenBusy(null);
-    setMsg({ text: `captured ${made} sounds · open the Sound map to hear them` });
+    setMsg({ text: `captured ${made} sounds${silent ? ` · ${silent} silent renders left out` : ''} · open the Sound map to hear them`, error: made === 0 });
   };
 
   const trigger = async (y = R(), sc?: Score, forced?: Plan) => {

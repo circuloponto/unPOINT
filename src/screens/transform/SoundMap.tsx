@@ -67,6 +67,8 @@ export function SoundMapView() {
   const [sort, setSort] = useState<SortKey>('new');
   // anything captured but not yet measured is sent to the analysis worker
   useEffect(() => { ensureAnalysed(); }, [captures.length]);
+  // captures made before silent ones were left out: removed when the map opens
+  useEffect(() => { const n = useCaptures.getState().removeSilent(); if (n) setMsg({ text: `removed ${n} silent sounds` }); }, []);
   const analysed = captures.filter((c) => c.features).length;
 
   /** a sequence playing through the list: stopping, or playing anything else, ends it */

@@ -8,6 +8,16 @@ import type { CaptureSettings, Plan } from '../screens/transform/Clatter';
 import type { RevP } from '../screens/transform/Clatter';
 
 export const MAX_CAPTURES = 200;
+/** a capture whose peak is below this (dBFS) is silent and is not kept */
+export const SILENT_DB = -70;
+
+/** the peak of a buffer in dBFS */
+export function peakDb(b: AudioBuffer): number {
+  let pk = 0;
+  for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > pk) pk = a; } }
+  return pk > 0 ? 20 * Math.log10(pk) : -Infinity;
+}
+export const isSilent = (c: { buffer: AudioBuffer; bufferMoving: AudioBuffer }) => peakDb(c.buffer) < SILENT_DB || peakDb(c.bufferMoving) < SILENT_DB;
 
 export interface Capture {
   id: string;
@@ -40,6 +50,8 @@ interface CapState {
   replaceAudio: (id: string, buffer: AudioBuffer, bufferMoving: AudioBuffer) => void;
   clearUnkept: () => void;
   setFeatures: (id: string, f: Record<string, number>) => void;
+  /** removes the silent ones, returns how many */
+  removeSilent: () => number;
 }
 
 let seq = 0;
@@ -48,6 +60,7 @@ export const captureId = () => `cap${Date.now().toString(36)}${(++seq).toString(
 export const useCaptures = create<CapState>((set) => ({
   captures: [],
   add: (c) => set((s) => {
+    if (isSilent(c)) return s; // nothing to hear: not kept
     const all = [...s.captures, c];
     // over the limit: the oldest that are not kept go first
     let over = all.filter((x) => !x.kept).length - MAX_CAPTURES;
@@ -56,5 +69,10 @@ export const useCaptures = create<CapState>((set) => ({
   toggleKeep: (id) => set((s) => ({ captures: s.captures.map((c) => (c.id === id ? { ...c, kept: !c.kept } : c)) })),
   replaceAudio: (id, buffer, bufferMoving) => set((s) => ({ captures: s.captures.map((c) => (c.id === id ? { ...c, buffer, bufferMoving } : c)) })),
   clearUnkept: () => set((s) => ({ captures: s.captures.filter((c) => c.kept) })),
+  removeSilent: () => {
+    let n = 0;
+    set((s) => ({ captures: s.captures.filter((c) => { const bad = isSilent(c); if (bad) n++; return !bad; }) }));
+    return n;
+  },
   setFeatures: (id, f) => set((s) => ({ captures: s.captures.map((c) => (c.id === id ? { ...c, features: f } : c)) })),
 }));
