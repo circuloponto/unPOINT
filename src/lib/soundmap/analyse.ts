@@ -1,15 +1,25 @@
 /** Runs the sound-map analysis in a Web Worker, one sound at a time, so audio and interface never wait for it. */
 import type { AnalyseReply } from './analysis.worker';
 import type { Features } from './features';
+import type { Point } from './points';
 import { useCaptures } from '../../state/captures';
 
 let worker: Worker | null = null;
 const waiting = new Map<string, { ok: (f: Features) => void; fail: (e: Error) => void }>();
+const waitingPts = new Map<string, { ok: (p: Point[]) => void; fail: (e: Error) => void }>();
 
 function getWorker(): Worker {
   if (worker) return worker;
   worker = new Worker(new URL('./analysis.worker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = (e: MessageEvent<AnalyseReply>) => {
+    if ('points' in e.data || waitingPts.has(e.data.id)) {
+      const p = waitingPts.get(e.data.id);
+      if (!p) return;
+      waitingPts.delete(e.data.id);
+      if ('points' in e.data) p.ok(e.data.points);
+      else p.fail(new Error('error' in e.data ? e.data.error : 'no points'));
+      return;
+    }
     const w = waiting.get(e.data.id);
     if (!w) return;
     waiting.delete(e.data.id);
@@ -19,6 +29,8 @@ function getWorker(): Worker {
   worker.onerror = () => {
     for (const w of waiting.values()) w.fail(new Error('the analysis worker stopped'));
     waiting.clear();
+    for (const w of waitingPts.values()) w.fail(new Error('the analysis worker stopped'));
+    waitingPts.clear();
     worker = null;
   };
   return worker;
@@ -52,4 +64,26 @@ export function ensureAnalysed() {
       .catch((e: unknown) => { failed.set(c.id, e instanceof Error ? e.message : String(e)); })
       .finally(() => { pending.delete(c.id); });
   }
+}
+
+/** the change points of a file for slow reading, found once per sound (by source and length) in the worker */
+const ptsCache = new Map<string, Point[] | 'busy' | 'failed'>();
+const ptsKey = (sourceId: string, b: AudioBuffer) => `${sourceId}|${b.length}`;
+/** the points if they are known, null while they are being found (which this starts) */
+export function pointsOf(sourceId: string, b: AudioBuffer): Point[] | null {
+  const k = ptsKey(sourceId, b);
+  const c = ptsCache.get(k);
+  if (Array.isArray(c)) return c;
+  if (c === 'failed') return [];
+  if (c === 'busy') return null;
+  ptsCache.set(k, 'busy');
+  const x = new Float32Array(b.length);
+  for (let ch = 0; ch < b.numberOfChannels; ch++) { const d = b.getChannelData(ch); for (let i = 0; i < d.length; i++) x[i] += d[i] / b.numberOfChannels; }
+  const id = `pts:${k}`;
+  new Promise<Point[]>((ok, fail) => {
+    waitingPts.set(id, { ok, fail });
+    try { getWorker().postMessage({ id, x, sr: b.sampleRate, kind: 'points' }, [x.buffer]); }
+    catch (e) { waitingPts.delete(id); fail(e instanceof Error ? e : new Error('could not start the analysis worker')); }
+  }).then((p) => { ptsCache.set(k, p); }).catch(() => { ptsCache.set(k, 'failed'); });
+  return null;
 }

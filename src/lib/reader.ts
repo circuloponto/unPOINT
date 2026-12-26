@@ -42,3 +42,16 @@ export function hann(n: number): Float32Array {
   for (let i = 0; i < n; i++) w[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (n - 1));
   return w;
 }
+
+/** points added and removed by hand in one file (seconds); they take precedence over the analysis */
+export interface HandPts { add: number[]; del: number[] }
+/** a hand removal matches an analysed point within this (s) */
+export const HAND_TOL = 0.06;
+/** the points in force: the analysed ones not removed by hand, and the ones added by hand (strength 1) */
+export function mergePoints(auto: { t: number; s: number }[], hand?: HandPts): { t: number; s: number; hand?: boolean }[] {
+  if (!hand) return auto;
+  return [
+    ...auto.filter((p) => !hand.del.some((d) => Math.abs(d - p.t) < HAND_TOL)),
+    ...hand.add.map((t) => ({ t, s: 1, hand: true })),
+  ].sort((a, b) => a.t - b.t);
+}

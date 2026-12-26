@@ -32,7 +32,7 @@ interface Reading {
   onEnd: () => void;
 }
 
-export interface ReadingInfo { name: string; pos: number; from: number; to: number }
+export interface ReadingInfo { id: number; item: Plan['item']; name: string; pos: number; from: number; to: number }
 
 export class SlowReader {
   private list: Reading[] = [];
@@ -45,7 +45,7 @@ export class SlowReader {
   ) {}
 
   get count() { return this.list.length; }
-  info(): ReadingInfo[] { return this.list.map((r) => ({ name: r.plan.item.name, pos: r.head.pos, from: r.plan.sliced ? r.plan.off : 0, to: r.head.dur })); }
+  info(): ReadingInfo[] { return this.list.map((r) => ({ id: r.id, item: r.plan.item, name: r.plan.item.name, pos: r.head.pos, from: r.plan.sliced ? r.plan.off : 0, to: r.head.dur })); }
 
   /** starts reading the plan's portion of its sound at `when`, into `dry` and the reverb send `wet` */
   add(plan: Plan, when: number, dry: AudioNode, wet: AudioNode, onEnd: () => void) {

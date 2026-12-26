@@ -29,6 +29,9 @@ import { MetaMeters } from './MetaMeters';
 import { SlowReader } from './slowReader';
 import { SPEED_DEFAULT, sliderOf, speedOf } from '../../lib/reader';
 import { ReadingLine } from './ReadingLine';
+import { ReadingWave } from './ReadingWave';
+import type { HandPts } from '../../lib/reader';
+import { pointsOf } from '../../lib/soundmap/analyse';
 import { Ear } from '../../lib/ear';
 import type { Axes, FormSpec } from '../../lib/form';
 import { MouthScore } from './MouthScore';
@@ -1382,6 +1385,8 @@ export function ClatterView() {
   const [slowOn, setSlowOn] = useState(false);
   const [slowChance, setSlowChance] = useState(100);
   const [readSpeed, setReadSpeed] = useState(SPEED_DEFAULT);
+  /** change points added or removed by hand, per source: kept in the session */
+  const [handPts, setHandPts] = useState<Record<string, HandPts>>({});
   // the three high-level controls: 50 leaves the detailed settings exactly as they are, less narrows them, more widens them
   const [depthOn, setDepthOn] = useState(true);
   const [depth, setDepth] = useState(60);
@@ -1874,6 +1879,7 @@ export function ClatterView() {
     if (l.mode === 'metastable' && l.slowOn && !sc && R() * 100 < l.slowChance) {
       voices.current++;
       const rp = plan;
+      pointsOf(rp.item.sourceId, rp.item.buf);
       getReader(ctx).add(rp, t0, dest, conv, () => { voices.current--; });
       hearAt(ctx, t0);
       setLast(`slow reading ×${l.readSpeed.toFixed(2)} · ${rp.item.name} · ${rp.semis >= 0 ? '+' : ''}${rp.semis.toFixed(1)} st · reverb ${Math.round(rp.wet * 100)}%${rp.fx.length ? ` · chain: ${rp.fx.map((f) => f.text).join(' → ')}` : ''}`);
@@ -2206,7 +2212,7 @@ export function ClatterView() {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
     trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], outDb: [outDb, setOutDb], cqOn: [cqOn, setCqOn], cqAmt: [cqAmt, setCqAmt], cqMax: [cqMax, setCqMax], cqTilt: [cqTilt, setCqTilt], intrPct: [intrPct, setIntrPct], intrCut: [intrCut, setIntrCut], intrBack: [intrBack, setIntrBack], noiseAmt: [noiseAmt, setNoiseAmt], noiseDb: [noiseDb, setNoiseDb], noiseMix: [noiseMix, setNoiseMix], noiseLo: [noiseLo, setNoiseLo], noiseHi: [noiseHi, setNoiseHi], noiseSpeed: [noiseSpeed, setNoiseSpeed], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
-    mode: [mode, setMode], tension: [tension, setTension], coupling: [coupling, setCoupling], germ: [germ, setGerm], slowOn: [slowOn, setSlowOn], slowChance: [slowChance, setSlowChance], readSpeed: [readSpeed, setReadSpeed], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
+    mode: [mode, setMode], tension: [tension, setTension], coupling: [coupling, setCoupling], germ: [germ, setGerm], slowOn: [slowOn, setSlowOn], slowChance: [slowChance, setSlowChance], readSpeed: [readSpeed, setReadSpeed], handPts: [handPts, setHandPts], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
     depthOn: [depthOn, setDepthOn], depth: [depth, setDepth], depthFx: [depthFx, setDepthFx], depthDb: [depthDb, setDepthDb], depthRev: [depthRev, setDepthRev],
     bandOn: [bandOn, setBandOn], bandF: [bandF, setBandF], bandW: [bandW, setBandW],
@@ -2600,6 +2606,7 @@ export function ClatterView() {
                       <Slider label="Chance a sound is read slowly" value={slowChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setSlowChance} />
                     </div>
                     <ReadingLine reader={reader} />
+                    <ReadingWave reader={reader} hand={handPts} setHand={setHandPts} />
                   </>
                 )}
               </div>
