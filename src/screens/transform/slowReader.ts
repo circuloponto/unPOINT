@@ -1,0 +1,166 @@
+/**
+ * Slow reading: a triggered sound is not played once but read slowly, with overlapping grains, so it lasts much
+ * longer (×0.08: a 1 s portion takes about 12 s). Several readings can sound at once. Each keeps one identity for
+ * its whole length: the sound's own transposition, one effect chain shared by all its grains, its reverb amount,
+ * and a position in stereo that drifts slowly. Grains are scheduled on the audio clock with 200 ms of lookahead.
+ */
+import { GRAIN, XFADE, advance, grainStart, hann, nextHop } from '../../lib/reader';
+import type { ReadHead } from '../../lib/reader';
+import type { FxNode, FxSpec, Plan } from './Clatter';
+
+const LOOKAHEAD = 0.2;
+/** the grains overlap about four times: this keeps a reading about as loud as the sound played once */
+const COMP = 0.55;
+const WIN = hann(64);
+
+interface Reading {
+  id: number;
+  plan: Plan;
+  head: ReadHead;
+  rate: number;
+  next: number;
+  lastT: number;
+  input: GainNode;
+  env: GainNode;
+  pan: StereoPannerNode;
+  nodes: AudioNode[];
+  oscs: OscillatorNode[];
+  /** real seconds the whole reading takes, and the fade at each end */
+  fade: number;
+  fadingOut: boolean;
+  panNext: number;
+  onEnd: () => void;
+}
+
+export interface ReadingInfo { name: string; pos: number; from: number; to: number }
+
+export class SlowReader {
+  private list: Reading[] = [];
+  private timer = 0;
+  private n = 0;
+
+  constructor(
+    private ctx: AudioContext,
+    private opts: { speed: () => number; width: () => number; buildFx: (ctx: BaseAudioContext, f: FxSpec, when: number) => FxNode; rnd: () => number },
+  ) {}
+
+  get count() { return this.list.length; }
+  info(): ReadingInfo[] { return this.list.map((r) => ({ name: r.plan.item.name, pos: r.head.pos, from: r.plan.sliced ? r.plan.off : 0, to: r.head.dur })); }
+
+  /** starts reading the plan's portion of its sound at `when`, into `dry` and the reverb send `wet` */
+  add(plan: Plan, when: number, dry: AudioNode, wet: AudioNode, onEnd: () => void) {
+    const ctx = this.ctx;
+    const buf = plan.item.buf;
+    const from = plan.sliced ? plan.off : 0;
+    const to = plan.sliced ? Math.min(buf.duration, plan.off + plan.span) : buf.duration;
+    const realLen = (to - from) / Math.max(0.001, this.opts.speed());
+    const input = ctx.createGain();
+    const chain = plan.fx.map((f) => this.opts.buildFx(ctx, f, when));
+    let node: AudioNode = input;
+    for (const f of chain) { node.connect(f.input); node = f.output; }
+    const env = ctx.createGain();
+    const fade = Math.min(XFADE, realLen / 4);
+    env.gain.setValueAtTime(0, when);
+    env.gain.linearRampToValueAtTime(plan.level * COMP, when + Math.max(0.01, fade));
+    node.connect(env);
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(plan.curve[0] ?? 0, when);
+    const dg = ctx.createGain();
+    dg.gain.value = 1 - plan.wet * 0.5;
+    const send = ctx.createGain();
+    send.gain.value = plan.wet;
+    env.connect(pan);
+    pan.connect(dg).connect(dry);
+    pan.connect(send).connect(wet);
+    this.list.push({
+      id: ++this.n, plan, head: { pos: from, dur: to }, rate: Math.pow(2, plan.semis / 12), next: when, lastT: when,
+      input, env, pan, nodes: [input, env, pan, dg, send, ...chain.flatMap((f) => f.nodes)], oscs: chain.flatMap((f) => f.osc),
+      fade, fadingOut: false, panNext: when + 4 + 16 * this.opts.rnd(), onEnd,
+    });
+    this.run();
+  }
+
+  private run() {
+    if (this.timer) return;
+    this.timer = window.setInterval(() => this.tick(), 25);
+    this.tick();
+  }
+
+  /** stops scheduling; the readings keep their place */
+  pause() {
+    window.clearInterval(this.timer);
+    this.timer = 0;
+  }
+  /** goes on from where each reading was */
+  resume() {
+    const t = this.ctx.currentTime + 0.05;
+    for (const r of this.list) { r.next = t; r.lastT = t; }
+    if (this.list.length) this.run();
+  }
+
+  /** silences every reading at once */
+  stop() {
+    this.pause();
+    const t = this.ctx.currentTime;
+    for (const r of this.list) this.end(r, t, 0.02);
+    this.list = [];
+  }
+
+  private end(r: Reading, t: number, tau: number) {
+    r.env.gain.cancelScheduledValues(t);
+    r.env.gain.setTargetAtTime(0, t, tau);
+    r.oscs.forEach((o) => { try { o.stop(t + tau * 8 + 0.3); } catch { /* not started */ } });
+    window.setTimeout(() => r.nodes.forEach((n) => n.disconnect()), (tau * 8 + r.plan.tail + 0.5) * 1000);
+    r.onEnd();
+  }
+
+  private tick() {
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const speed = this.opts.speed();
+    for (const r of [...this.list]) {
+      if (r.next < now) { r.next = now + 0.01; r.lastT = r.next; }
+      while (r.next < now + LOOKAHEAD) {
+        const t = r.next;
+        const done = advance(r.head, t - r.lastT, speed);
+        r.lastT = t;
+        // the end draws near: fade out over the same time it faded in
+        const left = (r.head.dur - r.head.pos) / Math.max(0.001, speed);
+        if (!r.fadingOut && left <= r.fade) {
+          r.fadingOut = true;
+          r.env.gain.cancelScheduledValues(t);
+          r.env.gain.setValueAtTime(r.env.gain.value, t);
+          r.env.gain.linearRampToValueAtTime(0, t + Math.max(0.05, left));
+        }
+        if (done) {
+          this.list = this.list.filter((x) => x !== r);
+          this.end(r, t, 0.05);
+          break;
+        }
+        this.grain(r, t);
+        r.next = t + nextHop(this.opts.rnd);
+      }
+      // the position in stereo drifts slowly, a new direction every 20 s or so
+      if (now > r.panNext) {
+        const w = this.opts.width() / 100;
+        r.pan.pan.setTargetAtTime((this.opts.rnd() * 2 - 1) * w, now, 7);
+        r.panNext = now + 18 + 12 * this.opts.rnd();
+      }
+    }
+    if (!this.list.length) this.pause();
+  }
+
+  private grain(r: Reading, t: number) {
+    const ctx = this.ctx;
+    const span = GRAIN * r.rate;
+    const s = ctx.createBufferSource();
+    s.buffer = r.plan.item.buf;
+    s.playbackRate.value = r.rate;
+    const g = ctx.createGain();
+    g.gain.value = 0;
+    g.gain.setValueCurveAtTime(WIN, t, GRAIN);
+    s.connect(g).connect(r.input);
+    s.start(t, grainStart({ pos: r.head.pos, dur: r.plan.item.buf.duration }, span, this.opts.rnd), span);
+    s.onended = () => { s.disconnect(); g.disconnect(); };
+  }
+}
