@@ -2065,6 +2065,51 @@ export function ClatterView() {
     setPresetName(name);
     setMsg({ text: `preset "${name}" loaded` });
   };
+  /** every setting drawn at random within its slider's range (output level, voices, loudness target and the form are left alone); undo brings the settings before it back */
+  const beforeRandom = useRef<Record<string, unknown> | null>(null);
+  const randomizeAll = () => {
+    beforeRandom.current = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v]));
+    const M = Math.random;
+    const lin = (lo: number, hi: number, step: number) => Math.round((lo + M() * (hi - lo)) / step) * step;
+    const log = (lo: number, hi: number, step: number) => Math.round(lo * Math.pow(hi / lo, M()) / step) * step;
+    const pair = (f: () => number) => { const a = f(), b = f(); return [Math.min(a, b), Math.max(a, b)]; };
+    const coin = (p = 0.5) => M() < p;
+    /** a set of switches, at least one on */
+    const some = <K extends string>(r: Record<K, boolean>, p = 0.5) => {
+      const keys = Object.keys(r) as K[];
+      const out = Object.fromEntries(keys.map((k) => [k, coin(p)])) as Record<K, boolean>;
+      if (!keys.some((k) => out[k])) out[keys[Math.floor(M() * keys.length)]] = true;
+      return out;
+    };
+    setRate(log(0.5, 12, 0.1)); setLoose(lin(0, 100, 1)); setMix(lin(0, 100, 1));
+    setVary(lin(0, 100, 1)); setIdent(lin(0, 100, 1)); setRecur(lin(0, 100, 1)); setRecProb(lin(0, 100, 1));
+    { const [a, b] = pair(() => lin(0, 40, 1)); setRecMin(a); setRecMax(b); }
+    setWEcho(lin(0, 100, 5)); setWMut(lin(0, 100, 5)); setWRel(lin(0, 100, 5)); setRecDepth(lin(1, 4, 1));
+    setDepthOn(coin(0.7)); setDepth(lin(0, 100, 1)); setDepthFx(coin(0.3)); setDepthDb(lin(0, 30, 0.5)); setDepthRev(lin(0, 100, 1));
+    setCqOn(coin(0.4)); setCqAmt(lin(0, 100, 1) / 100); setCqMax(lin(1, 18, 0.5)); setCqTilt(lin(-6, 6, 0.5));
+    setBandOn(coin(0.3)); setBandF(log(80, 12000, 1)); setBandW(lin(0.2, 8, 0.05));
+    setFadeOn(coin(0.5)); { const [a, b] = pair(() => log(1, 2000, 1)); setFadeMin(a); setFadeMax(b); }
+    setSlice(coin(0.8)); { const [a, b] = pair(() => log(10, 5000, 5)); setSliceMin(a); setSliceMax(b); }
+    setModChance(lin(0, 100, 1)); setModMax(lin(1, 4, 1)); setModWild(lin(0, 100, 1)); setModSecs(lin(0.5, 10, 0.5)); setModTabs((t) => some(t, 0.6));
+    setFxChance(lin(0, 100, 1)); setFxMax(lin(1, 5, 1)); setFxOn((f) => some(f, 0.6));
+    // noise: drawn on its slider (cube-root) scale, so low chances are as likely as high ones
+    setNoisePct(Math.round(100 * Math.pow(M(), 3) * 100) / 100); setIntrPct(lin(0, 100, 1)); setIntrCut(lin(0, 100, 1)); setIntrBack(coin());
+    setNoiseDb(lin(-36, 6, 0.5)); setNoiseMix(lin(0, 100, 1)); setNoiseLo(log(20, 2000, 5)); setNoiseHi(log(500, 20000, 100)); setNoiseSpeed(log(0.25, 4, 0.05)); setNoiseAmt(lin(0, 100, 1)); setNoiseOn((n) => some(n, 0.4));
+    setTameOn(coin(0.4)); setTameChance(lin(0, 100, 1)); { const [a, b] = pair(() => lin(0, 48, 1)); setTameMin(a); setTameMax(Math.max(1, b)); }
+    setPitchOn(coin(0.7)); setPitch(lin(0, 36, 0.5)); setWidth(lin(0, 100, 1)); setTrajOn((t) => some(t, 0.6));
+    setJourneyFx(lin(0, 100, 1)); setTremDepth(lin(0, 100, 1)); setDopSt(lin(0, 8, 0.1)); setDistAmt(lin(0, 100, 1));
+    { const [a, b] = pair(() => lin(0, 100, 1)); setRevMin(a); setRevMax(b); }
+    { const [lc, hc] = [log(20, 800, 5), log(1000, 20000, 100)];
+      setRev({ time: log(0.3, 12, 0.1), pre: lin(0, 200, 1), damp: lin(0, 100, 1), bass: lin(0.3, 1.8, 0.05), early: lin(0, 100, 1), spread: lin(0, 100, 1), lowCut: lc, highCut: hc, lowShelf: lin(-12, 12, 0.5), midF: log(200, 6000, 10), midG: lin(-12, 12, 0.5), highShelf: lin(-18, 9, 0.5) }); }
+    setMsg({ text: 'every setting drawn at random (output level, voices and loudness target kept) · "↶ undo random" brings the last ones back' });
+  };
+  const undoRandom = () => {
+    const b = beforeRandom.current;
+    if (!b) return;
+    for (const [k, v] of Object.entries(b)) if (k in settings && v !== undefined) settings[k][1](v as never);
+    beforeRandom.current = null;
+    setMsg({ text: 'settings before the random draw are back' });
+  };
   const exportPresets = () => save(new Blob([JSON.stringify({ unpointClatterPresets: 1, presets }, null, 1)], { type: 'application/json' }), 'clatter-presets.json');
   const importPresets = async (f: File | undefined) => {
     if (!f) return;
@@ -2241,6 +2286,8 @@ export function ClatterView() {
               <option value="">{presets.length ? 'Load a preset…' : 'no presets yet'}</option>
               {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
             </select>
+            <Button onClick={randomizeAll} title="draws every setting at random within its range (output level, voices and loudness target stay)">⚄ Random settings</Button>
+            <Button small disabled={!beforeRandom.current} onClick={undoRandom} title="the settings from before the last random draw">↶ undo random</Button>
             <Button active={recording} onClick={toggleRec}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>
           </div>
           <div style={{ border: '1px solid var(--line-strong)', padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
