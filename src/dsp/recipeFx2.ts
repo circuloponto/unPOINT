@@ -1,5 +1,6 @@
 /**
- * Recipes, stage 3: Harmonic excavation (spectral), Inertia (resonant / feedback), Elastic deformation (time).
+ * Recipes, stages 3–4: Harmonic excavation (spectral), Inertia (resonant / feedback), Elastic deformation (time),
+ * Acoustic excavation (room).
  * Same contract as recipeFx.ts: ordinary modules on the 'recipes' tab with a `recipe` description.
  */
 import type { ModuleDef, Values } from './types';
@@ -368,4 +369,116 @@ const elasticDeformation: ModuleDef = {
   },
 };
 
-export const RECIPE_MODULES_2: ModuleDef[] = [harmonicExcavation, inertia, elasticDeformation];
+// ---------------------------------------------------------------- Acoustic excavation
+
+/** the room's decay time from the sound itself: median slope of the free decays (drops of 15 dB or more) in a 10 ms envelope */
+function estimateT60(x: Float32Array, sr: number): number | null {
+  const H = Math.max(1, Math.round(0.01 * sr));
+  const e: number[] = [];
+  for (let i = 0; i + H <= x.length; i += H) { let a = 0; for (let j = 0; j < H; j++) a += x[i + j] * x[i + j]; e.push(10 * Math.log10(a / H + 1e-12)); }
+  const top = e.reduce((m, v) => Math.max(m, v), -240);
+  const slopes: number[] = [];
+  for (let i = 1; i < e.length - 5; i++) {
+    if (!(e[i] >= e[i - 1] && e[i] > e[i + 1]) || e[i] < top - 40) continue;
+    let j = i, low = e[i];
+    while (j + 1 < e.length && e[j + 1] <= low + 1.5) { j++; low = Math.min(low, e[j]); if (low < top - 70) break; }
+    const drop = e[i] - low, secs = (j - i) * 0.01;
+    if (drop >= 15 && secs >= 0.05) slopes.push(drop / secs);
+    i = j;
+  }
+  if (!slopes.length) return null;
+  return Math.min(10, Math.max(0.15, 60 / median(slopes)));
+}
+
+const acousticExcavation: ModuleDef = {
+  id: 'recipe-acoustic-excavation',
+  tab: 'recipes',
+  name: 'Acoustic excavation',
+  blurb: 'takes the direct sound away and digs out the room it was recorded in',
+  about:
+    'Separates, as an estimate, three layers of a recording: the direct sound, the early reflections and the late reverberation of the room. You set the level of each, so the source can recede while its room comes forward; the room can also be extended, ringing on after the sound with the same decay. The room’s decay time is measured from the sound itself, or set by hand.',
+  recipe: {
+    family: 'F · Environmental / acoustic',
+    category: 'spatial / acoustic (statistical reverberation model, STFT)',
+    version: 1,
+    stochastic: false,
+    dsp: 'Decay time: measured from the free decays in a 10 ms energy envelope (median slope of drops of 15 dB or more), or set by hand. STFT (2048 Hann, hop 512). With the exponential decay model, the reverberant power at frame t is predicted from the smoothed power d frames earlier, times e^(−2δ·d·hop), δ = 3·ln10/T60: with d ≈ 50 ms it predicts the late reverb, with d = 1 frame (≈ 11 ms) early + late. Gains (over-subtraction set by separation strength, capped at 1, smoothed over frames) give three masks, direct = 1 − all, early = all − late, late; the output mask is their weighted sum. The room can be extended: a per-bin magnitude envelope of the late layer decays at the room’s rate and is resynthesised with fixed pseudo-random phases where it exceeds the late layer, past the end of the sound. Overlap-add, then matched to the input loudness.',
+    limits: 'No impulse response is used and no deconvolution is done: the layers are statistical estimates, so some direct sound leaks into the room and some room stays in the direct. Works on sounds recorded in a space with audible reverberation; on a dry, close recording there is little room to dig out and the result is mostly quieter. Over-subtraction causes faint watery artefacts (musical noise).',
+  },
+  params: [
+    { kind: 'num', id: 'direct', label: 'Direct sound', min: -60, max: 6, step: 0.5, def: -20, fmt: dbf },
+    { kind: 'num', id: 'early', label: 'Early reflections', min: -60, max: 12, step: 0.5, def: 0, fmt: dbf },
+    { kind: 'num', id: 'late', label: 'Late reverberation', min: -60, max: 12, step: 0.5, def: 4, fmt: dbf },
+    { kind: 'num', id: 'strength', label: 'Separation strength', min: 25, max: 300, step: 5, def: 120, fmt: pct },
+    { kind: 'num', id: 't60', label: 'Room decay time (0 = measure it)', min: 0, max: 10, step: 0.05, def: 0, fmt: (v) => (v > 0 ? `${v.toFixed(2)} s` : 'measured') },
+    { kind: 'num', id: 'extend', label: 'Extend the room after the sound', min: 0, max: 100, step: 1, def: 30, fmt: pct },
+    { kind: 'num', id: 'smooth', label: 'Smoothing (less watery)', min: 0, max: 100, step: 1, def: 50, fmt: pct },
+  ],
+  summary: (v) => [`direct ${dbf(num(v, 'direct'))}, early ${dbf(num(v, 'early'))}, late ${dbf(num(v, 'late'))}`, `strength ${pct(num(v, 'strength'))}, T60 ${num(v, 't60') > 0 ? `${num(v, 't60').toFixed(2)} s` : 'measured'}`, `extend ${pct(num(v, 'extend'))}`],
+  process(a, v) {
+    const sr = a.sr, len = a.ch[0].length;
+    const mono = monoOf(a.ch);
+    const T60 = num(v, 't60') > 0 ? num(v, 't60') : estimateT60(mono, sr) ?? 1.2;
+    const gd = Math.pow(10, num(v, 'direct') / 20), ge = Math.pow(10, num(v, 'early') / 20), gl = Math.pow(10, num(v, 'late') / 20);
+    const k = num(v, 'strength') / 100, ext = num(v, 'extend') / 100, sm = 0.2 + 0.7 * (num(v, 'smooth') / 100);
+    const N = 2048, hop = N >> 2, hopS = hop / sr;
+    const tail = ext > 0 ? Math.round(Math.min(12, T60 * 1.2) * sr) : 0;
+    const total = len + tail;
+    const pad = (d: Float32Array) => { if (!tail) return d; const o = new Float32Array(total); o.set(d); return o; };
+
+    const M = stft(pad(mono), N);
+    const { T, K } = M;
+    const delta = (3 * Math.LN10) / T60;
+    const dl = Math.max(2, Math.round(0.05 / hopS));
+    const aL = Math.exp(-2 * delta * dl * hopS), aE = Math.exp(-2 * delta * hopS);
+    const Ps: Float32Array[] = [];
+    const mask: Float32Array[] = [], lateG: Float32Array[] = [];
+    const gAll = new Float32Array(K), gLate = new Float32Array(K);
+    for (let t = 0; t < T; t++) {
+      const p = new Float32Array(K);
+      for (let b = 0; b < K; b++) { const P = M.re[t][b] ** 2 + M.im[t][b] ** 2; p[b] = t ? 0.6 * Ps[t - 1][b] + 0.4 * P : P; }
+      Ps.push(p);
+      const m = new Float32Array(K), lg = new Float32Array(K);
+      for (let b = 0; b < K; b++) {
+        const P = M.re[t][b] ** 2 + M.im[t][b] ** 2 + 1e-12;
+        const rl = t >= dl ? aL * Ps[t - dl][b] : 0, ra = t >= 1 ? aE * Ps[t - 1][b] : 0;
+        let ga = Math.min(1, (k * ra) / P), gL = Math.min(1, (k * rl) / P);
+        ga = Math.max(ga, gL);
+        gAll[b] = sm * gAll[b] + (1 - sm) * ga;
+        gLate[b] = sm * gLate[b] + (1 - sm) * gL;
+        const A = Math.max(gAll[b], gLate[b]), L = gLate[b];
+        m[b] = gd * (1 - A) + ge * (A - L) + gl * L;
+        lg[b] = L * gl;
+      }
+      mask.push(m); lateG.push(lg);
+    }
+
+    const decayHop = Math.exp(-delta * hopS);
+    const out = a.ch.map((d) => {
+      const X = stft(pad(d), N);
+      const env = new Float32Array(K);
+      // fixed phases for the extended room (the same settings always give the same result)
+      const R = rng(9001);
+      for (let t = 0; t < T; t++) {
+        for (let b = 0; b < K; b++) {
+          const re = X.re[t][b], im = X.im[t][b];
+          const lateMag = Math.hypot(re, im) * lateG[t][b];
+          X.re[t][b] = re * mask[t][b];
+          X.im[t][b] = im * mask[t][b];
+          if (ext > 0) {
+            env[b] = Math.max(lateMag, env[b] * decayHop);
+            const add = (env[b] - lateMag) * ext;
+            if (add > 0) { const ph = R() * 2 * Math.PI; X.re[t][b] += add * Math.cos(ph); X.im[t][b] += add * Math.sin(ph); }
+          }
+        }
+      }
+      return istft(X, total);
+    });
+    const fe = Math.min(total, Math.round(0.02 * sr));
+    for (const c of out) for (let i = 0; i < fe; i++) c[total - 1 - i] *= i / fe;
+    matchLevel(out, a.ch);
+    return { ch: out, sr };
+  },
+};
+
+export const RECIPE_MODULES_2: ModuleDef[] = [harmonicExcavation, inertia, elasticDeformation, acousticExcavation];
