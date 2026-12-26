@@ -184,6 +184,7 @@ export function SoundMapView() {
 
   const main = (
     <>
+      <div><Button small onClick={() => { stop(); setView('clatter'); }}>← back to Clatter</Button></div>
       {status && <div style={{ fontSize: 13 }}>{status}</div>}
       {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
       <Panel
