@@ -435,4 +435,136 @@ const crystallisation: ModuleDef = {
   },
 };
 
-export const RECIPE_MODULES: ModuleDef[] = [fracture, crystallisation, depthReveal];
+// ---------------------------------------------------------------- Attack transplant
+
+/** where the event begins: the first moment the 1 ms envelope rises above `db` below the sound's peak */
+function firstOnset(x: Float32Array, sr: number, db = 40): number {
+  let pk = 0;
+  for (let i = 0; i < x.length; i++) pk = Math.max(pk, Math.abs(x[i]));
+  if (pk <= 0) return 0;
+  const thr = pk * Math.pow(10, -db / 20), k = 1 - Math.exp(-1 / (0.001 * sr));
+  let e = 0;
+  for (let i = 0; i < x.length; i++) { e += k * (Math.abs(x[i]) - e); if (e > thr) return Math.max(0, i - Math.round(0.002 * sr)); }
+  return 0;
+}
+const peakOf = (ch: Float32Array[], from = 0, to = Infinity) => {
+  let p = 0;
+  for (const c of ch) for (let i = Math.max(0, from); i < Math.min(c.length, to); i++) p = Math.max(p, Math.abs(c[i]));
+  return p;
+};
+
+const attackTransplant: ModuleDef = {
+  id: 'recipe-attack-transplant',
+  tab: 'recipes',
+  name: 'Attack transplant',
+  blurb: 'gives the sound a different attack, keeping its body and decay',
+  about:
+    'Finds where the sound begins and splits it into its attack (the first few milliseconds) and its body. The attack is then replaced: by the attack of another sound from the library, by a synthetic click, by the original attack reshaped (swelled in softly, made harder, or reversed so it rises into the body). The new attack is crossfaded into the untouched body. A struck object can begin like a bowed one, a voice can begin like a hit.',
+  recipe: {
+    family: 'D · Morphological transformation',
+    category: 'envelope / morphology (transient–body split)',
+    version: 1,
+    stochastic: false,
+    needs: 'another sound, only for "attack of another sound"',
+    dsp: 'Onset = first time a 1 ms envelope of the mono sum rises within 40 dB of the peak (minus 2 ms). Attack = onset .. onset + attack length; body = the rest, faded in over the crossfade, never altered. New attack, by choice: the onset region of another library sound (found the same way, resampled to this rate if needed); a click (exponentially decaying noise burst, high-passed at 150 Hz to 6 kHz by brightness, length = attack length); the original attack with its envelope rewritten as a raised-cosine swell, or hardened (an extra ×3 gain decaying over the first quarter), or reversed. The new attack is scaled to the original attack’s peak times the balance, faded out over the crossfade, shifted by the alignment, and summed with the body (plus any of the original attack kept underneath). Output is limited to −0.2 dBFS.',
+    limits: 'The split is in time, not a true transient/tonal separation: tonal content inside the attack window is replaced too, and a very long attack window removes part of the body. Built for single events; on a sound with many events only the first attack is replaced. With "another sound" chosen but none picked, nothing changes.',
+  },
+  params: [
+    { kind: 'sel', id: 'with', label: 'New attack', options: [
+      { value: 'other', label: 'attack of another sound' },
+      { value: 'click', label: 'a synthetic click' },
+      { value: 'swell', label: 'original, swelled in softly' },
+      { value: 'hard', label: 'original, made harder' },
+      { value: 'reverse', label: 'original, reversed (rises into the body)' },
+    ], def: 'click' },
+    { kind: 'sound', id: 'other', label: 'Attack from (for "another sound")', def: '' },
+    { kind: 'num', id: 'len', label: 'Attack length', min: 2, max: 500, step: 1, def: 40, fmt: ms },
+    { kind: 'num', id: 'xf', label: 'Crossfade into the body', min: 1, max: 200, step: 1, def: 15, fmt: ms },
+    { kind: 'num', id: 'bal', label: 'Attack / body balance', min: -24, max: 24, step: 0.5, def: 0, fmt: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB` },
+    { kind: 'num', id: 'align', label: 'Attack earlier / later', min: -100, max: 100, step: 1, def: 0, fmt: (v) => `${v > 0 ? '+' : ''}${Math.round(v)} ms` },
+    { kind: 'num', id: 'bright', label: 'Click brightness', min: 0, max: 100, step: 1, def: 60, fmt: pct },
+    { kind: 'num', id: 'keep', label: 'Original attack kept underneath', min: 0, max: 100, step: 1, def: 0, fmt: pct },
+  ],
+  summary: (v) => [
+    `new attack: ${String(v.with)}, ${ms(num(v, 'len'))}`,
+    `crossfade ${ms(num(v, 'xf'))}, balance ${num(v, 'bal').toFixed(1)} dB`,
+    `align ${Math.round(num(v, 'align'))} ms, keep ${pct(num(v, 'keep'))}`,
+  ],
+  async process(a, v, env) {
+    const sr = a.sr, len = a.ch[0].length;
+    const mono = new Float32Array(len);
+    for (const c of a.ch) for (let i = 0; i < len; i++) mono[i] += c[i] / a.ch.length;
+    const t0 = firstOnset(mono, sr);
+    const A = Math.max(8, Math.min(len - t0 - 1, Math.round((num(v, 'len') / 1000) * sr)));
+    const X = Math.max(4, Math.min(A, Math.round((num(v, 'xf') / 1000) * sr)));
+    const C = a.ch.length;
+    const origAtt = a.ch.map((c) => c.slice(t0, t0 + A));
+    const pA = peakOf(origAtt) || 1e-6;
+
+    // the new attack, by choice
+    const mode = String(v.with);
+    let att: Float32Array[] | null = null;
+    if (mode === 'other') {
+      const id = String(v.other ?? '');
+      const o = id ? await env.getAudio(id) : null;
+      if (!o) return a;
+      const om = new Float32Array(o.ch[0].length);
+      for (const c of o.ch) for (let i = 0; i < om.length; i++) om[i] += c[i] / o.ch.length;
+      const s0 = firstOnset(om, o.sr);
+      const rate = o.sr / sr;
+      att = Array.from({ length: C }, (_, c) => {
+        const d = o.ch[Math.min(c, o.ch.length - 1)], out = new Float32Array(A);
+        for (let i = 0; i < A; i++) out[i] = cubic(d, s0 + i * rate);
+        return out;
+      });
+    } else if (mode === 'click') {
+      const R = rng(4242), out = new Float32Array(A), tau = Math.max(1, A / 5);
+      for (let i = 0; i < A; i++) out[i] = (R() * 2 - 1) * Math.exp(-i / tau);
+      // high-pass (the burst minus its low-passed self): brighter = a higher cutoff, 150 Hz to 6 kHz
+      const lows = out.slice();
+      onePoleLP(lows, sr, 150 * Math.pow(40, num(v, 'bright') / 100));
+      for (let i = 0; i < A; i++) out[i] -= lows[i];
+      att = Array.from({ length: C }, () => out.slice());
+    } else {
+      att = origAtt.map((d) => {
+        const o = d.slice();
+        if (mode === 'swell') for (let i = 0; i < A; i++) o[i] *= 0.5 - 0.5 * Math.cos((Math.PI * i) / A);
+        else if (mode === 'hard') { const q = Math.max(1, A >> 2); for (let i = 0; i < A; i++) o[i] *= 1 + 2 * Math.max(0, 1 - i / q); }
+        else if (mode === 'reverse') o.reverse();
+        return o;
+      });
+    }
+    // level: the new attack sits at the original attack's peak, times the balance
+    const pN = peakOf(att) || 1e-6;
+    const gN = (pA / pN) * Math.pow(10, num(v, 'bal') / 20);
+    const keep = num(v, 'keep') / 100;
+    const shift = Math.round((num(v, 'align') / 1000) * sr);
+    const pre = Math.max(0, -shift); // an earlier attack needs room in front
+    const fin = Math.min(Math.round(0.0005 * sr), A >> 2);
+
+    const total = len + pre;
+    const out = a.ch.map(() => new Float32Array(total));
+    for (let c = 0; c < C; c++) {
+      const d = a.ch[c], o = out[c];
+      // before the event and the body: untouched, the body fading in under the end of the attack
+      for (let i = 0; i < t0; i++) o[i + pre] = d[i];
+      const b0 = t0 + A - X;
+      for (let i = b0; i < len; i++) o[i + pre] = d[i] * (i < t0 + A ? (i - b0) / X : 1);
+      // the original attack kept underneath, if asked
+      if (keep > 0) for (let i = 0; i < A; i++) o[t0 + i + pre] += origAtt[c][i] * keep * (i > A - X ? (A - i) / X : 1);
+      // the new attack, faded out over the crossfade
+      const n = att[c];
+      for (let i = 0; i < A; i++) {
+        const j = t0 + i + shift + pre;
+        if (j < 0 || j >= total) continue;
+        const e = (i < fin ? i / fin : 1) * (i > A - X ? (A - i) / X : 1);
+        o[j] += n[i] * gN * e;
+      }
+    }
+    const po = peakOf(out);
+    if (po > 0.977) { const k = 0.977 / po; for (const c of out) for (let i = 0; i < total; i++) c[i] *= k; }
+    return { ch: out, sr };
+  },
+};
+
+export const RECIPE_MODULES: ModuleDef[] = [fracture, crystallisation, attackTransplant, depthReveal];
