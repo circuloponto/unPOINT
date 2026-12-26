@@ -2410,6 +2410,12 @@ export function ClatterView() {
             <Button onClick={() => setView('chain')}>← Chain</Button>
             <Button active={running} onClick={() => setRunning(!running)}>{running ? '❚❚ Pause triggering' : '▶ Start clattering'}</Button>
             <Button onClick={stopAll} title="Escape also does this">■ STOP ALL AUDIO</Button>
+            <span style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+              <span className="label">mode</span>
+              {([['independent', 'Independent'], ['memory', 'Memory'], ['metastable', 'Metastable']] as const).map(([k, l]) => (
+                <Button key={k} small active={mode === k} onClick={() => { setMode(k); mem.current = { n: 0, hist: [] }; }}>{l}</Button>
+              ))}
+            </span>
             <div style={{ width: 260 }}><Slider label="Output level (all of Clatter)" value={outDb} min={-60} max={6} step={0.5} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={setOutDb} /></div>
             <Button small onClick={() => foldAll('clatter', false)} title="open every section">▾ open all</Button>
             <Button small onClick={() => foldAll('clatter', true)} title="close every section">▸ close all</Button>
