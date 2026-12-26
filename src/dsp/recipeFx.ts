@@ -337,7 +337,7 @@ const crystallisation: ModuleDef = {
   name: 'Crystallisation',
   blurb: "the sound's strongest frequencies become ringing glassy modes",
   about:
-    'Finds the strongest frequencies in the sound and turns them into a bank of ringing modes, like a glass or crystal tuned to the sound. The sound (or only its attacks) strikes the modes, which ring on after it. Inharmonicity stretches the modes away from the sound's own tuning; spread detunes and scatters them in stereo, so the result turns brittle and glittering.',
+    'Finds the strongest frequencies in the sound and turns them into a bank of ringing modes, like a glass or crystal tuned to the sound. The sound (or only its attacks) strikes the modes, which ring on after it. Inharmonicity stretches the modes away from the sound’s own tuning; spread detunes and scatters them in stereo, so the result turns brittle and glittering.',
   recipe: {
     family: 'A · Material transformation',
     category: 'spectral analysis + resonant / modal',
