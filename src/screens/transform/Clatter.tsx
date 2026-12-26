@@ -22,7 +22,10 @@ import { CATEGORIES, PUNCT, exportable, isVocal } from '../../lib/vocal';
 import { analyse, roleFrom } from '../../lib/roles';
 import { HOP, mono, rmsEnv } from '../../lib/voice';
 import { FormPanel } from '../../components/FormPanel';
-import { cleanSpec, defaultSpec, densityFactor, shape } from '../../lib/form';
+import { NEUTRAL, cleanSpec, defaultSpec, densityFactor, shape } from '../../lib/form';
+import { newMeta, push, step } from '../../lib/metastable';
+import type { MetaState } from '../../lib/metastable';
+import { Ear } from '../../lib/ear';
 import type { Axes, FormSpec } from '../../lib/form';
 import { MouthScore } from './MouthScore';
 import type { Score } from './MouthScore';
@@ -1364,7 +1367,11 @@ export function ClatterView() {
   const [sliceMin, setSliceMin] = useState(60);
   const [sliceMax, setSliceMax] = useState(600);
   const [fadeOn, setFadeOn] = useState(false);
-  const [mode, setMode] = useState<'independent' | 'memory'>('independent');
+  const [mode, setMode] = useState<'independent' | 'memory' | 'metastable'>('independent');
+  // Metastable: how close the network is to tipping, how much one change sets off others, how hard each heard sound pushes (0..100)
+  const [tension, setTension] = useState(50);
+  const [coupling, setCoupling] = useState(50);
+  const [germ, setGerm] = useState(30);
   // the three high-level controls: 50 leaves the detailed settings exactly as they are, less narrows them, more widens them
   const [depthOn, setDepthOn] = useState(true);
   const [depth, setDepth] = useState(60);
@@ -1439,22 +1446,43 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt });
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ });
   const fa = useRef<Axes | null>(null);
+  /** Metastable: the network, what it hears with, the analyser on the mix, and the readings waiting to be taken */
+  const meta = useRef<MetaState | null>(null);
+  const ear = useRef<Ear | null>(null);
+  const analyser = useRef<AnalyserNode | null>(null);
+  const lastHear = useRef(0);
+  const hearTimers = useRef(new Set<number>());
   const baseL = useRef<typeof L.current | null>(null);
   const formStop = useRef<(() => void) | null>(null);
   const formSec = useRef('');
   const [form, setForm] = useState<FormSpec>(defaultSpec);
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt };
+  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ };
+  /** the axes in force: the form's, plus in Metastable mode the network's four values on density, register, grain and processing */
+  const axesNow = (): Axes | null => {
+    const m = meta.current;
+    if (baseL.current?.mode !== 'metastable' || !m) return fa.current;
+    const a = { ...(fa.current ?? NEUTRAL) };
+    (['density', 'register', 'grain', 'processing'] as const).forEach((k, i) => { a[k] = Math.max(0, Math.min(1, a[k] + 0.45 * m.x[i])); });
+    return a;
+  };
+  /** the settings in force, from the base settings and the axes; the one place they are computed, so a re-render keeps the network's influence */
+  const settle = () => {
+    const b = baseL.current;
+    if (!b) return;
+    const a = axesNow();
+    L.current = a ? shape(b, a) : b;
+  };
   baseL.current = baseNow;
-  L.current = fa.current ? shape(baseNow, fa.current) : baseNow;
+  settle();
   /** the form (arcs over time) moves Clatter's settings; null gives them back */
   const onShape = (a: Axes | null, section?: string) => {
     fa.current = a;
     formSec.current = a ? section ?? '' : '';
-    if (baseL.current) L.current = a ? shape(baseL.current, a) : baseL.current;
+    settle();
   };
 
   const load = async (bank: 'P' | 'Q', files: FileList | null) => {
@@ -1498,6 +1526,12 @@ export function ClatterView() {
       outG.current = og;
       cq.current = makeBalancer(ctx, og, () => ({ on: L.current.cqOn, amt: L.current.cqAmt, max: L.current.cqMax, tilt: L.current.cqTilt }));
       band.current = makeBand(ctx, cq.current.input, p);
+      // Metastable listens here: the sounds and the reverb, before the balancer and the output level
+      const an = ctx.createAnalyser();
+      an.fftSize = 2048;
+      an.smoothingTimeConstant = 0;
+      band.current.input.connect(an);
+      analyser.current = an;
     } else setBand(band.current, p, ctx);
     if (outG.current) outG.current.gain.setTargetAtTime(Math.pow(10, l.outDb / 20), ctx.currentTime, 0.03);
     return band.current;
@@ -1791,6 +1825,22 @@ export function ClatterView() {
       if (now0.length) setMsg({ text: `noise interrupts ${now0.length} sound${now0.length > 1 ? 's' : ''} (${l.intrCut}%)` });
     }
     const v = playPlan(ctx, plan, t0, dest, conv);
+    // Metastable: what the mix sounds like 120 ms into this sound pushes the network
+    if (l.mode === 'metastable') {
+      const id = window.setTimeout(() => {
+        hearTimers.current.delete(id);
+        const an = analyser.current, m = meta.current, e = ear.current;
+        if (!an || !m || !e) return;
+        const nowMs = performance.now();
+        if (nowMs - lastHear.current < 100) return;
+        lastHear.current = nowMs;
+        const db = new Float32Array(an.frequencyBinCount);
+        an.getFloatFrequencyData(db);
+        const q = L.current;
+        push(m, e.hear(db, an.context.sampleRate / an.fftSize, an.context.currentTime), { tension: q.tension / 100, coupling: q.coupling / 100, germ: q.germ / 100 });
+      }, Math.max(0, (t0 - ctx.currentTime) * 1000) + 120);
+      hearTimers.current.add(id);
+    }
     act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur }];
     if (recStart.current !== null) events.current.push({ t: Math.max(0, t0 - recStart.current), plan, sec: formSec.current });
     voices.current++;
@@ -1835,16 +1885,52 @@ export function ClatterView() {
     if (!running) return;
     let alive = true;
     let timer = 0;
+    const jit = () => 1 + ((R() * 2 - 1) * loose) / 100 * 0.95;
+    if (mode === 'metastable') {
+      // the network ticks every 20 ms on real elapsed time: it moves the settings, sets the rate through density, and a tip fires a sound at once
+      let last = performance.now();
+      let accum = 0;
+      let thr = jit();
+      let lastTip = -Infinity;
+      const id = window.setInterval(() => {
+        if (!alive) return;
+        const now = performance.now();
+        const dt = Math.min(0.5, (now - last) / 1000);
+        last = now;
+        if (!meta.current) meta.current = newMeta(() => R());
+        if (!ear.current) ear.current = new Ear();
+        const q = L.current;
+        const flips = step(meta.current, dt, { tension: q.tension / 100, coupling: q.coupling / 100, germ: q.germ / 100 });
+        settle();
+        accum += dt * rateRef.current * densityFactor(axesNow());
+        let fired = false;
+        if (flips.length && now - lastTip >= 40) { lastTip = now; void trigger(); fired = true; }
+        if (accum >= thr) {
+          if (!fired) void trigger();
+          accum -= thr;
+          thr = jit();
+          // no backlog: never more than one sound owed
+          accum = Math.min(accum, thr * 0.5);
+        }
+      }, 20);
+      return () => { alive = false; window.clearInterval(id); };
+    }
     const tick = () => {
       if (!alive) return;
       void trigger();
       const per = 1000 / (rateRef.current * densityFactor(fa.current));
-      const j = 1 + ((R() * 2 - 1) * loose) / 100 * 0.95;
-      timer = window.setTimeout(tick, Math.max(8, per * j));
+      timer = window.setTimeout(tick, Math.max(8, per * jit()));
     };
     tick();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [running, rate, loose]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [running, rate, loose, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // entering Metastable starts a fresh network and ear; leaving it gives the settings back
+  useEffect(() => {
+    if (mode === 'metastable') { meta.current = newMeta(() => R()); ear.current = new Ear(); }
+    else { meta.current = null; ear.current = null; }
+    settle();
+  }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** silences everything at once: the auto-trigger, every sounding voice, the reverb tail and the scrub deck */
   const stopAll = () => {
@@ -1858,6 +1944,11 @@ export function ClatterView() {
     jTimers.current.forEach((t) => window.clearTimeout(t));
     jTimers.current = [];
     mem.current = { n: 0, hist: [] };
+    // Metastable: a fresh system next time, no readings left waiting
+    hearTimers.current.forEach((t) => window.clearTimeout(t));
+    hearTimers.current.clear();
+    if (analyser.current) { analyser.current.disconnect(); analyser.current = null; }
+    if (L.current.mode === 'metastable') { meta.current = newMeta(() => R()); ear.current = new Ear(); settle(); }
     if (reverb.current) { reverb.current.conv.disconnect(); reverb.current.eq.nodes.forEach((n) => n.disconnect()); reverb.current = null; }
     if (band.current) { band.current.input.disconnect(); band.current.nodes.forEach((n) => n.disconnect()); band.current = null; }
     if (cq.current) { window.clearInterval(cq.current.timer); cq.current.input.disconnect(); cq.current.filters.forEach((f) => f.disconnect()); cq.current = null; }
@@ -2041,7 +2132,7 @@ export function ClatterView() {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
     trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], outDb: [outDb, setOutDb], cqOn: [cqOn, setCqOn], cqAmt: [cqAmt, setCqAmt], cqMax: [cqMax, setCqMax], cqTilt: [cqTilt, setCqTilt], intrPct: [intrPct, setIntrPct], intrCut: [intrCut, setIntrCut], intrBack: [intrBack, setIntrBack], noiseAmt: [noiseAmt, setNoiseAmt], noiseDb: [noiseDb, setNoiseDb], noiseMix: [noiseMix, setNoiseMix], noiseLo: [noiseLo, setNoiseLo], noiseHi: [noiseHi, setNoiseHi], noiseSpeed: [noiseSpeed, setNoiseSpeed], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
-    mode: [mode, setMode], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
+    mode: [mode, setMode], tension: [tension, setTension], coupling: [coupling, setCoupling], germ: [germ, setGerm], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
     depthOn: [depthOn, setDepthOn], depth: [depth, setDepth], depthFx: [depthFx, setDepthFx], depthDb: [depthDb, setDepthDb], depthRev: [depthRev, setDepthRev],
     bandOn: [bandOn, setBandOn], bandF: [bandF, setBandF], bandW: [bandW, setBandW],
@@ -2401,11 +2492,19 @@ export function ClatterView() {
           <Panel title="Sonic memory" aside={<span style={{ display: 'flex', gap: 6 }}>
             <Button small active={mode === 'independent'} onClick={() => { setMode('independent'); mem.current = { n: 0, hist: [] }; }}>Independent</Button>
             <Button small active={mode === 'memory'} onClick={() => { setMode('memory'); mem.current = { n: 0, hist: [] }; }}>Memory</Button>
+            <Button small active={mode === 'metastable'} onClick={() => { setMode('metastable'); mem.current = { n: 0, hist: [] }; }}>Metastable</Button>
           </span>}>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
-              {mode === 'independent' ? 'Independent: every sound is drawn on its own, as before.' : 'Memory: a sound that has been heard can come back later, after a stretch of other sounds. It returns as an echo (the same sound, nearly unchanged), a mutation (the same sound, much changed) or a distant relative (another sound of the same family, with the same effect character). Families are set in "Sound families".'}
+              {mode === 'independent' ? 'Independent: every sound is drawn on its own, as before.' : mode === 'metastable' ? 'Metastable: four coupled values (density, register, grain, grit) persist between sounds and move the settings. Clatter listens to its own mix, and what it hears pushes them. A value can hold a state, tire of it and tip into the opposite one; a tip fires a sound at once and can set off others. Tension sets how close the whole thing is to tipping.' : 'Memory: a sound that has been heard can come back later, after a stretch of other sounds. It returns as an echo (the same sound, nearly unchanged), a mutation (the same sound, much changed) or a distant relative (another sound of the same family, with the same effect character). Families are set in "Sound families".'}
             </span>
             <Slider label="Variation: how different one sound can be from the next" value={vary} min={0} max={100} step={1} format={(v) => (v === 50 ? 'as set below' : v < 50 ? 'narrower' : 'wider')} onChange={setVary} />
+            {mode === 'metastable' && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px 16px' }}>
+                <Slider label="Tension: how close it is to tipping" value={tension} min={0} max={100} step={1} format={(v) => `${v} · ${v < 40 ? 'absorbs' : v < 65 ? 'on the edge' : 'plays itself'}`} onChange={setTension} />
+                <Slider label="Coupling: how much one change sets off others" value={coupling} min={0} max={100} step={1} onChange={setCoupling} />
+                <Slider label="Germ: how hard each sound pushes" value={germ} min={0} max={100} step={1} onChange={setGerm} />
+              </div>
+            )}
             {mode === 'memory' && (
               <>
                 <Slider label="Identity: how much a returning sound keeps of its source" value={ident} min={0} max={100} step={1} format={(v) => (v === 50 ? 'as set below' : v < 50 ? 'freer' : 'closer')} onChange={setIdent} />
