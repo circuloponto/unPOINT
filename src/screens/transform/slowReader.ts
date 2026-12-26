@@ -19,6 +19,10 @@ interface Reading {
   plan: Plan;
   head: ReadHead;
   walk: Walk;
+  /** this reading drops in pitch like slowed tape (its pitch follows how fast it moves); otherwise it keeps the file's own pitch */
+  drop: boolean;
+  /** how fast the head moved lately (file seconds per second) */
+  vel: number;
   rate: number;
   next: number;
   lastT: number;
@@ -52,6 +56,8 @@ export class SlowReader {
       /** the points in force in a file (null while being found) */
       points: (item: Item) => { t: number; s: number }[] | null;
       onCross: (c: Crossing) => void;
+      /** the share of readings that drop in pitch, 0..100 */
+      dropPct: () => number;
     },
   ) {}
 
@@ -101,7 +107,7 @@ export class SlowReader {
     pan.connect(dg).connect(dry);
     pan.connect(send).connect(wet);
     this.list.push({
-      id: ++this.n, plan, head: { pos: from, dur: to }, walk: newWalk(from), rate: Math.pow(2, plan.semis / 12), next: when, lastT: when,
+      id: ++this.n, plan, head: { pos: from, dur: to }, walk: newWalk(from), drop: this.opts.rnd() * 100 < this.opts.dropPct(), vel: this.opts.speed(), rate: 1, next: when, lastT: when,
       input, env, pan, nodes: [input, env, pan, dg, send, ...chain.flatMap((f) => f.nodes)], oscs: chain.flatMap((f) => f.osc),
       fade, fadingOut: false, panNext: when + 4 + 16 * this.opts.rnd(), onEnd,
     });
@@ -151,9 +157,11 @@ export class SlowReader {
       while (r.next < now + LOOKAHEAD) {
         const t = r.next;
         const wp = r.walk.point, waited = r.walk.waited;
+        const p0 = r.head.pos;
         const byTime = walk(r.head, r.walk, t - r.lastT, { speed, cross: this.opts.cross(), maxWait: this.opts.maxWait() }, this.opts.points(r.plan.item), this.opts.rnd);
         if (byTime && wp) this.opts.onCross({ file: r.plan.item.name, point: wp.t, waited, by: 'time' });
         const done = r.walk.state === 'travel' && r.head.pos >= r.head.dur - 1e-6;
+        if (t - r.lastT > 1e-4) r.vel += (Math.abs(r.head.pos - p0) / (t - r.lastT) - r.vel) * 0.3;
         r.lastT = t;
         // the end draws near: fade out over the same time it faded in
         const left = (r.head.dur - r.head.pos) / Math.max(0.001, speed);
@@ -183,15 +191,17 @@ export class SlowReader {
 
   private grain(r: Reading, t: number) {
     const ctx = this.ctx;
-    const span = GRAIN * r.rate;
+    // a dropping reading plays as fast as it moves, so its pitch falls with the speed (and further while it slows and waits)
+    const rate = r.drop ? Math.max(0.02, Math.min(1, r.vel)) : r.rate;
+    const span = GRAIN * rate;
     const s = ctx.createBufferSource();
     s.buffer = r.plan.item.buf;
-    s.playbackRate.value = r.rate;
+    s.playbackRate.value = rate;
     const g = ctx.createGain();
     g.gain.value = 0;
     g.gain.setValueCurveAtTime(WIN, t, GRAIN);
     s.connect(g).connect(r.input);
-    s.start(t, grainStart({ pos: r.head.pos, dur: r.plan.item.buf.duration }, span, this.opts.rnd, grainLimit(r.walk)), span);
+    s.start(t, grainStart({ pos: r.head.pos, dur: r.plan.item.buf.duration }, span, this.opts.rnd, grainLimit(r.walk), r.drop ? 0.04 * rate : undefined), span);
     s.onended = () => { s.disconnect(); g.disconnect(); };
   }
 }

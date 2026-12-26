@@ -31,8 +31,8 @@ export function advance(h: ReadHead, dt: number, speed: number): boolean {
 export const nextHop = (rnd: () => number) => HOP * (1 + (rnd() * 2 - 1) * HOP_JIT);
 
 /** where in the file a grain starts: around the head, kept inside the file (`span` = how much of the file a grain uses) */
-export function grainStart(h: ReadHead, span: number, rnd: () => number, limit = Infinity): number {
-  const p = h.pos + (rnd() * 2 - 1) * START_JIT - span / 2;
+export function grainStart(h: ReadHead, span: number, rnd: () => number, limit = Infinity, jit = START_JIT): number {
+  const p = h.pos + (rnd() * 2 - 1) * jit - span / 2;
   return Math.max(0, Math.min(Math.max(0, Math.min(h.dur, limit) - span), p));
 }
 

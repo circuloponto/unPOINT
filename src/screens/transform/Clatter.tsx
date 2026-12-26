@@ -1391,6 +1391,8 @@ export function ClatterView() {
   /** how fast a crossing goes, and the longest wait at an edge before it crosses anyway (WAIT_NEVER = never) */
   const [crossSpeed, setCrossSpeed] = useState(CROSS_DEFAULT);
   const [maxWait, setMaxWait] = useState(45);
+  /** the share of slow readings that drop in pitch like slowed tape; the others keep the file's own pitch */
+  const [dropPct, setDropPct] = useState(0);
   // the three high-level controls: 50 leaves the detailed settings exactly as they are, less narrows them, more widens them
   const [depthOn, setDepthOn] = useState(true);
   const [depth, setDepth] = useState(60);
@@ -1465,7 +1467,7 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait });
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct });
   const fa = useRef<Axes | null>(null);
   /** Metastable: the network, what it hears with, the analyser on the mix, and the readings waiting to be taken */
   const meta = useRef<MetaState | null>(null);
@@ -1488,6 +1490,7 @@ export function ClatterView() {
       cross: () => L.current.crossSpeed,
       maxWait: () => (L.current.maxWait >= WAIT_NEVER ? Infinity : L.current.maxWait),
       points: (item) => { const a = pointsOf(item.sourceId, item.buf); return a ? mergePoints(a, L.current.handPts[item.sourceId]) : null; },
+      dropPct: () => L.current.dropPct,
       onCross: (c) => { crossLog.current.push({ ...c, at: performance.now() }); if (crossLog.current.length > 200) crossLog.current.shift(); },
     });
     return reader.current;
@@ -1498,7 +1501,7 @@ export function ClatterView() {
   const [form, setForm] = useState<FormSpec>(defaultSpec);
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait };
+  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct };
   /** the axes in force: the form's, plus in Metastable mode the network's four values on density, register, grain and processing */
   const axesNow = (): Axes | null => {
     const m = meta.current;
@@ -1894,7 +1897,7 @@ export function ClatterView() {
       pointsOf(rp.item.sourceId, rp.item.buf);
       getReader(ctx).add(rp, t0, dest, conv, () => { voices.current--; });
       hearAt(ctx, t0);
-      setLast(`slow reading ×${l.readSpeed.toFixed(2)} · ${rp.item.name} · ${rp.semis >= 0 ? '+' : ''}${rp.semis.toFixed(1)} st · reverb ${Math.round(rp.wet * 100)}%${rp.fx.length ? ` · chain: ${rp.fx.map((f) => f.text).join(' → ')}` : ''}`);
+      setLast(`slow reading ×${l.readSpeed.toFixed(2)} · ${rp.item.name} · reverb ${Math.round(rp.wet * 100)}%${rp.fx.length ? ` · chain: ${rp.fx.map((f) => f.text).join(' → ')}` : ''}`);
       return;
     }
     const v = playPlan(ctx, plan, t0, dest, conv);
@@ -2230,7 +2233,7 @@ export function ClatterView() {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
     trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], outDb: [outDb, setOutDb], cqOn: [cqOn, setCqOn], cqAmt: [cqAmt, setCqAmt], cqMax: [cqMax, setCqMax], cqTilt: [cqTilt, setCqTilt], intrPct: [intrPct, setIntrPct], intrCut: [intrCut, setIntrCut], intrBack: [intrBack, setIntrBack], noiseAmt: [noiseAmt, setNoiseAmt], noiseDb: [noiseDb, setNoiseDb], noiseMix: [noiseMix, setNoiseMix], noiseLo: [noiseLo, setNoiseLo], noiseHi: [noiseHi, setNoiseHi], noiseSpeed: [noiseSpeed, setNoiseSpeed], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
-    mode: [mode, setMode], tension: [tension, setTension], coupling: [coupling, setCoupling], germ: [germ, setGerm], slowOn: [slowOn, setSlowOn], slowChance: [slowChance, setSlowChance], readSpeed: [readSpeed, setReadSpeed], handPts: [handPts, setHandPts], crossSpeed: [crossSpeed, setCrossSpeed], maxWait: [maxWait, setMaxWait], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
+    mode: [mode, setMode], tension: [tension, setTension], coupling: [coupling, setCoupling], germ: [germ, setGerm], slowOn: [slowOn, setSlowOn], slowChance: [slowChance, setSlowChance], readSpeed: [readSpeed, setReadSpeed], handPts: [handPts, setHandPts], crossSpeed: [crossSpeed, setCrossSpeed], maxWait: [maxWait, setMaxWait], dropPct: [dropPct, setDropPct], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
     depthOn: [depthOn, setDepthOn], depth: [depth, setDepth], depthFx: [depthFx, setDepthFx], depthDb: [depthDb, setDepthDb], depthRev: [depthRev, setDepthRev],
     bandOn: [bandOn, setBandOn], bandF: [bandF, setBandF], bandW: [bandW, setBandW],
@@ -2621,6 +2624,7 @@ export function ClatterView() {
                   <>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '4px 16px' }}>
                       <Slider label="Reading speed" value={Math.round(sliderOf(readSpeed))} min={0} max={100} step={1} format={() => `×${readSpeed < 0.1 ? readSpeed.toFixed(3) : readSpeed.toFixed(2)}`} onChange={(v) => setReadSpeed(Number(speedOf(v).toPrecision(3)))} />
+                      <Slider label="Slow readings that drop in pitch (like slowed tape)" value={dropPct} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none: all keep their pitch' : `${v}%`)} onChange={setDropPct} />
                       <Slider label="Chance a sound is read slowly" value={slowChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setSlowChance} />
                       <Slider label="Crossing speed" value={Math.round(sliderOf(crossSpeed))} min={0} max={100} step={1} format={() => `×${crossSpeed < 0.1 ? crossSpeed.toFixed(3) : crossSpeed.toFixed(2)}`} onChange={(v) => setCrossSpeed(Number(speedOf(v).toPrecision(3)))} />
                       <Slider label="Longest wait at an edge" value={maxWait} min={5} max={WAIT_NEVER} step={5} format={(v) => (v >= WAIT_NEVER ? 'never: only a tip' : `${v} s`)} onChange={setMaxWait} />
