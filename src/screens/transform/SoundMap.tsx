@@ -1,6 +1,6 @@
 /**
- * Sound map. Phase 1: the captured Clatter sounds as a list, to replay, keep and recreate from their saved settings.
- * Analysis (phase 2) and the 2D map (phase 3) build on these captures.
+ * Sound map: the captured Clatter sounds, measured and laid out by how they sound. Hover, keep, select, make more like
+ * a sound or bridge two, gather families, record a performance on the map, export. Kept across reloads.
  */
 import { useEffect, useRef, useState } from 'react';
 import { fxIn } from '../../audio/fxChannel';
@@ -17,6 +17,7 @@ import { FIT_MIN, layoutInfo, updateLayout } from '../../lib/soundmap/layout';
 import { MapCanvas } from './MapCanvas';
 import { restoreCaptures } from '../../lib/soundmap/persist';
 import type { ColorBy } from './MapCanvas';
+import { FamiliesPanel, SelectionPanel, TagEditor, exportKept, useRecorder } from './SoundMapPanels';
 
 type SortKey = 'new' | 'bright' | 'noisy' | 'loud' | 'attack' | 'dur';
 const SORTS: [SortKey, string, (c: Capture) => number][] = [
@@ -85,6 +86,10 @@ export function SoundMapView() {
   useEffect(() => { void updateLayout().then(() => setLayoutTick((t) => t + 1)); }, [analysed, status]);
   const rearrange = () => { void updateLayout(true).then(() => setLayoutTick((t) => t + 1)); };
   const lay = layoutInfo();
+  const [selIds, setSelIds] = useState<string[]>([]);
+  const selected = selIds.map((id) => captures.find((c) => c.id === id)).filter((c): c is Capture => !!c);
+  const select = (c: Capture) => setSelIds((s) => (s.includes(c.id) ? s.filter((x) => x !== c.id) : [...s, c.id].slice(-2)));
+  const recorder = useRecorder((m) => setMsg(m));
 
   /** a sequence playing through the list: stopping, or playing anything else, ends it */
   const seq = useRef(0);
@@ -192,10 +197,14 @@ export function SoundMapView() {
           <Button small active={!hearMoving} onClick={() => setHearMoving(false)}>still</Button>
           <Button small active={hearMoving} onClick={() => setHearMoving(true)}>moving</Button>
           <Button small disabled={lay.mode !== 'umap'} title="a whole new layout of all the sounds (the dots move)" onClick={rearrange}>rearrange</Button>
+          <span className="label">·</span>
+          {recorder.controls}
           <span className="label" style={{ flex: 1, textAlign: 'right', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{hovered ? `${hovered.sourceName} · ${describe(hovered)}` : 'hover plays · click keeps ♥ · drag through to play what you pass · size = duration'}</span>
         </div>
-        <MapCanvas captures={captures} colorBy={colorBy} moving={hearMoving} onKeep={(c) => toggleKeep(c.id)} onHover={setHovered} />
+        <MapCanvas captures={captures} colorBy={colorBy} moving={hearMoving} onKeep={(c) => toggleKeep(c.id)} onHover={setHovered} selected={selIds} onSelect={select} onPlay={recorder.onPlay} recording={recorder.rec} />
       </Panel>
+      <SelectionPanel selected={selected} clear={() => setSelIds([])} moving={hearMoving} msg={(m) => setMsg(m)} />
+      <FamiliesPanel moving={hearMoving} selected={selected} msg={(m) => setMsg(m)} />
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
         <span className="label">sort by</span>
         {SORTS.map(([k, l]) => <Button key={k} small active={sort === k} title="sorts the list and plays it in that order" onClick={() => sortAndPlay(k)}>{l}</Button>)}
@@ -205,7 +214,7 @@ export function SoundMapView() {
       </div>
       <Panel
         title={`Captured sounds · ${captures.length}`}
-        aside={<span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span className="label">{kept} kept · the last {MAX_CAPTURES} are held, kept ones always</span><Button small disabled={captures.length === kept} onClick={() => { stop(); useCaptures.getState().clearUnkept(); }}>forget unkept</Button></span>}
+        aside={<span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span className="label">{kept} kept · the last {MAX_CAPTURES} are held, kept ones always</span><Button small disabled={!kept} title="the kept sounds as .wav (still and moving) with a JSON file of settings, tags and family order" onClick={() => void exportKept((m) => setMsg(m))}>⤓ export kept</Button><Button small disabled={captures.length === kept} onClick={() => { stop(); useCaptures.getState().clearUnkept(); }}>forget unkept</Button></span>}
       >
         {!captures.length && (
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -229,10 +238,12 @@ export function SoundMapView() {
                     bright {fmtHz(c.features.bright_hz)} · noisy {Math.round(noisiness(c.features))} · {c.features.loud_mean.toFixed(0)} dB · attack {Math.round(c.features.attack_ms)} ms
                   </span>
                 ) : <span className="label">analysing…</span>}
-                <span className="label">{c.origin === 'live' ? 'live' : 'gen'} · seed {c.seed}</span>
+                {c.tags.length > 0 && <span className="label" style={{ color: '#ffd34d' }}>{c.tags.map((t) => t.replace(/^tartyp:/, '')).join(' ')}</span>}
+                <span className="label">{c.origin === 'generate' ? 'gen' : c.origin} · seed {c.seed}</span>
                 <Button small disabled={busy === c.id} title="render it again from its saved settings and compare" onClick={() => void recreate(c)}>{busy === c.id ? '…' : 'recreate'}</Button>
                 <Button small active={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>settings</Button>
               </div>
+              {open === c.id && <TagEditor c={c} />}
               {open === c.id && (
                 <pre style={{ fontSize: 11, maxHeight: 240, overflow: 'auto', background: '#050505', padding: 8, margin: '4px 0 0' }}>
                   {JSON.stringify({ id: c.id, sourceName: c.sourceName, createdAt: new Date(c.createdAt).toISOString(), seed: c.seed, features: c.features, settings: c.settings, kept: c.kept, tags: c.tags, parentId: c.parentId }, (_, v) => (Array.isArray(v) && v.length > 16 ? `[${v.length} values]` : v), 2)}

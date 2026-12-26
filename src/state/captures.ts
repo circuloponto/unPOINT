@@ -37,13 +37,20 @@ export interface Capture {
   tags: string[];
   parentId: string | null;
   /** how it came about: drawn by "Generate", or captured while playing live */
-  origin: 'generate' | 'live';
+  origin: 'generate' | 'live' | 'vary' | 'bridge';
   /** not plain data: what "recreate" renders again (the plan holds its source sound, and the reverb its impulse) */
   plan: Plan;
   rev: { p: RevP; ir: AudioBuffer } | null;
 }
 
+/** an ordered group of sounds, played in sequence with a gap between them */
+export interface Family { id: string; name: string; ids: string[]; gapMs: number }
+
 interface CapState {
+  families: Family[];
+  setFamilies: (f: Family[]) => void;
+  /** set after the saved families have been read, so an empty list is not saved over them */
+  familiesLoaded: boolean;
   captures: Capture[];
   /** what is happening in the background (restoring the saved captures), or null */
   status: string | null;
@@ -64,6 +71,9 @@ export const captureId = () => `cap${Date.now().toString(36)}${(++seq).toString(
 
 export const useCaptures = create<CapState>((set) => ({
   captures: [],
+  families: [],
+  familiesLoaded: false,
+  setFamilies: (families) => set({ families }),
   status: null,
   setStatus: (status) => set({ status }),
   add: (c) => set((s) => {

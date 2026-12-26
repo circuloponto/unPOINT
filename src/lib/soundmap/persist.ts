@@ -5,7 +5,7 @@
  */
 import { store } from '../db';
 import { useCaptures } from '../../state/captures';
-import type { Capture } from '../../state/captures';
+import type { Capture, Family } from '../../state/captures';
 import { renderPlan, seededIr, revSig } from '../../screens/transform/Clatter';
 import type { Item, Plan, RevP } from '../../screens/transform/Clatter';
 
@@ -63,7 +63,12 @@ let started = false;
 function startSaving() {
   if (started) return;
   started = true;
-  useCaptures.subscribe(() => { window.clearTimeout(timer); timer = window.setTimeout(() => void flush(), 600); });
+  let fams = useCaptures.getState().families;
+  useCaptures.subscribe((st) => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => void flush(), 600);
+    if (st.families !== fams && st.familiesLoaded) { fams = st.families; void store.putSoundmap('families', fams).catch(() => { /* not kept */ }); }
+  });
   void flush();
 }
 
@@ -71,6 +76,11 @@ let restoring: Promise<void> | null = null;
 /** brings back the captures of earlier sessions (once), then keeps saving every change */
 export function restoreCaptures(): Promise<void> {
   if (!restoring) restoring = (async () => {
+    try {
+      const fams = (await store.getSoundmap('families')) as Family[] | undefined;
+      const cur = useCaptures.getState().families;
+      useCaptures.setState({ families: [...(fams ?? []), ...cur.filter((f) => !(fams ?? []).some((g) => g.id === f.id))], familiesLoaded: true });
+    } catch { useCaptures.setState({ familiesLoaded: true }); }
     try {
       const recs = ((await store.allCaptures()) as unknown as CapRec[]).sort((a, b) => a.createdAt - b.createdAt);
       const have = new Set(useCaptures.getState().captures.map((c) => c.id));

@@ -11,13 +11,20 @@ import { noisiness } from '../../lib/soundmap/features';
 
 export type ColorBy = 'source' | 'brightness' | 'noisiness';
 const H = 520;
-const MAX_VOICES = 4;
+import { MAX_VOICES } from '../../lib/soundmap/perform';
 const HOVER_PX = 12;
 const DRAG_PX = 40;
 
 const hue = (s: string) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h % 360; };
 
-export function MapCanvas({ captures, colorBy, moving, onKeep, onHover }: { captures: Capture[]; colorBy: ColorBy; moving: boolean; onKeep: (c: Capture) => void; onHover?: (c: Capture | null) => void }) {
+export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected = [], onSelect, onPlay, recording }: {
+  captures: Capture[]; colorBy: ColorBy; moving: boolean; onKeep: (c: Capture) => void; onHover?: (c: Capture | null) => void;
+  /** shift-click selects (for "more like this" and "bridge") */
+  selected?: string[]; onSelect?: (c: Capture) => void;
+  /** every sound the map plays, with its start on the audio clock, so a performance can be recorded */
+  onPlay?: (c: Capture, moving: boolean, t: number) => void;
+  recording?: boolean;
+}) {
   const wrap = useRef<HTMLDivElement>(null);
   const cv = useRef<HTMLCanvasElement>(null);
   const [w, setW] = useState(800);
@@ -74,6 +81,7 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover }: { capt
       g.fill();
       g.globalAlpha = 1;
       if (d.kept) { g.lineWidth = 2; g.strokeStyle = '#fff'; g.stroke(); }
+      if (selected.includes(d.id)) { g.beginPath(); g.setLineDash([3, 3]); g.arc(p.x, p.y, r + 7, 0, Math.PI * 2); g.lineWidth = 2; g.strokeStyle = '#ffd34d'; g.stroke(); g.setLineDash([]); }
       if (hover === d.id) { g.beginPath(); g.arc(p.x, p.y, r + 4, 0, Math.PI * 2); g.lineWidth = 1; g.strokeStyle = '#fff'; g.stroke(); }
     }
   });
@@ -100,6 +108,7 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover }: { capt
     g.gain.linearRampToValueAtTime(1, t + 0.005);
     s.connect(g).connect(fxIn('soundmap', ctx));
     s.start(t);
+    onPlay?.(c, moving, t);
     const v = { s, g };
     voices.current.push(v);
     s.onended = () => { voices.current = voices.current.filter((x) => x !== v); };
@@ -129,6 +138,12 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover }: { capt
     const p = local(e);
     cv.current?.setPointerCapture(e.pointerId);
     down.current = { ...p, id: nearest(p.x, p.y, HOVER_PX)?.id ?? null, moved: false };
+    if (e.shiftKey) {
+      // shift-click selects instead of keeping
+      const d = nearest(p.x, p.y, HOVER_PX);
+      down.current.id = null;
+      if (d) onSelect?.(d);
+    }
     if (!armedRef.current) {
       down.current.id = null; // the click that turns sound on does not keep anything
       await engine.ensure();
@@ -148,7 +163,7 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover }: { capt
     <div ref={wrap} style={{ position: 'relative', width: '100%' }}>
       <canvas
         ref={cv}
-        style={{ width: w, height: H, display: 'block', cursor: hover ? 'pointer' : 'crosshair', touchAction: 'none' }}
+        style={{ width: w, height: H, display: 'block', cursor: hover ? 'pointer' : 'crosshair', touchAction: 'none', outline: recording ? '2px solid #e5484d' : undefined }}
         onPointerMove={onMove}
         onPointerDown={(e) => void onDown(e)}
         onPointerUp={onUp}

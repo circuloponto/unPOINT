@@ -750,7 +750,7 @@ export interface Plan {
 interface Ev { t: number; plan: Plan; sec?: string }
 
 /** the loudness of a sound after its effect chain, measured by rendering it with and without the chain, so the mix stays balanced whatever the chain does */
-async function balanceChain(plan: Plan): Promise<Plan> {
+export async function balanceChain(plan: Plan): Promise<Plan> {
   const sr = plan.item.buf.sampleRate;
   const base = plan.level / (plan.bal ?? 1);
   const len = Math.min(6, plan.dur + Math.min(plan.tail, 2) + 0.05);
@@ -914,6 +914,89 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   if (plan.sliced) src.start(when, plan.off, plan.span);
   else src.start(when);
   return { src, oscs, duck, nodes: [src, g, duck, pan, dg, send, guard, ...far, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
+}
+
+/* ---------- variations of a plan, for the sound map: "more like this" and "bridge" ---------- */
+
+/** keeps an effect's numbers in a sensible range and writes its label again */
+function fixFx(kind: Fx, p0: number[]): FxSpec {
+  const p = [...p0];
+  const cl = (i: number, lo: number, hi: number) => { if (p[i] !== undefined) p[i] = Math.max(lo, Math.min(hi, p[i])); };
+  if (kind === 'lowpass' || kind === 'highpass' || kind === 'bandpass') { cl(0, 30, 18000); cl(1, 0.3, 14); return { kind, p, text: `${kind === 'lowpass' ? 'LP' : kind === 'highpass' ? 'HP' : 'BP'} ${Math.round(p[0])} Hz` }; }
+  if (kind === 'echo') { cl(0, 0.01, 0.8); cl(1, 0.05, 0.85); cl(2, 0.1, 1); return { kind, p, text: `echo ${Math.round(p[0] * 1000)} ms` }; }
+  if (kind === 'distort') { cl(0, 1, 30); return { kind, p, text: `distortion ×${p[0].toFixed(0)}` }; }
+  if (kind === 'crush') { p[0] = Math.round(Math.max(2, Math.min(12, p[0]))); return { kind, p, text: `crush ${p[0]} bits` }; }
+  if (kind === 'tremolo') { cl(0, 0.5, 60); cl(1, 0.1, 1); return { kind, p, text: `tremolo ${p[0].toFixed(0)} Hz` }; }
+  cl(0, 10, 3000);
+  return { kind, p, text: `ring ${Math.round(p[0])} Hz` };
+}
+const tailOf = (fx: FxSpec[], noise?: NoiseSpec) => (noise ? 0.25 : 0) + fx.reduce((m, f) => m + (f.kind === 'echo' ? Math.min(2.5, f.p[0] * (1 + 8 * f.p[1])) : 0.05), 0);
+
+/**
+ * A new plan near this one: the same source and the same effects, with their settings moved by up to `amt`
+ * (0 = nearly the same, 1 = far). Pitch, portion, effect settings, noise, path, reverb and fades all move a little.
+ */
+export function varyPlan(plan: Plan, amt: number, seed: number): Plan {
+  return withSeed(seed, () => {
+    const a = Math.max(0, Math.min(1, amt));
+    const j = (w: number) => (R() * 2 - 1) * w * a;
+    const mul = (w: number) => Math.exp(j(w));
+    const semis = plan.semis + (R() * 2 - 1) * (0.3 + 11.7 * a);
+    const rate = Math.pow(2, semis / 12);
+    const total = plan.item.buf.duration;
+    let span = plan.span;
+    let off = plan.off;
+    if (plan.sliced) {
+      span = Math.max(0.01, Math.min(total, plan.span * mul(0.7)));
+      off = Math.max(0, Math.min(total - span, plan.off + j(0.5) * total));
+    } else span = total;
+    const fx = plan.fx.map((f) => fixFx(f.kind, f.p.map((v) => v * mul(0.6))));
+    const noise = plan.noise ? { ...plan.noise, p: plan.noise.p.map((v) => v * mul(0.4)), lvl: plan.noise.lvl + j(3) } : undefined;
+    let curve: Float32Array;
+    let dist = plan.dist;
+    if (a > 0.5 && R() < a - 0.3) { const rt = route(plan.kind, plan.curve.length); const w = Math.max(...Array.from(plan.curve, Math.abs), 0.2); curve = rt.x.map((v) => v * w); dist = rt.u; }
+    else { const o = j(0.3); curve = plan.curve.map((v) => Math.max(-1, Math.min(1, v + o))); }
+    const dur = span / rate;
+    return {
+      ...plan, eid: `${plan.eid}·v`, parent: plan.eid, gen: plan.gen + 1, relation: 'mutation',
+      semis, rate, span, off, dur, fx, noise, curve, dist,
+      wet: Math.max(0, Math.min(1, plan.wet + j(0.3))),
+      fadeIn: Math.min(dur / 2, plan.fadeIn * mul(0.5)), fadeOut: Math.min(dur / 2, plan.fadeOut * mul(0.5)),
+      trem: plan.trem ? { hz: plan.trem.hz * mul(0.4), depth: plan.trem.depth } : undefined,
+      tail: tailOf(fx, noise),
+    };
+  });
+}
+
+/** why two plans cannot be bridged, or null when they can: the same source sound, the same effects in the same order, the same noise kind */
+export function bridgeProblem(a: Plan, b: Plan): string | null {
+  if (a.item.buf !== b.item.buf && a.item.sourceId !== b.item.sourceId) return 'they come from different source sounds';
+  if (a.item.buf.length !== b.item.buf.length) return 'one of them went through different processors';
+  if (a.fx.map((f) => f.kind).join() !== b.fx.map((f) => f.kind).join()) return 'they have different effects';
+  if ((a.noise?.kind ?? '') !== (b.noise?.kind ?? '')) return 'they have different noise treatments';
+  if (a.sliced !== b.sliced) return 'one plays a portion, the other the whole sound';
+  return null;
+}
+
+/** the plan at `u` (0 = a, 1 = b) on the way from one to the other */
+export function bridgePlan(a: Plan, b: Plan, u: number): Plan {
+  const L = (x: number, y: number) => x + (y - x) * u;
+  const G = (x: number, y: number) => (x > 0 && y > 0 ? Math.exp(L(Math.log(x), Math.log(y))) : L(x, y));
+  const arr = (x?: Float32Array, y?: Float32Array) => (x && y && x.length === y.length ? x.map((v, i) => L(v, y[i])) : u < 0.5 ? x : y);
+  const semis = L(a.semis, b.semis);
+  const rate = Math.pow(2, semis / 12);
+  const span = L(a.span, b.span);
+  const fx = a.fx.map((f, i) => fixFx(f.kind, f.p.map((v, k) => G(v, b.fx[i].p[k] ?? v))));
+  const noise = a.noise && b.noise ? { ...(u < 0.5 ? a.noise : b.noise), p: a.noise.p.map((v, k) => L(v, b.noise!.p[k] ?? v)), lvl: L(a.noise.lvl, b.noise.lvl) } : a.noise;
+  return {
+    ...(u < 0.5 ? a : b), eid: `${a.eid}~${b.eid}@${u.toFixed(2)}`, parent: a.eid, relation: 'relative',
+    item: a.item, semis, rate, span, off: L(a.off, b.off), dur: span / rate, sliced: a.sliced,
+    fadeIn: L(a.fadeIn, b.fadeIn), fadeOut: L(a.fadeOut, b.fadeOut), level: L(a.level, b.level), bal: L(a.bal ?? 1, b.bal ?? 1), tamed: L(a.tamed, b.tamed),
+    fx, noise, wet: L(a.wet, b.wet), curve: arr(a.curve, b.curve) ?? a.curve, dist: arr(a.dist, b.dist),
+    depth: L(a.depth ?? 0, b.depth ?? 0) || undefined, depthDb: L(a.depthDb ?? 0, b.depthDb ?? 0), depthRev: L(a.depthRev ?? 0, b.depthRev ?? 0),
+    trem: a.trem && b.trem ? { hz: G(a.trem.hz, b.trem.hz), depth: L(a.trem.depth, b.trem.depth) } : u < 0.5 ? a.trem : b.trem,
+    tail: tailOf(fx, noise),
+  };
 }
 
 /* ---------- capture, for the sound map: one Plan rendered offline, without and with its movement ---------- */
