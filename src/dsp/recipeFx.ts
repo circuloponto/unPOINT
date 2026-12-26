@@ -302,7 +302,7 @@ const fracture: ModuleDef = {
 // ---------------------------------------------------------------- Crystallisation
 
 /** the strongest spectral peaks of the whole sound: true frequency (Hz) and level (0..1, strongest = 1) */
-function spectralPeaks(x: Float32Array, sr: number, count: number, rangeDb: number): { f: number; a: number }[] {
+export function spectralPeaks(x: Float32Array, sr: number, count: number, rangeDb: number): { f: number; a: number }[] {
   const pv = analysePV(x, sr, 4096);
   const K = pv.N / 2 + 1;
   const M = new Float64Array(K), F = new Float64Array(K);
