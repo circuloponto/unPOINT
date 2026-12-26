@@ -5,6 +5,7 @@
  */
 import type { Channels, ModuleDef, Values } from './types';
 import { cubic, onePoleLP, rng } from './util';
+import { analysePV } from './stft';
 
 const num = (v: Values, k: string) => v[k] as number;
 const ms = (v: number) => `${Math.round(v)} ms`;
@@ -298,4 +299,140 @@ const fracture: ModuleDef = {
   },
 };
 
-export const RECIPE_MODULES: ModuleDef[] = [fracture, depthReveal];
+// ---------------------------------------------------------------- Crystallisation
+
+/** the strongest spectral peaks of the whole sound: true frequency (Hz) and level (0..1, strongest = 1) */
+function spectralPeaks(x: Float32Array, sr: number, count: number, rangeDb: number): { f: number; a: number }[] {
+  const pv = analysePV(x, sr, 4096);
+  const K = pv.N / 2 + 1;
+  const M = new Float64Array(K), F = new Float64Array(K);
+  for (let t = 0; t < pv.mag.length; t++) {
+    const m = pv.mag[t], fr = pv.fr[t];
+    for (let k = 0; k < K; k++) { M[k] += m[k]; F[k] += m[k] * fr[k]; }
+  }
+  const hz = sr / pv.N;
+  let top = 0;
+  for (let k = 0; k < K; k++) top = Math.max(top, M[k]);
+  if (top <= 0) return [];
+  const floor = top * Math.pow(10, -rangeDb / 20);
+  const cand: { k: number; f: number; a: number }[] = [];
+  for (let k = 2; k < K - 2; k++) {
+    const f = (M[k] > 0 ? F[k] / M[k] : k) * hz;
+    if (f < 30 || f > Math.min(16000, sr * 0.45)) continue;
+    if (M[k] >= floor && M[k] > M[k - 1] && M[k] >= M[k + 1]) cand.push({ k, f, a: M[k] / top });
+  }
+  cand.sort((p, q) => q.a - p.a);
+  const out: { k: number; f: number; a: number }[] = [];
+  for (const c of cand) {
+    if (out.length >= count) break;
+    if (out.some((o) => Math.abs(o.k - c.k) < 3)) continue; // one mode per peak, not its skirts
+    out.push(c);
+  }
+  return out.map(({ f, a }) => ({ f, a })).sort((p, q) => p.f - q.f);
+}
+
+const crystallisation: ModuleDef = {
+  id: 'recipe-crystallisation',
+  tab: 'recipes',
+  name: 'Crystallisation',
+  blurb: "the sound's strongest frequencies become ringing glassy modes",
+  about:
+    'Finds the strongest frequencies in the sound and turns them into a bank of ringing modes, like a glass or crystal tuned to the sound. The sound (or only its attacks) strikes the modes, which ring on after it. Inharmonicity stretches the modes away from the sound's own tuning; spread detunes and scatters them in stereo, so the result turns brittle and glittering.',
+  recipe: {
+    family: 'A · Material transformation',
+    category: 'spectral analysis + resonant / modal',
+    version: 1,
+    stochastic: false,
+    dsp: 'Phase-vocoder analysis of the mono sum (4096-point Hann, hop 1024): magnitudes summed over the whole sound, true frequency per bin from phase difference, weighted by magnitude. Local maxima within the threshold below the strongest peak, 30 Hz to 16 kHz, are taken strongest first, at most one per 3 bins, up to the number of modes. Each mode is a two-pole resonator (pole radius from the T60 decay, higher modes decaying faster with damping), frequency stretched by inharmonicity (f0·(f/f0)^(1+0.25·inh)) and detuned by spread (fixed pattern, ± up to 50 cents), level following the analysed peak, panned alternately by spread. Excitation is a blend of the whole sound and its transients (fast minus slow envelope, positive part, as a gain on the signal). Wet level is matched to the input peak, then mixed with the dry sound.',
+    limits: 'Modes are found once for the whole sound, so they do not follow a melody or a changing spectrum. Noisy sounds give scattered, random-sounding modes; pitched or resonant sources give the clearest crystals. Very long decays with many modes take a while to render.',
+  },
+  params: [
+    { kind: 'num', id: 'modes', label: 'Number of modes', min: 1, max: 64, step: 1, def: 16, fmt: (v) => `${v}` },
+    { kind: 'num', id: 'thresh', label: 'Peaks within (below the strongest)', min: 6, max: 70, step: 1, def: 36, fmt: (v) => `${v} dB` },
+    { kind: 'num', id: 'decay', label: 'Ring time (T60)', min: 0.1, max: 20, step: 0.05, def: 3, fmt: (v) => `${v.toFixed(2)} s` },
+    { kind: 'num', id: 'damp', label: 'High modes die sooner', min: 0, max: 100, step: 1, def: 40, fmt: pct },
+    { kind: 'num', id: 'inharm', label: 'Inharmonicity', min: -100, max: 100, step: 1, def: 15, fmt: (v) => `${v > 0 ? '+' : ''}${Math.round(v)}%` },
+    { kind: 'num', id: 'spread', label: 'Mode spread (detune + stereo)', min: 0, max: 100, step: 1, def: 35, fmt: pct },
+    { kind: 'num', id: 'excite', label: 'Struck by (0 = whole sound, 100 = attacks only)', min: 0, max: 100, step: 1, def: 60, fmt: pct },
+    { kind: 'num', id: 'mix', label: 'Crystal / dry', min: 0, max: 100, step: 1, def: 80, fmt: pct },
+  ],
+  summary: (v) => [
+    `${num(v, 'modes')} modes within ${num(v, 'thresh')} dB, ring ${num(v, 'decay').toFixed(1)} s`,
+    `inharm ${Math.round(num(v, 'inharm'))}%, spread ${pct(num(v, 'spread'))}`,
+    `struck ${pct(num(v, 'excite'))} by attacks, ${pct(num(v, 'mix'))} crystal`,
+  ],
+  process(a, v) {
+    const sr = a.sr, len = a.ch[0].length;
+    const mono = new Float32Array(len);
+    for (const c of a.ch) for (let i = 0; i < len; i++) mono[i] += c[i] / a.ch.length;
+    const modes = spectralPeaks(mono, sr, Math.round(num(v, 'modes')), num(v, 'thresh'));
+    if (!modes.length) return a;
+
+    const T60 = num(v, 'decay'), damp = num(v, 'damp') / 100, inh = num(v, 'inharm') / 100, spread = num(v, 'spread') / 100;
+    const exc = num(v, 'excite') / 100, mix = num(v, 'mix') / 100;
+    const f0 = modes[0].f;
+
+    // the excitation: the sound itself, blended toward its attacks only
+    const src: Float32Array[] = a.ch.length > 1 ? [a.ch[0], a.ch[1]] : [a.ch[0], a.ch[0]];
+    let gainT: Float32Array | null = null;
+    if (exc > 0) {
+      gainT = new Float32Array(len);
+      const kf = 1 - Math.exp(-1 / (0.002 * sr)), ks = 1 - Math.exp(-1 / (0.05 * sr));
+      let ef = 0, es = 0, peak = 0;
+      for (let i = 0; i < len; i++) {
+        const x = Math.abs(mono[i]);
+        ef += kf * (x - ef); es += ks * (x - es);
+        gainT[i] = Math.max(0, ef - es);
+        peak = Math.max(peak, gainT[i]);
+      }
+      const ref = Math.max(peak, 1e-9);
+      for (let i = 0; i < len; i++) gainT[i] = (1 - exc) + exc * Math.min(1, (gainT[i] / ref) * 4);
+    }
+
+    const tail = Math.round(T60 * sr * 1.05);
+    const total = len + tail;
+    const wet = [new Float32Array(total), new Float32Array(total)];
+    // a fixed detune pattern (no randomness: the same settings always give the same crystal)
+    const pattern = (i: number) => Math.sin(i * 12.9898 + 4.1414) * 43758.5453 % 1;
+    modes.forEach((m, i) => {
+      let f = f0 * Math.pow(m.f / f0, 1 + 0.25 * inh);
+      f *= Math.pow(2, (spread * 50 * pattern(i)) / 1200);
+      if (f <= 20 || f >= sr * 0.48) return;
+      const t60 = T60 * Math.pow(f0 / f, damp * 0.8);
+      const r = Math.exp(-6.907755 / (Math.max(0.02, t60) * sr));
+      const w = (2 * Math.PI * f) / sr;
+      const c1 = 2 * r * Math.cos(w), c2 = -r * r;
+      // unity gain at resonance whatever the frequency; level follows the peak, gentler than linear so weaker modes still ring
+      const g = (1 - r) * Math.sqrt(1 - 2 * r * Math.cos(2 * w) + r * r) * Math.sqrt(m.a);
+      const pan = 0.5 + (i % 2 ? 1 : -1) * 0.5 * spread * (0.4 + 0.6 * ((i * 0.618) % 1));
+      const gl = Math.cos(pan * Math.PI * 0.5), gr = Math.sin(pan * Math.PI * 0.5);
+      for (let c = 0; c < 2; c++) {
+        const d = src[c], o = wet[c], gp = c ? gr : gl;
+        let y1 = 0, y2 = 0;
+        for (let n = 0; n < total; n++) {
+          const x = n < len ? d[n] * (gainT ? gainT[n] : 1) : 0;
+          const y = x * g + c1 * y1 + c2 * y2;
+          y2 = y1; y1 = y;
+          o[n] += y * gp;
+        }
+      }
+    });
+
+    // levels: wet matched to the input's peak, then the dry/crystal mix
+    let pin = 0, pw = 0;
+    for (const c of a.ch) for (let i = 0; i < len; i++) pin = Math.max(pin, Math.abs(c[i]));
+    for (const c of wet) for (let i = 0; i < total; i++) pw = Math.max(pw, Math.abs(c[i]));
+    const gw = pw > 0 ? Math.min(pin, 0.98) / pw : 0;
+    const out = [new Float32Array(total), new Float32Array(total)];
+    for (let c = 0; c < 2; c++) for (let n = 0; n < total; n++) out[c][n] = (n < len ? src[c][n] * (1 - mix) : 0) + wet[c][n] * gw * mix;
+    let po = 0;
+    for (const c of out) for (let i = 0; i < total; i++) po = Math.max(po, Math.abs(c[i]));
+    if (po > 0.98) { const k = 0.98 / po; for (const c of out) for (let i = 0; i < total; i++) c[i] *= k; }
+    // a few ms fade at the very end
+    const fe = Math.min(total, Math.round(0.01 * sr));
+    for (const c of out) for (let i = 0; i < fe; i++) c[total - 1 - i] *= i / fe;
+    return { ch: out, sr };
+  },
+};
+
+export const RECIPE_MODULES: ModuleDef[] = [fracture, crystallisation, depthReveal];
