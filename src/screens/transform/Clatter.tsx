@@ -23,7 +23,7 @@ import { analyse, roleFrom } from '../../lib/roles';
 import { HOP, mono, rmsEnv } from '../../lib/voice';
 import { FormPanel } from '../../components/FormPanel';
 import { NEUTRAL, cleanSpec, defaultSpec, densityFactor, shape } from '../../lib/form';
-import { newMeta, push, step } from '../../lib/metastable';
+import { NODES, newMeta, push, step } from '../../lib/metastable';
 import type { MetaState } from '../../lib/metastable';
 import { MetaMeters } from './MetaMeters';
 import { Ear } from '../../lib/ear';
@@ -750,6 +750,8 @@ export interface Plan {
   tail: number;
   y: number;
   mods: string[];
+  /** Metastable: the tip that fired this sound, as "grit up" */
+  tip?: string;
 }
 interface Ev { t: number; plan: Plan; sec?: string }
 
@@ -1458,6 +1460,9 @@ export function ClatterView() {
   /** when each node last tipped (performance.now), and the last tip, for the meters */
   const tipAt = useRef<number[]>([-Infinity, -Infinity, -Infinity, -Infinity]);
   const lastFlip = useRef<{ node: number; dir: 1 | -1; at: number } | null>(null);
+  /** the tips of the last 30 s, and the last 20 s heard, for "Keep that" */
+  const tipLog = useRef<{ at: number; node: number; dir: 1 | -1 }[]>([]);
+  const ring = useRef<TapRecorder | null>(null);
   const baseL = useRef<typeof L.current | null>(null);
   const formStop = useRef<(() => void) | null>(null);
   const formSec = useRef('');
@@ -1743,7 +1748,7 @@ export function ClatterView() {
     setMsg({ text: `captured ${made} sounds${silent ? ` · ${silent} silent renders left out` : ''} · open the Sound map to hear them`, error: made === 0 });
   };
 
-  const trigger = async (y = R(), sc?: Score, forced?: Plan) => {
+  const trigger = async (y = R(), sc?: Score, forced?: Plan, tip?: string) => {
     if (voices.current >= L.current.maxVoices) return;
     const l = L.current;
     let plan: Plan | null = null;
@@ -1794,6 +1799,7 @@ export function ClatterView() {
     if (forced) plan = forced;
     else if (!plan) plan = draw(y, sc && sc.steer && l.pitchOn ? { semis: (sc.z / 1.5) * l.pitch } : undefined);
     if (!plan) return;
+    if (tip) plan = { ...plan, tip };
     // a returning sound keeps its identity: it is not re-processed at random
     if (!forced && plan.relation === 'first' && l.modChance > 0 && R() * 100 < l.modChance && (plan.kind !== 'journey' || R() * 100 < l.journeyFx)) plan = await bake(plan);
     // sounds with an effect chain can be set back too, by half as much
@@ -1908,8 +1914,9 @@ export function ClatterView() {
         settle();
         accum += dt * rateRef.current * densityFactor(axesNow());
         let fired = false;
-        for (const f of flips) { tipAt.current[f.node] = now; lastFlip.current = { node: f.node, dir: f.dir, at: now }; }
-        if (flips.length && now - lastTip >= 40) { lastTip = now; void trigger(); fired = true; }
+        for (const f of flips) { tipAt.current[f.node] = now; lastFlip.current = { node: f.node, dir: f.dir, at: now }; tipLog.current.push({ at: now, node: f.node, dir: f.dir }); }
+        if (tipLog.current.length && now - tipLog.current[0].at > 30000) tipLog.current = tipLog.current.filter((x) => now - x.at <= 30000);
+        if (flips.length && now - lastTip >= 40) { lastTip = now; const f = flips[flips.length - 1]; void trigger(undefined, undefined, undefined, `${NODES[f.node]} ${f.dir > 0 ? 'up' : 'down'}`); fired = true; }
         if (accum >= thr) {
           if (!fired) void trigger();
           accum -= thr;
@@ -1980,6 +1987,34 @@ export function ClatterView() {
     if (acc.current >= 30) { acc.current = 0; void trigger((e.clientY - r.top) / r.height); }
   };
 
+  // Metastable keeps the last 20 s of what is heard while it runs, so a good moment can be kept after it happened
+  useEffect(() => {
+    if (!(running && mode === 'metastable')) return;
+    let alive = true;
+    const r = new TapRecorder(20);
+    void (async () => {
+      await engine.ensure();
+      if (!alive || !engine.heard) return;
+      await r.start(engine.heard);
+      if (!alive) { r.stop(); return; }
+      ring.current = r;
+    })();
+    return () => { alive = false; if (ring.current === r) ring.current = null; r.stop(); };
+  }, [running, mode]);
+  /** saves the last 20 s heard to the library, with the Metastable settings and the tips inside that stretch */
+  const keepThat = async () => {
+    const take = ring.current?.snapshot();
+    if (!take) { setMsg({ text: 'nothing heard yet: play in Metastable mode first', error: true }); return; }
+    const secs = take.channels[0].length / take.sampleRate;
+    const from = performance.now() - secs * 1000;
+    const tips = tipLog.current.filter((x) => x.at >= from).map((x) => `${((x.at - from) / 1000).toFixed(2)}s ${NODES[x.node]} ${x.dir > 0 ? 'up' : 'down'}`);
+    const s = await addRendered({
+      channels: take.channels, sampleRate: take.sampleRate, name: 'clatter_moment', parents: [], tags: ['metastable'],
+      recipe: [{ module: 'Clatter (Metastable, kept)', params: { tension, coupling, germ, seconds: Number(secs.toFixed(2)), tipCount: tips.length, tips: tips.join(' | ') } }],
+    });
+    setMsg({ text: `kept the last ${secs.toFixed(1)} s as ${s.name} (library, TRANSF) · ${tips.length} tips in it` });
+  };
+
   const toggleRec = async () => {
     if (!recording) {
       await engine.ensure();
@@ -2016,7 +2051,7 @@ export function ClatterView() {
       const lenOf = (pl: Plan) => pl.dur + pl.tail + (withReverb && (pl.wet > 0 || (pl.depthRev ?? 0) > 0) ? revT : 0) + 0.1;
       const ir = reverb.current && reverb.current.sig === revSig(revP) ? reverb.current.ir : makeIr(ctx0, revP);
       const files: { name: string; data: Uint8Array }[] = [];
-      const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects,event_id,source_id,family,parent_event,generation,relation,dur_s,onset_ms,peak_pos,tail_ratio,peak_db,role,portion_start_pct,portion_end_pct,ipa,vocal_category,punct_roles,form_section'];
+      const csv: string[] = ['file,start_s,source,semitones,trajectory,reverb_pct,tamed_db,effects,event_id,source_id,family,parent_event,generation,relation,dur_s,onset_ms,peak_pos,tail_ratio,peak_db,role,portion_start_pct,portion_end_pct,ipa,vocal_category,punct_roles,form_section,tip'];
       const render = async (items: { t: number; plan: Plan }[], seconds: number) => {
         const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(seconds * sr)), sr);
         const bus = makeBand(oc, oc.destination, { on: L.current.bandOn, f: L.current.bandF, w: L.current.bandW }).input;
@@ -2051,7 +2086,7 @@ export function ClatterView() {
           // measured on the sound itself, not on the reverb tail that follows it
           const feat = analyse(ch.map((c) => c.subarray(0, Math.min(c.length, Math.ceil((e.plan.dur + 0.05) * sr)))), sr);
           files.push({ name, data: await wav(ch, name) });
-          csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, feat)},${vocCols(e.plan)},"${(e.sec ?? '').replace(/"/g, '""')}"`);
+          csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, feat)},${vocCols(e.plan)},"${(e.sec ?? '').replace(/"/g, '""')}",${e.plan.tip ?? ''}`);
         }
       } else {
         // greedy packing: a sound goes on the first track that is free at its start; when all tracks are busy it joins the one that frees up first
@@ -2070,7 +2105,7 @@ export function ClatterView() {
           setExporting(`rendering track ${i + 1} / ${tracks.length}`);
           const name = `track_${String(i + 1).padStart(2, '0')}.wav`;
           files.push({ name, data: await wav(await render(tracks[i].items.map((e) => ({ t: e.t, plan: e.plan })), end), name) });
-          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, null)},${vocCols(e.plan)},"${(e.sec ?? '').replace(/"/g, '""')}"`);
+          for (const e of tracks[i].items) csv.push(`${name},${e.t.toFixed(3)},${e.plan.item.name},${e.plan.semis.toFixed(2)},${e.plan.kind},${Math.round(e.plan.wet * 100)},${e.plan.tamed.toFixed(1)},${fxText(e.plan)},${relCols(e.plan)},${featCols(e.plan, null)},${vocCols(e.plan)},"${(e.sec ?? '').replace(/"/g, '""')}",${e.plan.tip ?? ''}`);
         }
       }
       files.push({ name: 'sounds.csv', data: new TextEncoder().encode(csv.join('\n')) });
@@ -2384,6 +2419,7 @@ export function ClatterView() {
             </select>
             <Button onClick={randomizeAll} title="draws every setting at random within its range (output level, voices and loudness target stay)">⚄ Random settings</Button>
             <Button small disabled={!beforeRandom.current} onClick={undoRandom} title="the settings from before the last random draw">↶ undo random</Button>
+            {mode === 'metastable' && <Button onClick={() => void keepThat()} title="saves the last 20 s heard to the library, with the tips in it; playing goes on">✚ Keep that</Button>}
             <Button active={recording} onClick={toggleRec}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>
           </div>
           <div style={{ border: '1px solid var(--line-strong)', padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
