@@ -41,8 +41,12 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const [minCont, setMinCont] = useState(1);
   const [maxCont, setMaxCont] = useState(2);
   const [endP, setEndP] = useState(85);
-  const [xfade, setXfade] = useState(60);
-  const [maxPart, setMaxPart] = useState(0);
+  /** fade-in of every part after the first, and the fade-out where a part is cut short */
+  const [xfade, setXfade] = useState(15);
+  const [fadeOut, setFadeOut] = useState(150);
+  /** per phase: how long it sounds (ms, 0 = whole) and when the next phase comes in (ms after this one starts) */
+  const [len, setLen] = useState<Record<PhaseRole, number>>({ attack: 800, continuation: 1500, ending: 0 });
+  const [enter, setEnter] = useState<Record<PhaseRole, number>>({ attack: 120, continuation: 500, ending: 0 });
   const [pitch, setPitch] = useState(0);
   const [match, setMatch] = useState(true);
   const [trimDb, setTrimDb] = useState(-50);
@@ -170,11 +174,14 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
     const sr = ctx.sampleRate;
     const x = xfade / 1000;
     let tp = 0;
+    // each phase is cut to its length, and the next one comes in at its entry time, over the tail of this one
     const placed = c.parts.map((p) => {
-      const span = maxPart > 0 ? Math.min(p.snd.buf.duration, maxPart) : p.snd.buf.duration;
+      const L = len[p.slot] / 1000;
+      const cut = L > 0 && L * c.rate < p.snd.buf.duration;
+      const span = cut ? L * c.rate : p.snd.buf.duration;
       const d = span / c.rate;
-      const q = { s: p.snd, t: tp, d, span };
-      tp += d - Math.min(x, d * 0.5);
+      const q = { s: p.snd, t: tp, d, span, cut };
+      tp += Math.max(0.01, enter[p.slot] / 1000);
       return q;
     });
     const total = placed.reduce((m, q) => Math.max(m, q.t + q.d), 0);
@@ -185,7 +192,7 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       s0.playbackRate.value = c.rate;
       const g = oc.createGain();
       const fi = i === 0 ? 0.002 : Math.min(x, q.d * 0.5);
-      const fo = i === placed.length - 1 ? Math.min(0.03, q.d / 3) : Math.min(x, q.d * 0.5);
+      const fo = q.cut ? Math.min(fadeOut / 1000, q.d / 2) : Math.min(0.03, q.d / 3);
       const lvl = match ? Math.min(0.1 / Math.max(1e-6, q.s.rms), 0.9 / Math.max(1e-6, q.s.peak)) : 1;
       g.gain.setValueAtTime(0, q.t);
       g.gain.linearRampToValueAtTime(lvl, q.t + fi);
@@ -253,7 +260,7 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
     const parents = [...new Set(c.parts.map((p) => p.snd.srcId).filter((id): id is string => !!id && sounds.some((q) => q.id === id)))];
     await addRendered({
       channels: [b.getChannelData(0).slice(), b.getChannelData(1).slice()], sampleRate: b.sampleRate, name: nameOf(c), parents, kind: 'OBJ', tags: ['phrase'],
-      recipe: [{ module: 'Phrases', params: { parts: c.parts.map((p) => `${p.slot}: ${p.snd.name}`).join(' + '), pitch_st: Number((12 * Math.log2(c.rate)).toFixed(2)), crossfade_ms: xfade } }],
+      recipe: [{ module: 'Phrases', params: { parts: c.parts.map((p) => `${p.slot}: ${p.snd.name}`).join(' + '), pitch_st: Number((12 * Math.log2(c.rate)).toFixed(2)), length_ms: c.parts.map((p) => len[p.slot]).join('/'), entry_ms: c.parts.map((p) => enter[p.slot]).join('/') } }],
     });
     setCombos((cs) => cs.map((q) => (q.id === c.id ? { ...q, saved: true, kept: true } : q)));
   };
@@ -310,7 +317,7 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   }, []);
 
   // any setting that changes the sound throws the cached renders away
-  useEffect(() => { setCombos((cs) => cs.map((c) => ({ ...c, buf: undefined }))); }, [xfade, maxPart, match]);
+  useEffect(() => { setCombos((cs) => cs.map((c) => ({ ...c, buf: undefined }))); }, [xfade, fadeOut, len, enter, match]);
 
   const counts = ROLES.map((r) => pool.filter((s) => s.role === r).length);
   const kept = combos.filter((c) => c.kept).length;
@@ -417,8 +424,18 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
         <Slider label="Fewest continuations" value={minCont} min={0} max={4} step={1} onChange={(v) => { setMinCont(v); if (v > maxCont) setMaxCont(v); }} />
         <Slider label="Most continuations" value={maxCont} min={0} max={6} step={1} onChange={(v) => { setMaxCont(v); if (v < minCont) setMinCont(v); }} />
         <Slider label="Chance of an ending" value={endP} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setEndP} />
-        <Slider label="Crossfade between parts" value={xfade} min={5} max={1500} step={5} format={(v) => `${v} ms`} onChange={setXfade} />
-        <Slider label="Longest a part may last (0 = whole)" value={maxPart} min={0} max={20} step={0.5} format={(v) => (v === 0 ? 'whole' : `${v} s`)} onChange={setMaxPart} />
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginTop: 6 }}>
+          {ROLES.map((r) => (
+            <div key={r} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ color: COLOR[r], fontSize: 13 }}>{r}</div>
+              <Slider label="sounds for" value={len[r]} min={0} max={8000} step={10} format={(v) => (v === 0 ? 'whole' : `${v} ms`)} onChange={(v) => setLen({ ...len, [r]: v })} />
+              {r !== 'ending' && <Slider label="next phase enters after" value={enter[r]} min={10} max={6000} step={10} format={(v) => `${v} ms`} onChange={(v) => setEnter({ ...enter, [r]: v })} />}
+            </div>
+          ))}
+        </div>
+        <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>the next phase can come in while this one is still sounding: an entry shorter than the length overlaps them, longer leaves a gap.</span>
+        <Slider label="Fade-out where a phase is cut" value={fadeOut} min={5} max={2000} step={5} format={(v) => `${v} ms`} onChange={setFadeOut} />
+        <Slider label="Fade-in of each following phase" value={xfade} min={1} max={500} step={1} format={(v) => `${v} ms`} onChange={setXfade} />
         <Slider label="Random pitch per phrase" value={pitch} min={0} max={24} step={0.5} format={(v) => (v === 0 ? 'off' : `±${v} st`)} onChange={setPitch} />
         <Button small active={match} onClick={() => setMatch(!match)}>{match ? 'parts level-matched' : 'parts at their own level'}</Button>
         <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>new settings apply to the next roll; crossfade, part length and level also re-render the current phrases.</span>
