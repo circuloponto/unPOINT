@@ -36,6 +36,11 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected
   const last = useRef<string | null>(null);
   const down = useRef<{ x: number; y: number; id: string | null; moved: boolean } | null>(null);
   const voices = useRef<{ s: AudioBufferSourceNode; g: GainNode }[]>([]);
+  /** zoom and the map point at the centre of the view (0..1 on each axis, y up) */
+  const [view, setView] = useState({ z: 1, cx: 0.5, cy: 0.5 });
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const pan = useRef<{ x: number; y: number; cx: number; cy: number } | null>(null);
 
   const dots = captures.filter((c) => c.position && c.features);
   // ranges for size and colour, from the dots on the map
@@ -47,7 +52,31 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected
   const durN = rng((c) => c.features!.dur_log);
   const brN = rng((c) => c.features!.bright_log);
   const PAD = 14;
-  const xy = (c: Capture) => ({ x: PAD + c.position!.x * (w - 2 * PAD), y: PAD + (1 - c.position!.y) * (H - 2 * PAD) });
+  const VW = () => w - 2 * PAD, VH = H - 2 * PAD;
+  const xy = (c: Capture) => ({
+    x: PAD + ((c.position!.x - view.cx) * view.z + 0.5) * VW(),
+    y: PAD + ((view.cy - c.position!.y) * view.z + 0.5) * VH,
+  });
+  /** the map point under a screen point */
+  const toMap = (x: number, y: number, v = viewRef.current) => ({
+    x: v.cx + ((x - PAD) / VW() - 0.5) / v.z,
+    y: v.cy - ((y - PAD) / VH - 0.5) / v.z,
+  });
+  const clampView = (v: { z: number; cx: number; cy: number }) => {
+    const z = Math.max(1, Math.min(60, v.z));
+    const half = 0.5 / z;
+    // the view may not leave the map
+    const cl = (c: number) => Math.max(Math.min(half, 0.5), Math.min(Math.max(1 - half, 0.5), c));
+    return { z, cx: cl(v.cx), cy: cl(v.cy) };
+  };
+  const zoomAt = (x: number, y: number, k: number) => {
+    const v = viewRef.current;
+    const u = toMap(x, y, v);
+    const z = Math.max(1, Math.min(60, v.z * k));
+    setView(clampView({ z, cx: u.x - ((x - PAD) / VW() - 0.5) / z, cy: u.y + ((y - PAD) / VH - 0.5) / z }));
+  };
+  const zoomRef = useRef(zoomAt);
+  zoomRef.current = zoomAt;
   const radius = (c: Capture) => 3 + 7 * durN(c.features!.dur_log);
   const color = (c: Capture) => {
     if (colorBy === 'brightness') { const t = brN(c.features!.bright_log); return `hsl(${230 - 190 * t}, 80%, ${45 + 20 * t}%)`; }
@@ -63,6 +92,19 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected
     return () => ro.disconnect();
   }, []);
 
+  // the wheel (or two fingers on a trackpad, pinch included) zooms around the pointer
+  useEffect(() => {
+    const c = cv.current;
+    if (!c) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const r = c.getBoundingClientRect();
+      zoomRef.current(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0025)));
+    };
+    c.addEventListener('wheel', onWheel, { passive: false });
+    return () => c.removeEventListener('wheel', onWheel);
+  }, []);
+
   useEffect(() => {
     const c = cv.current;
     if (!c) return;
@@ -76,6 +118,7 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected
     for (const d of dots) {
       const p = xy(d);
       const r = radius(d);
+      if (p.x < -20 || p.x > w + 20 || p.y < -20 || p.y > H + 20) continue;
       g.beginPath();
       g.arc(p.x, p.y, r, 0, Math.PI * 2);
       g.fillStyle = color(d);
@@ -128,6 +171,11 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected
   const local = (e: React.PointerEvent) => { const r = cv.current!.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
   const onMove = (e: React.PointerEvent) => {
     const p = local(e);
+    if (pan.current) {
+      const v = viewRef.current;
+      setView(clampView({ z: v.z, cx: pan.current.cx - (p.x - pan.current.x) / VW() / v.z, cy: pan.current.cy + (p.y - pan.current.y) / VH / v.z }));
+      return;
+    }
     if (down.current && Math.hypot(p.x - down.current.x, p.y - down.current.y) > 4) down.current.moved = true;
     const d = nearest(p.x, p.y, down.current ? DRAG_PX : HOVER_PX);
     setHover(d?.id ?? null);
@@ -140,6 +188,12 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected
   const onDown = async (e: React.PointerEvent) => {
     const p = local(e);
     cv.current?.setPointerCapture(e.pointerId);
+    // right or middle button, or alt-drag: move the view
+    if (e.button === 1 || e.button === 2 || e.altKey) {
+      e.preventDefault();
+      pan.current = { x: p.x, y: p.y, cx: viewRef.current.cx, cy: viewRef.current.cy };
+      return;
+    }
     down.current = { ...p, id: nearest(p.x, p.y, HOVER_PX)?.id ?? null, moved: false };
     if (e.shiftKey) {
       // shift-click selects instead of keeping
@@ -157,6 +211,7 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected
     }
   };
   const onUp = () => {
+    if (pan.current) { pan.current = null; return; }
     const d = down.current;
     down.current = null;
     if (d && !d.moved && d.id) { const c = dots.find((x) => x.id === d.id); if (c) onKeep(c); }
@@ -166,12 +221,21 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected
     <div ref={wrap} style={{ position: 'relative', width: '100%' }}>
       <canvas
         ref={cv}
-        style={{ width: w, height: H, display: 'block', cursor: hover ? 'pointer' : 'crosshair', touchAction: 'none', outline: recording ? '2px solid #e5484d' : undefined }}
+        onContextMenu={(e) => e.preventDefault()}
+        onDoubleClick={() => setView({ z: 1, cx: 0.5, cy: 0.5 })}
+        style={{ width: w, height: H, display: 'block', cursor: pan.current ? 'grabbing' : hover ? 'pointer' : 'crosshair', touchAction: 'none', outline: recording ? '2px solid #e5484d' : undefined }}
         onPointerMove={onMove}
         onPointerDown={(e) => void onDown(e)}
         onPointerUp={onUp}
         onPointerLeave={() => { setHover(null); last.current = null; onHover?.(null); }}
       />
+      <div style={{ position: 'absolute', top: 8, right: 8, display: 'flex', gap: 4, alignItems: 'center' }}>
+        <span style={{ fontSize: 11, opacity: 0.6, marginRight: 4 }}>wheel zooms · right-drag or alt-drag moves · double-click: whole map</span>
+        {([['+', 1.6], ['−', 1 / 1.6]] as [string, number][]).map(([l, k]) => (
+          <button key={l} style={{ width: 26, height: 22, background: '#111', color: '#ddd', border: '1px solid #333', cursor: 'pointer' }} onClick={() => zoomAt(w / 2, H / 2, k)}>{l}</button>
+        ))}
+        <button style={{ height: 22, background: '#111', color: '#ddd', border: '1px solid #333', cursor: 'pointer', fontSize: 11 }} onClick={() => setView({ z: 1, cx: 0.5, cy: 0.5 })}>whole map{view.z > 1.01 ? ` · ${view.z.toFixed(1)}×` : ''}</button>
+      </div>
       {!armed && dots.length > 0 && (
         <div style={{ position: 'absolute', top: 8, left: 8, fontSize: 12, background: '#000c', padding: '4px 8px', pointerEvents: 'none' }}>click the map once to turn sound on</div>
       )}
