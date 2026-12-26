@@ -24,6 +24,7 @@ import { RECIPES_C } from './recipesC';
 import { RECIPES_D } from './recipesD';
 import { RECIPES_E } from './recipesE';
 import { RECIPES_F } from './recipesF';
+import { RECIPES_G } from './recipesG';
 import { LPG_MODULES } from './lpg';
 import { GRM_MODULES } from './grm/effects';
 import { BEAST1_MODULES } from './beast/tools1';
@@ -430,6 +431,7 @@ export const MODULES: ModuleDef[] = [
   ...RECIPES_D,
   ...RECIPES_E,
   ...RECIPES_F,
+  ...RECIPES_G,
   ...SEGMENT_MODULES,
   ...SPECTRAL_MODULES,
   ...GRANULAR_MODULES,
