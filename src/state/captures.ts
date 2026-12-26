@@ -50,6 +50,7 @@ interface CapState {
   replaceAudio: (id: string, buffer: AudioBuffer, bufferMoving: AudioBuffer) => void;
   clearUnkept: () => void;
   setFeatures: (id: string, f: Record<string, number>) => void;
+  setPositions: (pos: Record<string, { x: number; y: number }>) => void;
   /** removes the silent ones, returns how many */
   removeSilent: () => number;
 }
@@ -74,5 +75,6 @@ export const useCaptures = create<CapState>((set) => ({
     set((s) => ({ captures: s.captures.filter((c) => { const bad = isSilent(c); if (bad) n++; return !bad; }) }));
     return n;
   },
+  setPositions: (pos) => set((s) => ({ captures: s.captures.map((c) => (pos[c.id] ? { ...c, position: pos[c.id] } : c)) })),
   setFeatures: (id, f) => set((s) => ({ captures: s.captures.map((c) => (c.id === id ? { ...c, features: f } : c)) })),
 }));

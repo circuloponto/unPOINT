@@ -13,6 +13,9 @@ import { ScreenFrame } from '../ScreenFrame';
 import { renderPlan, seededIr } from './Clatter';
 import { analysisFailures, ensureAnalysed, retryFailed } from '../../lib/soundmap/analyse';
 import { noisiness } from '../../lib/soundmap/features';
+import { FIT_MIN, layoutInfo, updateLayout } from '../../lib/soundmap/layout';
+import { MapCanvas } from './MapCanvas';
+import type { ColorBy } from './MapCanvas';
 
 type SortKey = 'new' | 'bright' | 'noisy' | 'loud' | 'attack' | 'dur';
 const SORTS: [SortKey, string, (c: Capture) => number][] = [
@@ -70,6 +73,14 @@ export function SoundMapView() {
   // captures made before silent ones were left out: removed when the map opens
   useEffect(() => { const n = useCaptures.getState().removeSilent(); if (n) setMsg({ text: `removed ${n} silent sounds` }); }, []);
   const analysed = captures.filter((c) => c.features).length;
+  const [colorBy, setColorBy] = useState<ColorBy>('source');
+  const [hearMoving, setHearMoving] = useState(false);
+  const [hovered, setHovered] = useState<Capture | null>(null);
+  const [, setLayoutTick] = useState(0);
+  // newly analysed sounds go onto the map (into the existing layout, without moving the others)
+  useEffect(() => { void updateLayout().then(() => setLayoutTick((t) => t + 1)); }, [analysed]);
+  const rearrange = () => { void updateLayout(true).then(() => setLayoutTick((t) => t + 1)); };
+  const lay = layoutInfo();
 
   /** a sequence playing through the list: stopping, or playing anything else, ends it */
   const seq = useRef(0);
@@ -165,6 +176,21 @@ export function SoundMapView() {
   const main = (
     <>
       {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
+      <Panel
+        title="Map"
+        aside={<span className="label">{lay.mode === 'umap' ? 'similar sounds close together (UMAP)' : lay.mode === 'simple' ? `brightness → across, noisiness ↑ up (UMAP from ${FIT_MIN} sounds)` : 'nothing analysed yet'}{lay.error ? ` · ${lay.error}` : ''}</span>}
+      >
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span className="label">colour</span>
+          {(['source', 'brightness', 'noisiness'] as ColorBy[]).map((k) => <Button key={k} small active={colorBy === k} onClick={() => setColorBy(k)}>{k}</Button>)}
+          <span className="label">· hear</span>
+          <Button small active={!hearMoving} onClick={() => setHearMoving(false)}>still</Button>
+          <Button small active={hearMoving} onClick={() => setHearMoving(true)}>moving</Button>
+          <Button small disabled={lay.mode !== 'umap'} title="a whole new layout of all the sounds (the dots move)" onClick={rearrange}>rearrange</Button>
+          <span className="label" style={{ flex: 1, textAlign: 'right', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{hovered ? `${hovered.sourceName} · ${describe(hovered)}` : 'hover plays · click keeps ♥ · drag through to play what you pass · size = duration'}</span>
+        </div>
+        <MapCanvas captures={captures} colorBy={colorBy} moving={hearMoving} onKeep={(c) => toggleKeep(c.id)} onHover={setHovered} />
+      </Panel>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
         <span className="label">sort by</span>
         {SORTS.map(([k, l]) => <Button key={k} small active={sort === k} title="sorts the list and plays it in that order" onClick={() => sortAndPlay(k)}>{l}</Button>)}
@@ -213,5 +239,5 @@ export function SoundMapView() {
       </Panel>
     </>
   );
-  return <ScreenFrame title="Sound map" subtitle="captured sounds · measured: brightness, noisiness, loudness, attack, MFCC" main={main} />;
+  return <ScreenFrame title="Sound map" subtitle="captured Clatter sounds, laid out by how they sound" main={main} />;
 }
