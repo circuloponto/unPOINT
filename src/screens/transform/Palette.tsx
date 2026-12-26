@@ -122,6 +122,7 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
             <Button small onClick={() => setView('void')} title="a no-input mixer: eight channels feed themselves and each other through a feedback matrix; needs no sound">Instrument · VOID (no-input mixer) →</Button>
             <Button small onClick={() => setView('morph')} title="a reel, splices and genes, after the Morphagene">Instrument · Reel &amp; Genes (Morphagene-style) →</Button>
             <Button small onClick={() => setView('lpg')} title="strike pads that open a filter and volume together: struck, organic envelopes">Instrument · Low pass gate (strike pads) →</Button>
+            <Button small onClick={() => setView('soundmap')} title="the sounds captured from Clatter: replay, keep and recreate them; later laid out as a 2D map of similar sounds">Study · Sound map →</Button>
             <Button small onClick={() => setView('clatter')} title="BEAST Clatter: banks of sounds triggered by moving over a field, with a gesture-recording copycat">Instrument · Clatter (BEAST) →</Button>
             <Button small onClick={() => setView('breath')} title="a loop region you play with the pointer: shrink it and an impact accelerates">Instrument · Breathing loop (playable loop region) →</Button>
             <Button small onClick={() => setView('loops')} title="drop a folder: up to five loops cut at random from your sounds play together, each for its own span of time and then change, so a rhythm can emerge without a grid">Instrument · Vinyl loops (Otomo-style) →</Button>

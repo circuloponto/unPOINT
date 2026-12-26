@@ -1,0 +1,141 @@
+/**
+ * Sound map. Phase 1: the captured Clatter sounds as a list, to replay, keep and recreate from their saved settings.
+ * Analysis (phase 2) and the 2D map (phase 3) build on these captures.
+ */
+import { useEffect, useRef, useState } from 'react';
+import { fxIn } from '../../audio/fxChannel';
+import { engine } from '../../audio/engine';
+import { Button, Panel } from '../../components/ui';
+import { useCaptures, MAX_CAPTURES } from '../../state/captures';
+import type { Capture } from '../../state/captures';
+import { useApp } from '../../state/store';
+import { ScreenFrame } from '../ScreenFrame';
+import { renderPlan, seededIr } from './Clatter';
+
+/** the largest difference between two renders, in dB below the first one's peak */
+function diffDb(a: AudioBuffer, b: AudioBuffer): number {
+  let pk = 1e-9;
+  let mx = 0;
+  const n = Math.max(a.length, b.length);
+  for (let c = 0; c < Math.max(a.numberOfChannels, b.numberOfChannels); c++) {
+    const x = a.getChannelData(Math.min(c, a.numberOfChannels - 1));
+    const y = b.getChannelData(Math.min(c, b.numberOfChannels - 1));
+    for (let i = 0; i < n; i++) {
+      const u = x[i] ?? 0;
+      pk = Math.max(pk, Math.abs(u));
+      mx = Math.max(mx, Math.abs(u - (y[i] ?? 0)));
+    }
+  }
+  return mx <= 0 ? -Infinity : 20 * Math.log10(mx / pk);
+}
+
+const describe = (c: Capture) => {
+  const s = c.settings;
+  const parts = [
+    `${s.semis >= 0 ? '+' : ''}${s.semis.toFixed(1)} st`,
+    s.trajectory.kind,
+    ...s.processors,
+    ...s.effects.map((e) => e.text),
+    s.noise ? `noise ${s.noise.kind}` : '',
+    `reverb ${Math.round(s.trajectory.wet * 100)}%`,
+  ];
+  return parts.filter(Boolean).join(' · ');
+};
+
+export function SoundMapView() {
+  const setView = useApp((s) => s.setView);
+  const captures = useCaptures((s) => s.captures);
+  const toggleKeep = useCaptures((s) => s.toggleKeep);
+  const [playing, setPlaying] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const src = useRef<AudioBufferSourceNode | null>(null);
+
+  const stop = () => {
+    const s = src.current;
+    src.current = null;
+    try { s?.stop(); } catch { /* not started */ }
+    setPlaying(null);
+  };
+  const play = async (c: Capture, moving: boolean) => {
+    stop();
+    const ctx = await engine.ensure();
+    const s = ctx.createBufferSource();
+    s.buffer = moving ? c.bufferMoving : c.buffer;
+    s.connect(fxIn('soundmap', ctx));
+    s.onended = () => { if (src.current === s) { src.current = null; setPlaying(null); } };
+    s.start();
+    src.current = s;
+    setPlaying(`${c.id}:${moving ? 'm' : 'd'}`);
+  };
+  useEffect(() => () => { try { src.current?.stop(); } catch { /* */ } }, []);
+
+  /** renders the sound again from its saved settings (the reverb impulse remade from its seed) and compares it with the stored audio */
+  const recreate = async (c: Capture) => {
+    setBusy(c.id);
+    try {
+      const ctx = await engine.ensure();
+      const rv = c.settings.reverb && c.rev ? { p: c.rev.p, ir: seededIr(ctx, c.rev.p, c.settings.reverb.irSeed) } : null;
+      const [dry, mov] = await Promise.all([renderPlan(c.plan, c.seed, false, null), renderPlan(c.plan, c.seed, true, rv)]);
+      const d1 = diffDb(c.buffer, dry);
+      const d2 = diffDb(c.bufferMoving, mov);
+      const word = (d: number) => (d === -Infinity ? 'identical' : d < -90 ? `identical within ${d.toFixed(0)} dB` : `differs (largest difference ${d.toFixed(1)} dB below the peak)`);
+      setMsg({ text: `${c.sourceName}, seed ${c.seed}: without movement ${word(d1)} · with movement ${word(d2)}`, error: d1 > -60 || d2 > -60 });
+      // hear the recreated one straight away
+      const s = ctx.createBufferSource();
+      stop();
+      s.buffer = dry;
+      s.connect(fxIn('soundmap', ctx));
+      s.start();
+      src.current = s;
+    } catch (e) {
+      setMsg({ text: e instanceof Error ? e.message : 'could not recreate', error: true });
+    }
+    setBusy(null);
+  };
+
+  const kept = captures.filter((c) => c.kept).length;
+  const list = [...captures].reverse(); // newest first
+
+  const main = (
+    <>
+      {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
+      <Panel
+        title={`Captured sounds · ${captures.length}`}
+        aside={<span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span className="label">{kept} kept · the last {MAX_CAPTURES} are held, kept ones always</span><Button small disabled={captures.length === kept} onClick={() => { stop(); useCaptures.getState().clearUnkept(); }}>forget unkept</Button></span>}
+      >
+        {!captures.length && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Nothing captured yet. In Clatter, load sounds into a bank and press "Generate", or turn on "capture what I play".</span>
+            <Button small onClick={() => setView('clatter')}>Clatter →</Button>
+          </div>
+        )}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 560, overflow: 'auto' }}>
+          {list.map((c, i) => (
+            <div key={c.id} style={{ borderBottom: '1px solid var(--line)', padding: '4px 0', background: c.kept ? '#0d1a12' : undefined }}>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
+                <span className="label" style={{ width: 34, textAlign: 'right' }}>{captures.length - i}</span>
+                <Button small active={playing === `${c.id}:d`} title="without movement: what the map analyses" onClick={() => (playing === `${c.id}:d` ? stop() : void play(c, false))}>▶ still</Button>
+                <Button small active={playing === `${c.id}:m`} title="with trajectory and reverb, as Clatter plays it" onClick={() => (playing === `${c.id}:m` ? stop() : void play(c, true))}>▶ moving</Button>
+                <Button small active={c.kept} title="keep: never dropped from the list" onClick={() => toggleKeep(c.id)}>♥</Button>
+                <span style={{ flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={describe(c)}>
+                  {c.sourceName} <span style={{ opacity: 0.5 }}>· {c.buffer.duration.toFixed(2)} s · {describe(c)}</span>
+                </span>
+                <span className="label">{c.origin === 'live' ? 'live' : 'gen'} · seed {c.seed}</span>
+                <Button small disabled={busy === c.id} title="render it again from its saved settings and compare" onClick={() => void recreate(c)}>{busy === c.id ? '…' : 'recreate'}</Button>
+                <Button small active={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>settings</Button>
+              </div>
+              {open === c.id && (
+                <pre style={{ fontSize: 11, maxHeight: 240, overflow: 'auto', background: '#050505', padding: 8, margin: '4px 0 0' }}>
+                  {JSON.stringify({ id: c.id, sourceName: c.sourceName, createdAt: new Date(c.createdAt).toISOString(), seed: c.seed, settings: c.settings, kept: c.kept, tags: c.tags, parentId: c.parentId }, (_, v) => (Array.isArray(v) && v.length > 16 ? `[${v.length} values]` : v), 2)}
+                </pre>
+              )}
+            </div>
+          ))}
+        </div>
+      </Panel>
+    </>
+  );
+  return <ScreenFrame title="Sound map" subtitle="phase 1 · captured sounds: replay, keep, recreate" main={main} />;
+}

@@ -30,7 +30,18 @@ import type { Feat } from '../../lib/roles';
 import { makeZip } from '../../lib/zip';
 import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
+import { captureId, useCaptures } from '../../state/captures';
 import { ScreenFrame } from '../ScreenFrame';
+
+/** every random choice in Clatter goes through R. Live it is Math.random; a capture swaps in a seeded generator for the
+ * synchronous stretch in which it draws a plan or builds a graph, so the same seed gives the same sound */
+let R: () => number = Math.random;
+export const seeded = (seed: number) => { let s = seed | 0; return () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+export function withSeed<T>(seed: number, fn: () => T): T {
+  const prev = R;
+  R = seeded(seed);
+  try { return fn(); } finally { R = prev; }
+}
 
 type Traj = 'LR' | 'RL' | 'swing' | 'circle' | 'walk' | 'fixed' | 'approach' | 'recede' | 'diagIn1' | 'diagIn2' | 'diagOut1' | 'diagOut2' | 'passClose' | 'spiralIn' | 'spiralOut' | 'zigIn' | 'weave' | 'orbitDepth' | 'journey';
 const TRAJ: [Traj, string][] = [
@@ -44,7 +55,7 @@ const TRAJ: [Traj, string][] = [
 /** `sourceId` is the library sound id when the sound came from the library, otherwise a stable id made from the file */
 /** set for vocal gestures: the IPA symbol, category and roles travel with every event, and `ok` says whether the rights allow handing the sound to someone else */
 interface VocalInfo { ipa: string; cat: string; roles: string; ok: boolean }
-interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string; vocal?: VocalInfo }
+export interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string; vocal?: VocalInfo }
 const vocOf = (x: Sound): VocalInfo | undefined => (x.vocal ? { ipa: x.vocal.ipaSymbol ?? '', cat: x.vocal.category, roles: (x.punct ?? []).join(' '), ok: exportable(x) } : undefined);
 type Norm = 'off' | 'peak' | 'loud';
 /** a scene: a group of banks (and, if you like, a preset to recall on entering it) */
@@ -72,7 +83,7 @@ const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
 
 export type Fx = 'lowpass' | 'highpass' | 'bandpass' | 'echo' | 'distort' | 'crush' | 'tremolo' | 'ring';
 export const FX: [Fx, string][] = [['lowpass', 'low-pass'], ['highpass', 'high-pass'], ['bandpass', 'band-pass'], ['echo', 'echo'], ['distort', 'distortion'], ['crush', 'bit crush'], ['tremolo', 'tremolo'], ['ring', 'ring mod']];
-const rr = (a: number, b: number) => a + Math.random() * (b - a);
+const rr = (a: number, b: number) => a + R() * (b - a);
 const logr = (a: number, b: number) => Math.exp(rr(Math.log(a), Math.log(b)));
 
 export interface FxSpec { kind: Fx; p: number[]; text: string }
@@ -88,7 +99,7 @@ export function drawFx(kind: Fx): FxSpec {
   if (kind === 'crush') { const bits = Math.round(rr(3, 8)); return { kind, p: [bits], text: `crush ${bits} bits` }; }
   if (kind === 'tremolo') { const hz = rr(3, 28); return { kind, p: [hz, rr(0.4, 1)], text: `tremolo ${hz.toFixed(0)} Hz` }; }
   const hz = logr(40, 900);
-  return { kind, p: [hz, Math.random() < 0.5 ? 0 : 1], text: `ring ${Math.round(hz)} Hz` };
+  return { kind, p: [hz, R() < 0.5 ? 0 : 1], text: `ring ${Math.round(hz)} Hz` };
 }
 
 export function buildFx(ctx: BaseAudioContext, spec: FxSpec, when: number): FxNode {
@@ -180,7 +191,7 @@ const JACK: NoiseKind[] = ['plugin', 'plugout', 'wiggle', 'touch'];
 
 /** draws one of the generated kinds; every random event time is drawn here, so the export rebuilds the same sound */
 function drawGen(kind: NoiseKind, o: NoiseSet, dur: number): NoiseSpec {
-  const r = Math.random;
+  const r = R;
   const amt = o.amt;
   const sp = Math.max(0.1, o.speed);
   const base = { kind, lvl: o.lvl, mix: o.mix, lo: o.lo, hi: o.hi };
@@ -253,7 +264,7 @@ function drawGen(kind: NoiseKind, o: NoiseSet, dur: number): NoiseSpec {
 
 /** draws one noise treatment; `amt` 0..1 is how violent it is. All of it is numbers, so the same treatment is rebuilt for the export */
 function drawNoise(kind: NoiseKind, o: NoiseSet, dur: number): NoiseSpec {
-  const r = Math.random;
+  const r = R;
   const amt = o.amt;
   if (MIXER.includes(kind) || JACK.includes(kind)) return drawGen(kind, o, dur);
   const pat: number[] = [];
@@ -313,7 +324,7 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
   const white = () => {
     const b = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 2), ctx.sampleRate);
     const d = b.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    for (let i = 0; i < d.length; i++) d[i] = R() * 2 - 1;
     const s = ctx.createBufferSource();
     s.buffer = b;
     s.loop = true;
@@ -331,35 +342,35 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
       const s0 = Math.floor(list[i] * sr);
       const a = list[i + 1];
       const ty = list[i + 2];
-      const sgn = Math.random() < 0.5 ? 1 : -1;
+      const sgn = R() < 0.5 ? 1 : -1;
       if (ty < 0.34) {
         // a spark: a few ragged samples, sometimes a short crackle after it
-        const L = Math.max(4, Math.floor(0.0004 * sr * (1 + ty * 20 * Math.random())));
-        for (let j = 0; j < L && s0 + j < n; j++) d[s0 + j] += a * sgn * (Math.random() * 2 - 1) * Math.exp((-4 * j) / L) * 1.6;
+        const L = Math.max(4, Math.floor(0.0004 * sr * (1 + ty * 20 * R())));
+        for (let j = 0; j < L && s0 + j < n; j++) d[s0 + j] += a * sgn * (R() * 2 - 1) * Math.exp((-4 * j) / L) * 1.6;
       } else if (ty < 0.67) {
         // a thump: a live tip shorting a speaker. A step that falls away, and the cone booming at its own resonance, with a second, higher ring
-        const L = Math.floor((0.15 + 0.55 * Math.random()) * sr);
+        const L = Math.floor((0.15 + 0.55 * R()) * sr);
         const tau = L / 4;
-        const f = 48 + 80 * Math.random();
+        const f = 48 + 80 * R();
         for (let j = 0; j < L && s0 + j < n; j++) {
           const e = Math.exp(-j / tau);
-          d[s0 + j] += a * sgn * (0.6 * e + 0.9 * Math.sin((2 * Math.PI * f * j) / sr) * Math.exp((-j * 1.3) / tau) + 0.3 * Math.sin((2 * Math.PI * f * 2.13 * j) / sr) * Math.exp((-j * 2.6) / tau) + 0.06 * (Math.random() * 2 - 1));
+          d[s0 + j] += a * sgn * (0.6 * e + 0.9 * Math.sin((2 * Math.PI * f * j) / sr) * Math.exp((-j * 1.3) / tau) + 0.3 * Math.sin((2 * Math.PI * f * 2.13 * j) / sr) * Math.exp((-j * 2.6) / tau) + 0.06 * (R() * 2 - 1));
         }
       } else if (ty >= 0.9) {
         // an arc: a burst of clipped, stuttering noise
-        const L = Math.floor((0.012 + 0.22 * Math.random()) * sr);
+        const L = Math.floor((0.012 + 0.22 * R()) * sr);
         let g = 1;
         for (let j = 0; j < L && s0 + j < n; j++) {
-          if (j % Math.max(8, Math.floor(sr * 0.002)) === 0) g = Math.random() < 0.3 ? 0 : 0.3 + 0.7 * Math.random();
-          d[s0 + j] += Math.max(-1, Math.min(1, a * g * (Math.random() * 2 - 1) * 3)) * (1 - j / L);
+          if (j % Math.max(8, Math.floor(sr * 0.002)) === 0) g = R() < 0.3 ? 0 : 0.3 + 0.7 * R();
+          d[s0 + j] += Math.max(-1, Math.min(1, a * g * (R() * 2 - 1) * 3)) * (1 - j / L);
         }
       } else {
         // a pop: a burst of coloured noise with a hard edge
-        const L = Math.floor((0.004 + 0.06 * Math.random()) * sr);
-        const c = 0.08 + 0.9 * Math.random();
+        const L = Math.floor((0.004 + 0.06 * R()) * sr);
+        const c = 0.08 + 0.9 * R();
         let lp = 0;
         if (s0 < n) d[s0] += a * sgn;
-        for (let j = 0; j < L && s0 + j < n; j++) { lp += c * (Math.random() * 2 - 1 - lp); d[s0 + j] += a * sgn * lp * Math.exp((-4.5 * j) / L) * 3.4; }
+        for (let j = 0; j < L && s0 + j < n; j++) { lp += c * (R() * 2 - 1 - lp); d[s0 + j] += a * sgn * lp * Math.exp((-4.5 * j) / L) * 3.4; }
       }
     }
     const s = ctx.createBufferSource();
@@ -375,7 +386,7 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     const d = b.getChannelData(0);
     let on = true;
     for (let i = 0; i < n;) {
-      const run = Math.max(2, Math.floor(sr * (on ? 0.0008 + Math.pow(Math.random(), 2.5) * 0.03 * (1.25 - broken) : 0.0002 + Math.pow(Math.random(), 2) * 0.012 * broken)));
+      const run = Math.max(2, Math.floor(sr * (on ? 0.0008 + Math.pow(R(), 2.5) * 0.03 * (1.25 - broken) : 0.0002 + Math.pow(R(), 2) * 0.012 * broken)));
       for (let j = 0; j < run && i < n; j++, i++) d[i] = on ? 1 : 0;
       on = !on;
     }
@@ -396,12 +407,12 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     const b = ctx.createBuffer(1, n, sr);
     const d = b.getChannelData(0);
     const per = sr / rate;
-    for (let i = -Math.log(Math.random()) * per; i < n; i += -Math.log(Math.random() + 1e-9) * per) {
+    for (let i = -Math.log(R()) * per; i < n; i += -Math.log(R() + 1e-9) * per) {
       const k = Math.floor(i);
-      const a = Math.pow(Math.random(), 2.5) * 1.5;
-      const L = 1 + Math.floor(Math.random() * 6);
-      const s2 = Math.random() < 0.5 ? 1 : -1;
-      for (let j = 0; j < L && k + j < n; j++) d[k + j] += s2 * a * Math.exp(-j / 2.2) * (j ? Math.random() * 2 - 1 : 1);
+      const a = Math.pow(R(), 2.5) * 1.5;
+      const L = 1 + Math.floor(R() * 6);
+      const s2 = R() < 0.5 ? 1 : -1;
+      for (let j = 0; j < L && k + j < n; j++) d[k + j] += s2 * a * Math.exp(-j / 2.2) * (j ? R() * 2 - 1 : 1);
     }
     const s = ctx.createBufferSource();
     s.buffer = b;
@@ -416,8 +427,8 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     const re = new Float32Array(n + 1);
     const im = new Float32Array(n + 1);
     for (let k = 1; k <= n; k++) {
-      const a = (0.25 + 0.75 * Math.random()) / Math.pow(k, 0.45);
-      const ph = Math.random() * Math.PI * 2;
+      const a = (0.25 + 0.75 * R()) / Math.pow(k, 0.45);
+      const ph = R() * Math.PI * 2;
       re[k] = a * Math.cos(ph);
       im[k] = a * Math.sin(ph);
     }
@@ -428,9 +439,9 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     o.stop(end);
     white().connect(biq('lowpass', 6, 0.5)).connect(gain(250)).connect(o.detune);
     const flut = gain(0.55);
-    white().connect(biq('lowpass', 70 + 160 * Math.random(), 0.5)).connect(gain(5)).connect(flut.gain);
+    white().connect(biq('lowpass', 70 + 160 * R(), 0.5)).connect(gain(5)).connect(flut.gain);
     // asymmetric clipping: the even harmonics a rectifier or a bad contact adds
-    const body = biq('peaking', Math.min(ctx.sampleRate * 0.4, res * 1.4), 2.5 + 3 * Math.random());
+    const body = biq('peaking', Math.min(ctx.sampleRate * 0.4, res * 1.4), 2.5 + 3 * R());
     body.gain.value = 13;
     o.connect(gain(1.2)).connect(shaper((x) => Math.tanh(x * drive + 0.35) - 0.3)).connect(body).connect(flut);
     const out = gain(1);
@@ -447,9 +458,9 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     shelf.frequency.value = 120;
     shelf.gain.value = 9 + 6 * vio;
     nodes.push(shelf);
-    const cab = biq('peaking', 85 + 55 * Math.random(), 4 + 3 * Math.random());
+    const cab = biq('peaking', 85 + 55 * R(), 4 + 3 * R());
     cab.gain.value = 10;
-    const bite = biq('peaking', 2200 + 2200 * Math.random(), 1.2);
+    const bite = biq('peaking', 2200 + 2200 * R(), 1.2);
     bite.gain.value = 7;
     head.connect(shaper((x) => Math.tanh(x * drive + 0.25) - 0.2)).connect(shelf).connect(cab).connect(bite).connect(shaper((x) => Math.max(-1, Math.min(1, x * 1.6)))).connect(biq('lowpass', 7500, 0.7)).connect(gain(0.8)).connect(into);
     return head;
@@ -458,15 +469,15 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
   const jolt = (from: AudioNode, vio: number) => {
     const g = gain(1);
     const n = Math.min(400, Math.floor(dur * (6 + 30 * vio)));
-    for (let i = 0; i < n; i++) g.gain.setValueAtTime(Math.random() < 0.18 ? 0.03 : 0.3 + 1.5 * Math.random(), when + Math.random() * dur);
+    for (let i = 0; i < n; i++) g.gain.setValueAtTime(R() < 0.18 ? 0.03 : 0.3 + 1.5 * R(), when + R() * dur);
     from.connect(g);
     return g;
   };
   /** random arcs (loud clipped bursts) for the jack kinds: more of them the more violent */
   const bursts = (vio: number) => {
     const out: number[] = [];
-    const n = Math.floor(dur * (3 + 12 * vio) * Math.random());
-    for (let i = 0; i < n; i++) out.push(Math.random() * dur, 0.5 + 0.9 * Math.random(), 0.9 + 0.1 * Math.random());
+    const n = Math.floor(dur * (3 + 12 * vio) * R());
+    for (let i = 0; i < n; i++) out.push(R() * dur, 0.5 + 0.9 * R(), 0.9 + 0.1 * R());
     return out;
   };
   /** the little burst of noise that starts a feedback loop that has no input */
@@ -515,7 +526,7 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     // the sound's own loudness opens a gate on white noise: only the noise is heard, in the shape of the sound
     const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 2), ctx.sampleRate);
     const d = buf.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    for (let i = 0; i < d.length; i++) d[i] = R() * 2 - 1;
     const ns = ctx.createBufferSource();
     ns.buffer = buf;
     ns.loop = true;
@@ -558,7 +569,7 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
   } else if (sp.kind === 'hum') {
     const env = gain(0.6);
     osc('sine', p[3]).connect(gain(0.35)).connect(env.gain);
-    chatter(0.12 + 0.2 * Math.random(), humSrc(p[0], p[1], p[2], p[4])).connect(env).connect(proc);
+    chatter(0.12 + 0.2 * R(), humSrc(p[0], p[1], p[2], p[4])).connect(env).connect(proc);
   } else if (sp.kind === 'motor') {
     // motorboating: a low tone gated by a slow oscillation that drifts
     const gate = gain(0.5);
@@ -585,15 +596,15 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     for (let i = 0; i < pat.length; i += 3) scratch.gain.setValueAtTime(pat[i + 1] * p[2], when + pat[i]);
     scratch.gain.setValueAtTime(0, when + Math.max(0, tc - 0.001));
     chatter(0.9, hum).connect(scratch).connect(bus);
-    crackle(200 + 1200 * Math.random()).connect(biq('highpass', 1200, 0.7)).connect(gain(1.4)).connect(scratch);
+    crackle(200 + 1200 * R()).connect(biq('highpass', 1200, 0.7)).connect(gain(1.4)).connect(scratch);
     const solid = gain(0);
     solid.gain.setValueAtTime(0, when);
     solid.gain.setTargetAtTime(p[2], when + tc, 0.012);
     chatter(0.2 + 0.4 * vio, hum).connect(solid).connect(bus);
-    crackle(30 + 150 * Math.random() * (0.5 + vio)).connect(biq('highpass', 2000, 0.7)).connect(gain(0.6)).connect(solid);
+    crackle(30 + 150 * R() * (0.5 + vio)).connect(biq('highpass', 2000, 0.7)).connect(gain(0.6)).connect(solid);
     const list: number[] = bursts(vio);
-    for (let i = 0; i < pat.length; i += 3) if (pat[i + 1] > 0 && (i === 0 || pat[i - 2] === 0)) list.push(pat[i], 0.25 + 0.7 * pat[i + 1], Math.random(), pat[i] + 0.003 * Math.random(), 0.25 * pat[i + 1], 0.67 + 0.33 * Math.random());
-    list.push(tc, 1.8, 0.34 + Math.random() * 0.32, tc + 0.002, 1.2, 0.7 + 0.3 * Math.random(), tc + 0.03 + 0.15 * Math.random(), 1, 0.34 + Math.random() * 0.3, tc + 0.01 + 0.08 * Math.random(), 0.7, Math.random());
+    for (let i = 0; i < pat.length; i += 3) if (pat[i + 1] > 0 && (i === 0 || pat[i - 2] === 0)) list.push(pat[i], 0.25 + 0.7 * pat[i + 1], R(), pat[i] + 0.003 * R(), 0.25 * pat[i + 1], 0.67 + 0.33 * R());
+    list.push(tc, 1.8, 0.34 + R() * 0.32, tc + 0.002, 1.2, 0.7 + 0.3 * R(), tc + 0.03 + 0.15 * R(), 1, 0.34 + R() * 0.3, tc + 0.01 + 0.08 * R(), 0.7, R());
     clicks(list).connect(gain(0.95)).connect(bus);
   } else if (sp.kind === 'plugout') {
     // an unstable line; the plug moves and shorts with a thump and a pop; the contact sputters, rattles, arcs and is gone
@@ -609,9 +620,9 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     for (let i = 0; i < pat.length; i += 3) scratch.gain.setValueAtTime(pat[i + 1] * p[2], when + pat[i]);
     scratch.gain.setValueAtTime(0, when + dur);
     chatter(0.95, hum).connect(scratch).connect(bus);
-    crackle(200 + 1400 * Math.random()).connect(biq('highpass', 1200, 0.7)).connect(gain(1.4)).connect(scratch);
-    const list: number[] = [...bursts(vio), tc, 1.8, 0.34 + Math.random() * 0.32, tc + 0.002, 1.2, 0.7 + 0.3 * Math.random(), Math.max(0, dur - 0.05), 1, 0.34 + Math.random() * 0.33, Math.max(0, dur - 0.03), 0.8, 0.67 + 0.33 * Math.random()];
-    for (let i = 0; i < pat.length; i += 3) if (pat[i + 1] > 0 && (i === 0 || pat[i - 2] === 0)) list.push(pat[i], 0.2 + 0.6 * pat[i + 1], Math.random());
+    crackle(200 + 1400 * R()).connect(biq('highpass', 1200, 0.7)).connect(gain(1.4)).connect(scratch);
+    const list: number[] = [...bursts(vio), tc, 1.8, 0.34 + R() * 0.32, tc + 0.002, 1.2, 0.7 + 0.3 * R(), Math.max(0, dur - 0.05), 1, 0.34 + R() * 0.33, Math.max(0, dur - 0.03), 0.8, 0.67 + 0.33 * R()];
+    for (let i = 0; i < pat.length; i += 3) if (pat[i + 1] > 0 && (i === 0 || pat[i - 2] === 0)) list.push(pat[i], 0.2 + 0.6 * pat[i + 1], R());
     clicks(list).connect(gain(0.95)).connect(bus);
   } else if (sp.kind === 'wiggle') {
     // a loose plug being moved: wild bursts of unstable hum and crackle, each break and make a spark, a thump, a pop or an arc
@@ -622,10 +633,10 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     const list: number[] = bursts(vio);
     for (let i = 0; i < pat.length; i += 3) {
       body.gain.setValueAtTime(pat[i + 1] * p[2], when + pat[i]);
-      list.push(pat[i], 0.3 + 0.7 * Math.max(pat[i + 1], 0.3), Math.random());
+      list.push(pat[i], 0.3 + 0.7 * Math.max(pat[i + 1], 0.3), R());
     }
-    chatter(0.55 + 0.4 * Math.random(), hum).connect(body).connect(bus);
-    crackle(150 + 1000 * Math.random()).connect(biq('highpass', 1000, 0.7)).connect(gain(1.3)).connect(body);
+    chatter(0.55 + 0.4 * R(), hum).connect(body).connect(bus);
+    crackle(150 + 1000 * R()).connect(biq('highpass', 1000, 0.7)).connect(gain(1.3)).connect(body);
     clicks(list).connect(gain(0.95)).connect(bus);
   } else if (sp.kind === 'touch') {
     // a finger on the tip: the body picks up the mains, unstable, the hand making and breaking contact
@@ -633,9 +644,9 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
     const bus = amp(proc, vio);
     const env = gain(0.55);
     osc('sine', p[3]).connect(gain(0.45)).connect(env.gain);
-    chatter(0.3 + 0.5 * Math.random(), jolt(humSrc(p[0], p[1], p[2], p[4]), vio)).connect(env).connect(bus);
+    chatter(0.3 + 0.5 * R(), jolt(humSrc(p[0], p[1], p[2], p[4]), vio)).connect(env).connect(bus);
     white().connect(biq('lowpass', 900, 0.7)).connect(gain(0.14)).connect(env);
-    crackle(60 + 300 * Math.random()).connect(biq('highpass', 1800, 0.7)).connect(gain(0.7)).connect(env);
+    crackle(60 + 300 * R()).connect(biq('highpass', 1800, 0.7)).connect(gain(0.7)).connect(env);
     clicks([...pat, ...bursts(vio)]).connect(gain(0.9)).connect(bus);
   } else if (sp.kind === 'brake') {
     // a bus braking: a very high, thin squeal that slides, jumps between modes, shudders with stick-slip and wobbles
@@ -691,7 +702,7 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
 /** everything that was drawn at random for one triggered sound */
 /** how an event relates to the earlier ones: first appearance, or (Memory mode, later stages) a return of an earlier identity */
 type Relation = 'first' | 'echo' | 'mutation' | 'relative';
-interface Plan {
+export interface Plan {
   /** 0..1: how far back in the space the sound is placed (quieter, duller, more reverb, a little narrower) */
   depth?: number;
   /** distance along the path, 0 near .. 1 far, with the Doppler depth (semitones) and how strongly distance acts on level, brightness and reverb */
@@ -767,7 +778,7 @@ function fitToScore(p: Plan, sc: Score): Plan {
   const b = p.item.buf;
   const sr = b.sampleRate;
   const span = Math.min(b.duration, sc.dur * p.rate);
-  const off = Math.random() * Math.max(0, b.duration - span);
+  const off = R() * Math.max(0, b.duration - span);
   const dur = span / p.rate;
   const a0 = Math.floor(off * sr);
   const a1 = Math.min(b.length, a0 + Math.ceil(span * sr));
@@ -901,6 +912,80 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   return { src, oscs, duck, nodes: [src, g, duck, pan, dg, send, guard, ...far, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
 }
 
+/* ---------- capture, for the sound map: one Plan rendered offline, without and with its movement ---------- */
+
+/** cuts the silence after the end of a rendered sound (the start is left as it is, so the attack is kept) */
+function trimEnd(b: AudioBuffer, db = -60): AudioBuffer {
+  const ch = Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
+  let pk = 0;
+  for (const d of ch) for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > pk) pk = a; }
+  if (!(pk > 1e-7)) return b;
+  const thr = pk * Math.pow(10, db / 20);
+  let last = 0;
+  for (const d of ch) for (let i = d.length - 1; i > last; i--) if (Math.abs(d[i]) > thr) { last = i; break; }
+  const len = Math.min(b.length, last + 1 + Math.round(b.sampleRate * 0.02));
+  if (len >= b.length) return b;
+  const out = new AudioBuffer({ length: Math.max(1, len), numberOfChannels: b.numberOfChannels, sampleRate: b.sampleRate });
+  ch.forEach((d, c) => {
+    const x = d.slice(0, len);
+    const f = Math.min(len, Math.round(b.sampleRate * 0.01));
+    for (let i = 0; i < f; i++) x[len - 1 - i] *= i / f; // a 10 ms fade where it was cut
+    out.copyToChannel(x, c);
+  });
+  return out;
+}
+
+/** a reverb impulse made from a seed, so a capture's space can be made again */
+export function seededIr(ctx: BaseAudioContext, p: RevP, seed: number): AudioBuffer {
+  return withSeed(seed, () => makeIr(ctx, p));
+}
+
+/**
+ * Renders a plan offline. `moving: false` is the sound with its effects but without trajectory, distance, Doppler,
+ * depth or reverb: the one that is analysed. `moving: true` is the sound as Clatter plays it, reverb included when a
+ * reverb is given. The graph is built under `seed`, so noise treatments come out the same every time. Effect tails are
+ * rendered, then the silence after the end is trimmed.
+ */
+export async function renderPlan(plan: Plan, seed: number, moving: boolean, rev: { p: RevP; ir: AudioBuffer } | null): Promise<AudioBuffer> {
+  const sr = plan.item.buf.sampleRate;
+  const p: Plan = moving ? plan : { ...plan, kind: 'fixed', curve: new Float32Array(128), dist: undefined, spc: undefined, depth: undefined, depthDb: undefined, depthRev: undefined, trem: undefined, wet: 0 };
+  const useRev = moving && rev && (p.wet > 0 || (p.depthRev ?? 0) > 0) ? rev : null;
+  const revT = useRev ? Math.min(14, useRev.p.time * 1.15) + useRev.p.pre / 1000 : 0;
+  const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil((p.dur + p.tail + revT + 0.15) * sr)), sr);
+  let wetIn: AudioNode;
+  if (useRev) {
+    const cv = oc.createConvolver();
+    cv.buffer = useRev.ir;
+    const eq = makeRevEq(oc, useRev.p, oc.destination);
+    cv.connect(eq.input);
+    wetIn = cv;
+  } else {
+    const none = oc.createGain();
+    none.gain.value = 0;
+    none.connect(oc.destination);
+    wetIn = none;
+  }
+  withSeed(seed ^ 0x5bd1e995, () => playPlan(oc, p, 0, oc.destination, wetIn));
+  return trimEnd(await oc.startRendering());
+}
+
+/** the plan as plain data (no audio), for the saved settings */
+export function settingsOf(plan: Plan, rev: RevP | null, irSeed: number) {
+  const arr = (a?: Float32Array) => (a ? Array.from(a, (v) => Math.round(v * 1e4) / 1e4) : null);
+  return {
+    source: { name: plan.item.name, id: plan.item.sourceId, family: plan.item.familyId ?? null },
+    semis: plan.semis, rate: plan.rate, off: plan.off, span: plan.span, dur: plan.dur, sliced: plan.sliced,
+    fadeIn: plan.fadeIn, fadeOut: plan.fadeOut, level: plan.level, tamed: plan.tamed, shape: arr(plan.shape),
+    effects: plan.fx.map((f) => ({ kind: f.kind, p: [...f.p], text: f.text })),
+    processors: [...plan.mods],
+    noise: plan.noise ? { ...plan.noise, p: [...plan.noise.p], pat: [...plan.noise.pat] } : null,
+    trajectory: { kind: plan.kind, curve: arr(plan.curve), dist: arr(plan.dist), spc: plan.spc ?? null, trem: plan.trem ?? null, depth: plan.depth ?? 0, depthDb: plan.depthDb ?? 0, depthRev: plan.depthRev ?? 0, wet: plan.wet },
+    reverb: rev ? { ...rev, irSeed } : null,
+    relation: plan.relation, gen: plan.gen,
+  };
+}
+export type CaptureSettings = ReturnType<typeof settingsOf>;
+
 /** the shape of the reverb: how long it lasts, how fast highs and lows die away, early reflections, and the tone of its return */
 export interface RevP { time: number; pre: number; damp: number; bass: number; early: number; spread: number; lowCut: number; highCut: number; lowShelf: number; midF: number; midG: number; highShelf: number }
 export const REV0: RevP = { time: 3, pre: 18, damp: 65, bass: 1, early: 35, spread: 100, lowCut: 140, highCut: 6500, lowShelf: 0, midF: 900, midG: 0, highShelf: -2 };
@@ -931,7 +1016,7 @@ export function makeIr(ctx: BaseAudioContext, p: RevP) {
     let l1 = 0;
     let l2 = 0;
     for (let i = 0; i < n - pre; i++) {
-      const w = Math.random() * 2 - 1;
+      const w = R() * 2 - 1;
       l1 += (w - l1) * kLo;
       l2 += (w - l2) * kMid;
       const t = i / sr;
@@ -943,9 +1028,9 @@ export function makeIr(ctx: BaseAudioContext, p: RevP) {
     // early reflections: a handful of discrete echoes before the diffuse tail
     const taps = 14;
     for (let k = 0; k < taps; k++) {
-      const tk = 0.003 + Math.pow(Math.random(), 1.3) * 0.085;
+      const tk = 0.003 + Math.pow(R(), 1.3) * 0.085;
       const idx = pre + Math.floor(tk * sr);
-      const amp = (Math.random() < 0.5 ? -1 : 1) * earlyAmp * 1.4 * Math.exp(-tk / 0.045) * (0.5 + Math.random() * 0.5);
+      const amp = (R() < 0.5 ? -1 : 1) * earlyAmp * 1.4 * Math.exp(-tk / 0.045) * (0.5 + R() * 0.5);
       if (idx + 2 < n) { d[idx] += amp; d[idx + 1] += amp * 0.6; d[idx + 2] += amp * 0.25; }
     }
   }
@@ -1062,10 +1147,10 @@ function randomValues(def: ModuleDef, wild: number, pickSound: () => string): Va
     if (p.kind === 'num') {
       const lo = p.def - (p.def - p.min) * wild;
       const hi = p.def + (p.max - p.def) * wild;
-      const x = lo + Math.random() * (hi - lo);
+      const x = lo + R() * (hi - lo);
       const st = p.step > 0 ? Math.round(x / p.step) * p.step : x;
       v[p.id] = Math.max(p.min, Math.min(p.max, Number(st.toFixed(6))));
-    } else if (p.kind === 'sel') v[p.id] = p.options[Math.floor(Math.random() * p.options.length)].value;
+    } else if (p.kind === 'sel') v[p.id] = p.options[Math.floor(R() * p.options.length)].value;
     else if (p.kind === 'sound') v[p.id] = pickSound();
     else v[p.id] = p.def;
   }
@@ -1074,7 +1159,7 @@ function randomValues(def: ModuleDef, wild: number, pickSound: () => string): Va
 
 function trajectory(kind: Traj, n: number): Float32Array {
   const o = new Float32Array(n);
-  const r = Math.random;
+  const r = R;
   const ph = r() * Math.PI * 2;
   const fixed = r() * 2 - 1;
   let w = r() * 2 - 1;
@@ -1096,9 +1181,9 @@ function route(kind: Traj, n: number): { x: Float32Array; u: Float32Array } {
   if (kind === 'LR' || kind === 'RL' || kind === 'swing' || kind === 'circle' || kind === 'walk' || kind === 'fixed') return { x: trajectory(kind, n), u: new Float32Array(n).fill(0.3) };
   const x = new Float32Array(n);
   const u = new Float32Array(n);
-  const ph = Math.random() * Math.PI * 2;
-  const side = Math.random() < 0.5 ? -1 : 1;
-  const off = (Math.random() * 2 - 1) * 0.25;
+  const ph = R() * Math.PI * 2;
+  const side = R() < 0.5 ? -1 : 1;
+  const off = (R() * 2 - 1) * 0.25;
   for (let i = 0; i < n; i++) {
     const t = i / (n - 1);
     if (kind === 'approach') { x[i] = off; u[i] = 1 - t; }
@@ -1378,48 +1463,48 @@ export function ClatterView() {
     const poolP = l.banks.P.filter(inFam);
     const poolQ = l.banks.Q.filter(inFam);
     if (!opt?.item && !poolP.length && !poolQ.length) return null;
-    const pickQ = poolQ.length > 0 && (!poolP.length || Math.random() * 100 < l.mix);
+    const pickQ = poolQ.length > 0 && (!poolP.length || R() * 100 < l.mix);
     const bank = pickQ ? poolQ : poolP;
-    const item = opt?.item ?? bank[Math.floor(Math.random() * bank.length)];
-    const semis = opt?.semis ?? (l.pitchOn ? (Math.random() * 2 - 1) * l.pitch : 0);
+    const item = opt?.item ?? bank[Math.floor(R() * bank.length)];
+    const semis = opt?.semis ?? (l.pitchOn ? (R() * 2 - 1) * l.pitch : 0);
     const rateX = Math.pow(2, semis / 12);
     const total = item.buf.duration;
     let off = 0;
     let span = total;
     if (l.slice) {
-      const want = ((l.sliceMin + Math.random() * Math.max(0, l.sliceMax - l.sliceMin)) / 1000) * rateX;
+      const want = ((l.sliceMin + R() * Math.max(0, l.sliceMax - l.sliceMin)) / 1000) * rateX;
       span = Math.min(total, Math.max(0.01, want));
-      off = Math.random() * Math.max(0, total - span);
+      off = R() * Math.max(0, total - span);
     }
     const dur = span / rateX;
     const kinds = TRAJ.map((t) => t[0]).filter((k) => l.trajOn[k] !== false);
-    const kind: Traj = l.formJourney > 0 && l.trajOn.journey !== false && Math.random() < l.formJourney ? 'journey' : kinds.length ? kinds[Math.floor(Math.random() * kinds.length)] : 'fixed';
+    const kind: Traj = l.formJourney > 0 && l.trajOn.journey !== false && R() < l.formJourney ? 'journey' : kinds.length ? kinds[Math.floor(R() * kinds.length)] : 'fixed';
     const rt = route(kind, 128);
     const curve = rt.x;
     for (let i = 0; i < curve.length; i++) curve[i] *= l.width / 100;
-    const wet = (l.revMin + Math.random() * Math.max(0, l.revMax - l.revMin)) / 100;
+    const wet = (l.revMin + R() * Math.max(0, l.revMax - l.revMin)) / 100;
     const pk = Math.max(1e-6, item.peak);
     const fix = l.norm === 'peak' ? 0.9 / pk : l.norm === 'loud' ? Math.min(Math.pow(10, l.target / 20) / Math.max(1e-6, item.rms), 0.95 / pk) : 1;
     // dynamics: some sounds are tamed by a random number of dB
     let tamed = 0;
-    if (l.tameOn && Math.random() * 100 < l.tameChance) tamed = l.tameMin + Math.random() * Math.max(0, l.tameMax - l.tameMin);
+    if (l.tameOn && R() * 100 < l.tameChance) tamed = l.tameMin + R() * Math.max(0, l.tameMax - l.tameMin);
     const level = (0.45 + 0.55 * (1 - y)) * fix * Math.pow(10, -tamed / 20) * l.formLvl;
     const fx: FxSpec[] = opt?.fx ? [...opt.fx] : [];
     const journey = kind === 'journey';
     const pool = FX.map((f) => f[0]).filter((k) => l.fxOn[k]);
-    if (!opt?.fx && pool.length && Math.random() * 100 < (journey ? l.journeyFx : l.fxChance)) {
-      const count = 1 + Math.floor(Math.random() * Math.min(l.fxMax, pool.length));
-      pool.sort(() => Math.random() - 0.5);
+    if (!opt?.fx && pool.length && R() * 100 < (journey ? l.journeyFx : l.fxChance)) {
+      const count = 1 + Math.floor(R() * Math.min(l.fxMax, pool.length));
+      pool.sort(() => R() - 0.5);
       for (const k of pool.slice(0, count)) fx.push(drawFx(k));
     }
     const nk = (Object.keys(l.noiseOn) as NoiseKind[]).filter((k) => l.noiseOn[k]);
-    const noise = nk.length && Math.random() * 100 < l.noisePct ? drawNoise(nk[Math.floor(Math.random() * nk.length)], { amt: l.noiseAmt / 100, lvl: l.noiseDb, mix: l.noiseMix / 100, lo: l.noiseLo, hi: l.noiseHi, speed: l.noiseSpeed }, dur) : undefined;
+    const noise = nk.length && R() * 100 < l.noisePct ? drawNoise(nk[Math.floor(R() * nk.length)], { amt: l.noiseAmt / 100, lvl: l.noiseDb, mix: l.noiseMix / 100, lo: l.noiseLo, hi: l.noiseHi, speed: l.noiseSpeed }, dur) : undefined;
     const tail = (noise ? 0.25 : 0) + fx.reduce((m, f) => m + (f.kind === 'echo' ? Math.min(2.5, f.p[0] * (1 + 8 * f.p[1])) : 0.05), 0);
     // fade in / out: either the short default, or a random length per sound
-    const fd = () => (l.fadeOn ? (l.fadeMin + Math.random() * Math.max(0, l.fadeMax - l.fadeMin)) / 1000 : Math.min(0.02, dur / 3));
+    const fd = () => (l.fadeOn ? (l.fadeMin + R() * Math.max(0, l.fadeMax - l.fadeMin)) / 1000 : Math.min(0.02, dur / 3));
     const fadeIn = l.slice || l.fadeOn ? fd() : 0.002;
     const fadeOut = l.slice || l.fadeOn ? fd() : 0;
-    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, noise, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, ...(journey ? { trem: { hz: 4 + Math.random() * 5, depth: l.tremDepth / 100 } } : {}), level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
+    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, noise, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, ...(journey ? { trem: { hz: 4 + R() * 5, depth: l.tremDepth / 100 } } : {}), level, tamed, kind, curve, wet, fx, tail, y, mods: [] };
   };
 
   /** bakes a random chain of Transform processors, with random settings, into this plan's slice of sound */
@@ -1441,15 +1526,15 @@ export function ClatterView() {
       };
       const pickSound = () => {
         const all = [...L.current.banks.P, ...L.current.banks.Q];
-        const it = all[Math.floor(Math.random() * all.length)];
+        const it = all[Math.floor(R() * all.length)];
         const id = `clatter:${others.size}`;
         others.set(id, { ch: Array.from({ length: Math.min(2, it.buf.numberOfChannels) }, (_, c) => it.buf.getChannelData(c).slice(0, Math.floor(it.buf.sampleRate * 4))), sr: it.buf.sampleRate });
         return id;
       };
       const names: string[] = [];
-      const count = 1 + Math.floor(Math.random() * l.modMax);
+      const count = 1 + Math.floor(R() * l.modMax);
       for (let k = 0; k < count; k++) {
-        const def = pool[Math.floor(Math.random() * pool.length)];
+        const def = pool[Math.floor(R() * pool.length)];
         const vals = randomValues(def, l.modWild / 100, pickSound);
         try {
           const out = await Promise.race([
@@ -1484,7 +1569,50 @@ export function ClatterView() {
     }
   };
 
-  const trigger = async (y = Math.random(), sc?: Score, forced?: Plan) => {
+  /* ---------- capture for the sound map ---------- */
+  const [capLiveOn, setCapLiveOn] = useState(false);
+  const capLive = useRef(false);
+  capLive.current = capLiveOn;
+  const [genN, setGenN] = useState(50);
+  const [genBusy, setGenBusy] = useState<string | null>(null);
+  const genStop = useRef(false);
+  const capCount = useCaptures((s) => s.captures.length);
+  const capPending = useRef(0);
+  const capIr = useRef<{ sig: string; seed: number; ir: AudioBuffer } | null>(null);
+  /** the reverb of the "with movement" version: made from a seed, so it can be made again from the settings */
+  const capRev = async () => {
+    const ctx = await engine.ensure();
+    const p = L.current.rev;
+    const sig = revSig(p);
+    if (!capIr.current || capIr.current.sig !== sig) { const seed = 1 + Math.floor(Math.random() * 2 ** 30); capIr.current = { sig, seed, ir: seededIr(ctx, p, seed) }; }
+    return { rev: { p: { ...p }, ir: capIr.current.ir }, irSeed: capIr.current.seed };
+  };
+  const capture = async (plan: Plan, seed: number, origin: 'generate' | 'live') => {
+    const { rev, irSeed } = await capRev();
+    const [buffer, bufferMoving] = await Promise.all([renderPlan(plan, seed, false, null), renderPlan(plan, seed, true, rev)]);
+    useCaptures.getState().add({ id: captureId(), sourceName: plan.item.name, createdAt: Date.now(), seed, settings: settingsOf(plan, rev.p, irSeed), buffer, bufferMoving, features: null, position: null, kept: false, tags: [], parentId: null, origin, plan, rev });
+  };
+  /** draws and renders sounds without playing them: each plan is drawn from its own seed, then goes through the same steps as a live trigger (processors, depth, balance) */
+  const generate = async () => {
+    if (!L.current.banks.P.length && !L.current.banks.Q.length) { setMsg({ text: 'load sounds into bank P or Q first', error: true }); return; }
+    genStop.current = false;
+    let made = 0;
+    for (let i = 0; i < genN && !genStop.current; i++) {
+      setGenBusy(`rendering ${i + 1} / ${genN}`);
+      const seed = 1 + Math.floor(Math.random() * 2 ** 30);
+      let plan = withSeed(seed, () => draw(R()));
+      if (!plan) break;
+      const l = L.current;
+      if (l.modChance > 0 && Math.random() * 100 < l.modChance && (plan.kind !== 'journey' || Math.random() * 100 < l.journeyFx)) plan = await bake(plan);
+      if (!plan.depth && l.depthOn && l.depthFx && plan.fx.length) plan = { ...plan, depth: l.depth / 200, depthDb: l.depthDb / 2, depthRev: l.depthRev / 200 };
+      if (l.balance && (plan.fx.length || plan.noise)) plan = await balanceChain(plan);
+      try { await capture(plan, seed, 'generate'); made++; } catch { /* a sound that fails to render is skipped */ }
+    }
+    setGenBusy(null);
+    setMsg({ text: `captured ${made} sounds · open the Sound map to hear them` });
+  };
+
+  const trigger = async (y = R(), sc?: Score, forced?: Plan) => {
     if (voices.current >= L.current.maxVoices) return;
     const l = L.current;
     let plan: Plan | null = null;
@@ -1495,21 +1623,21 @@ export function ClatterView() {
       // an event stays eligible from recMin intervening events until recMax, then it is forgotten
       m.hist = m.hist.filter((h) => !h.done && idx - h.n - 1 <= l.recMax);
       const elig = m.hist.filter((h) => idx - h.n - 1 >= l.recMin);
-      recurOf = elig.find(() => Math.random() * 100 < Math.min(100, l.recProb * (l.recur / 50))) ?? null;
+      recurOf = elig.find(() => R() * 100 < Math.min(100, l.recProb * (l.recur / 50))) ?? null;
       if (recurOf) {
         const pp = recurOf.plan;
         const tot = Math.max(1, l.wEcho + l.wMut + l.wRel);
-        const roll = Math.random() * tot;
+        const roll = R() * tot;
         let how: Relation = roll < l.wEcho ? 'echo' : roll < l.wEcho + l.wMut ? 'mutation' : 'relative';
         // Identity: the lower it is, the further a returning sound moves from its parent, and the more likely its effects are redrawn
         const k = (100 - l.ident) / 50;
-        const rr2 = (a: number, b: number) => (a + Math.random() * (b - a)) * k;
-        const rf = (c: number, w: number) => c + (Math.random() * 2 - 1) * w * k;
-        const keepFx = Math.random() * 100 < l.ident * 2;
+        const rr2 = (a: number, b: number) => (a + R() * (b - a)) * k;
+        const rf = (c: number, w: number) => c + (R() * 2 - 1) * w * k;
+        const keepFx = R() * 100 < l.ident * 2;
         if (how === 'relative') {
           // a different sound of the same family, carrying the parent's effect character
           const kin = pp.item.familyId ? [...l.banks.P, ...l.banks.Q].filter((i) => i.familyId === pp.item.familyId && i.sourceId !== pp.item.sourceId) : [];
-          if (kin.length) plan = draw(y, { item: kin[Math.floor(Math.random() * kin.length)], semis: pp.semis + rr2(-2, 2), fx: keepFx ? pp.fx : undefined });
+          if (kin.length) plan = draw(y, { item: kin[Math.floor(R() * kin.length)], semis: pp.semis + rr2(-2, 2), fx: keepFx ? pp.fx : undefined });
           else how = 'mutation';
         }
         if (!plan && how === 'mutation') plan = draw(y, { item: pp.item, semis: pp.semis + rr2(-7, 7), fx: keepFx ? pp.fx : undefined });
@@ -1536,12 +1664,17 @@ export function ClatterView() {
     else if (!plan) plan = draw(y, sc && sc.steer && l.pitchOn ? { semis: (sc.z / 1.5) * l.pitch } : undefined);
     if (!plan) return;
     // a returning sound keeps its identity: it is not re-processed at random
-    if (!forced && plan.relation === 'first' && l.modChance > 0 && Math.random() * 100 < l.modChance && (plan.kind !== 'journey' || Math.random() * 100 < l.journeyFx)) plan = await bake(plan);
+    if (!forced && plan.relation === 'first' && l.modChance > 0 && R() * 100 < l.modChance && (plan.kind !== 'journey' || R() * 100 < l.journeyFx)) plan = await bake(plan);
     // sounds with an effect chain can be set back too, by half as much
     if (!plan.depth && l.depthOn && l.depthFx && plan.fx.length) plan = { ...plan, depth: l.depth / 200, depthDb: l.depthDb / 2, depthRev: l.depthRev / 200 };
     if (sc) plan = fitToScore(plan, sc);
     // balance: a chain can make a sound much louder or quieter; the result is measured and brought back to the level the sound was meant to have
     if (l.balance && (plan.fx.length || plan.noise)) plan = await balanceChain(plan);
+    // capture what is played: rendered offline in the background, at most a few at a time so playing does not stutter
+    if (capLive.current && !forced && capPending.current < 3) {
+      capPending.current++;
+      void capture(plan, 1 + Math.floor(Math.random() * 2 ** 30), 'live').catch(() => { /* skipped */ }).finally(() => { capPending.current--; });
+    }
     if (l.mode === 'memory' && plan.gen < l.recDepth) {
       const m = mem.current;
       m.hist.push({ plan, n: m.n, done: false });
@@ -1553,7 +1686,7 @@ export function ClatterView() {
     const conv = getReverb(ctx);
     // a noise sound can interrupt whatever else is sounding: by a chance, and by an amount (100% = cut off, less = pushed down)
     const now0 = act.current.filter((a) => a.end > t0);
-    if (plan.noise && l.intrPct > 0 && Math.random() * 100 < l.intrPct) {
+    if (plan.noise && l.intrPct > 0 && R() * 100 < l.intrPct) {
       const keep = 1 - l.intrCut / 100;
       const back = t0 + Math.max(0.15, plan.dur * 0.9);
       for (const a of now0) {
@@ -1591,11 +1724,11 @@ export function ClatterView() {
   const follow = (pp: Plan) => {
     const l = L.current;
     const kin = pp.item.familyId ? [...l.banks.P, ...l.banks.Q].filter((i) => i.familyId === pp.item.familyId && i.sourceId !== pp.item.sourceId) : [];
-    const item = kin.length ? kin[Math.floor(Math.random() * kin.length)] : pp.item;
-    const p = draw(Math.random() * 0.5, { item, semis: pp.semis + (Math.random() * 2 - 1) * 5 });
+    const item = kin.length ? kin[Math.floor(R() * kin.length)] : pp.item;
+    const p = draw(R() * 0.5, { item, semis: pp.semis + (R() * 2 - 1) * 5 });
     if (!p) return;
     const starts: Traj[] = ['approach', 'diagIn1', 'diagIn2', 'spiralIn', 'zigIn'];
-    const kind = starts[Math.floor(Math.random() * starts.length)];
+    const kind = starts[Math.floor(R() * starts.length)];
     const rt = route(kind, 128);
     // it begins at the side where the journey ended
     const from = pp.curve[pp.curve.length - 1];
@@ -1613,7 +1746,7 @@ export function ClatterView() {
       if (!alive) return;
       void trigger();
       const per = 1000 / (rateRef.current * densityFactor(fa.current));
-      const j = 1 + ((Math.random() * 2 - 1) * loose) / 100 * 0.95;
+      const j = 1 + ((R() * 2 - 1) * loose) / 100 * 0.95;
       timer = window.setTimeout(tick, Math.max(8, per * j));
     };
     tick();
@@ -2217,6 +2350,16 @@ export function ClatterView() {
               <Button small active={norm === 'loud'} onClick={() => setNorm('loud')}>match loudness (RMS)</Button>
             </div>
             {norm === 'loud' && <Slider label="Target loudness" value={target} min={-36} max={-6} step={1} format={(v) => `${v} dB RMS`} onChange={setTarget} />}
+          </Panel>
+          <Panel title="Capture for the sound map" aside={<span className="label">{capCount} in the map</span>}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Every sound is drawn from a seed with the settings above and rendered offline twice: with its effects but without trajectory or reverb (what the map will analyse), and as Clatter plays it. Generate renders without playing; "capture what I play" keeps the sounds as you clatter.</span>
+            <Slider label="Sounds to generate" value={genN} min={1} max={200} step={1} onChange={setGenN} />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <Button primary disabled={!!genBusy} onClick={() => void generate()}>{genBusy ?? `⚄ Generate ${genN}`}</Button>
+              {genBusy && <Button small onClick={() => { genStop.current = true; }}>stop</Button>}
+              <Button small active={capLiveOn} onClick={() => setCapLiveOn(!capLiveOn)}>{capLiveOn ? '● capturing what I play' : 'capture what I play: off'}</Button>
+              <Button small onClick={() => setView('soundmap')}>Sound map →</Button>
+            </div>
           </Panel>
           <Panel title="Export for a DAW" aside={<span className="label">{evCount} sounds captured</span>}>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Press "● Record performance" and clatter: every sound triggered while recording is kept with all its random choices (portion, pitch, trajectory, reverb, dynamics, effects). Then export them as separate files, rendered one by one, to compose with them in a DAW.</span>
