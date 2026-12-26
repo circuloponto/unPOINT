@@ -48,7 +48,7 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const [len, setLen] = useState<Record<PhaseRole, number>>({ attack: 800, continuation: 1500, ending: 0 });
   const [enter, setEnter] = useState<Record<PhaseRole, number>>({ attack: 120, continuation: 500, ending: 0 });
   const [pitch, setPitch] = useState(0);
-  const [match, setMatch] = useState(true);
+  const [match, setMatch] = useState(false);
   const [trimDb, setTrimDb] = useState(-50);
   const [bits, setBits] = useState<16 | 24 | 32>(24);
   const [playingId, setPlayingId] = useState<number | null>(null);
@@ -193,7 +193,8 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       const g = oc.createGain();
       const fi = i === 0 ? 0.002 : Math.min(x, q.d * 0.5);
       const fo = q.cut ? Math.min(fadeOut / 1000, q.d / 2) : Math.min(0.03, q.d / 3);
-      const lvl = match ? Math.min(0.1 / Math.max(1e-6, q.s.rms), 0.9 / Math.max(1e-6, q.s.peak)) : 1;
+      // level matching only turns loud parts down, never quiet ones up
+      const lvl = match ? Math.min(1, 0.1 / Math.max(1e-6, q.s.rms), 0.9 / Math.max(1e-6, q.s.peak)) : 1;
       g.gain.setValueAtTime(0, q.t);
       g.gain.linearRampToValueAtTime(lvl, q.t + fi);
       g.gain.setValueAtTime(lvl, q.t + Math.max(fi, q.d - fo));
@@ -204,8 +205,8 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
     const out = await oc.startRendering();
     let pk = 0;
     for (let ch = 0; ch < 2; ch++) { const d = out.getChannelData(ch); for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > pk) pk = a; } }
-    const k = pk > 0 ? 0.89 / pk : 1;
-    for (let ch = 0; ch < 2; ch++) { const d = out.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] *= k; }
+    // no gain is added: the phrase is only turned down if it would clip
+    if (pk > 0.98) { const k = 0.95 / pk; for (let ch = 0; ch < 2; ch++) { const d = out.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] *= k; } }
     c.buf = out; // cache on the object; any change to the phrase makes a new object without it
     setTick((t) => t + 1); // so the card shows its length
     return out;
@@ -437,7 +438,7 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
         <Slider label="Fade-out where a phase is cut" value={fadeOut} min={5} max={2000} step={5} format={(v) => `${v} ms`} onChange={setFadeOut} />
         <Slider label="Fade-in of each following phase" value={xfade} min={1} max={500} step={1} format={(v) => `${v} ms`} onChange={setXfade} />
         <Slider label="Random pitch per phrase" value={pitch} min={0} max={24} step={0.5} format={(v) => (v === 0 ? 'off' : `±${v} st`)} onChange={setPitch} />
-        <Button small active={match} onClick={() => setMatch(!match)}>{match ? 'parts level-matched' : 'parts at their own level'}</Button>
+        <Button small active={match} onClick={() => setMatch(!match)}>{match ? 'loud parts turned down to match' : 'parts at their own level'}</Button>
         <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>new settings apply to the next roll; crossfade, part length and level also re-render the current phrases.</span>
       </Panel>
     </>
