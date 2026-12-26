@@ -1483,7 +1483,14 @@ export function ClatterView() {
     const b = baseL.current;
     if (!b) return;
     const a = axesNow();
-    L.current = a ? shape(b, a) : b;
+    const out = a ? shape(b, a) : b;
+    // the network may not lift a chance the user set to 0 (the form still may, as before)
+    if (b.mode === 'metastable' && meta.current && (b.fxChance === 0 || b.modChance === 0)) {
+      const formOnly = fa.current ? shape(b, fa.current) : b;
+      if (b.fxChance === 0) out.fxChance = formOnly.fxChance;
+      if (b.modChance === 0) out.modChance = formOnly.modChance;
+    }
+    L.current = out;
   };
   baseL.current = baseNow;
   settle();
