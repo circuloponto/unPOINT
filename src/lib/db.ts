@@ -50,6 +50,10 @@ function db() {
           d.createObjectStore('soundmap');
         }
       },
+      // another unPOINT tab still has the older storage open: nothing can be read or saved until it is closed
+      blocked() { alert('unPOINT is open in another tab with an older version: close the other tabs, then reload this one, or nothing can be saved.'); },
+      // a newer version wants to open the storage: let it, and open it again on the next use
+      blocking() { const p = dbp; dbp = null; void p?.then((d) => d.close()); },
     });
   }
   return dbp;

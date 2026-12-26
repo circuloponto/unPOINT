@@ -25,9 +25,9 @@ export async function renderPerformance(events: PerfEvent[]): Promise<AudioBuffe
     const g = oc.createGain();
     g.gain.setValueAtTime(0, e.t);
     g.gain.linearRampToValueAtTime(1, e.t + 0.005);
-    if (Number.isFinite(cut[i])) { g.gain.setTargetAtTime(0, cut[i], 0.012); s.stop(cut[i] + 0.08); }
     s.connect(g).connect(oc.destination);
     s.start(e.t);
+    if (Number.isFinite(cut[i])) { g.gain.setTargetAtTime(0, cut[i], 0.012); s.stop(cut[i] + 0.08); }
   });
   const out = await oc.startRendering();
   let pk = 0;

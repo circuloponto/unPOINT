@@ -15,7 +15,7 @@ import { analysisFailures, ensureAnalysed, retryFailed } from '../../lib/soundma
 import { noisiness } from '../../lib/soundmap/features';
 import { FIT_MIN, layoutInfo, updateLayout } from '../../lib/soundmap/layout';
 import { MapCanvas } from './MapCanvas';
-import { restoreCaptures } from '../../lib/soundmap/persist';
+import { restoreCaptures, persistInfo } from '../../lib/soundmap/persist';
 import type { ColorBy } from './MapCanvas';
 import { FamiliesPanel, SelectionPanel, TagEditor, exportKept, useRecorder } from './SoundMapPanels';
 
@@ -66,6 +66,9 @@ export function SoundMapView() {
   const status = useCaptures((s) => s.status);
   // the captures of earlier sessions come back (rendered again from their settings)
   useEffect(() => { void restoreCaptures(); }, []);
+  // the 'saved on this computer' count is written in the background: look again every second
+  const [, setSaveTick] = useState(0);
+  useEffect(() => { const t = window.setInterval(() => setSaveTick((n) => n + 1), 1000); return () => window.clearInterval(t); }, []);
   const toggleKeep = useCaptures((s) => s.toggleKeep);
   const [playing, setPlaying] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
@@ -184,7 +187,10 @@ export function SoundMapView() {
 
   const main = (
     <>
-      <div><Button small onClick={() => { stop(); setView('clatter'); }}>← back to Clatter</Button></div>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+        <Button small onClick={() => { stop(); setView('clatter'); }}>← back to Clatter</Button>
+        {(() => { const p = persistInfo(); return <span className="label" style={{ color: p.error || p.lost ? 'var(--danger)' : undefined }}>saved on this computer: {p.saved} / {captures.length}{p.restored ? ` · ${p.restored} brought back at load` : ''}{p.lost ? ` · ${p.lost} could not be brought back` : ''}{p.error ? ` · ${p.error}` : ''}</span>; })()}
+      </div>
       {status && <div style={{ fontSize: 13 }}>{status}</div>}
       {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
       <Panel

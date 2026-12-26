@@ -43,6 +43,9 @@ async function recOf(c: Capture): Promise<CapRec> {
 
 const saved = new Map<string, Capture>();
 let timer = 0;
+/** what is on this computer, for the map screen: sounds restored at load, sounds that could not be, and the last save error */
+const info = { restored: 0, lost: 0, error: '' };
+export const persistInfo = () => ({ ...info, saved: saved.size });
 let flushing = false;
 async function flush() {
   if (flushing) { timer = window.setTimeout(() => void flush(), 500); return; }
@@ -53,8 +56,8 @@ async function flush() {
     for (const id of [...saved.keys()]) if (!ids.has(id)) { await store.deleteCapture(id); saved.delete(id); }
     for (const c of now) {
       if (saved.get(c.id) === c) continue;
-      try { await store.putCapture((await recOf(c)) as unknown as { id: string } & Record<string, unknown>); saved.set(c.id, c); }
-      catch (e) { console.error('unPOINT: could not save a capture', e); }
+      try { await store.putCapture((await recOf(c)) as unknown as { id: string } & Record<string, unknown>); saved.set(c.id, c); info.error = ''; }
+      catch (e) { console.error('unPOINT: could not save a capture', e); info.error = e instanceof Error ? e.message : String(e); }
     }
   } finally { flushing = false; }
 }
@@ -66,9 +69,13 @@ function startSaving() {
   let fams = useCaptures.getState().families;
   useCaptures.subscribe((st) => {
     window.clearTimeout(timer);
-    timer = window.setTimeout(() => void flush(), 600);
+    timer = window.setTimeout(() => void flush(), 250);
     if (st.families !== fams && st.familiesLoaded) { fams = st.families; void store.putSoundmap('families', fams).catch(() => { /* not kept */ }); }
   });
+  // leaving or reloading the page: write what is still waiting
+  const now = () => { window.clearTimeout(timer); void flush(); };
+  window.addEventListener('pagehide', now);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') now(); });
   void flush();
 }
 
@@ -103,7 +110,7 @@ export function restoreCaptures(): Promise<void> {
             } else srcs.set(r.srcKey, null);
           }
           const buf = srcs.get(r.srcKey);
-          if (!buf) continue;
+          if (!buf) { info.lost++; continue; }
           const plan = { ...r.plan, item: { ...r.plan.item, buf } } as Plan;
           let rev: Capture['rev'] = null;
           if (r.rev) {
@@ -115,10 +122,12 @@ export function restoreCaptures(): Promise<void> {
           const c: Capture = { id: r.id, sourceName: r.sourceName, createdAt: r.createdAt, seed: r.seed, settings: r.settings, features: r.features, position: r.position, kept: r.kept, tags: r.tags ?? [], parentId: r.parentId ?? null, origin: r.origin, plan, rev, buffer, bufferMoving };
           saved.set(c.id, c);
           useCaptures.getState().add(c);
-        } catch (e) { console.error('unPOINT: could not restore a capture', e); }
+          info.restored++;
+        } catch (e) { console.error('unPOINT: could not restore a capture', e); info.lost++; info.error = e instanceof Error ? e.message : String(e); }
       }
     } catch (e) {
       console.error('unPOINT: could not read the saved captures', e);
+      info.error = `could not read the saved sounds: ${e instanceof Error ? e.message : String(e)}`;
     }
     useCaptures.getState().setStatus(null);
     startSaving();
