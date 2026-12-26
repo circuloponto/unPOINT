@@ -4,8 +4,9 @@
  * its whole length: the sound's own transposition, one effect chain shared by all its grains, its reverb amount,
  * and a position in stereo that drifts slowly. Grains are scheduled on the audio clock with 200 ms of lookahead.
  */
-import { GRAIN, XFADE, advance, grainStart, hann, nextHop } from '../../lib/reader';
-import type { ReadHead } from '../../lib/reader';
+import { GRAIN, XFADE, cross, grainLimit, grainStart, hann, newWalk, nextHop, walk } from '../../lib/reader';
+import type { ReadHead, ReadState, Walk } from '../../lib/reader';
+import type { Item } from './Clatter';
 import type { FxNode, FxSpec, Plan } from './Clatter';
 
 const LOOKAHEAD = 0.2;
@@ -17,6 +18,7 @@ interface Reading {
   id: number;
   plan: Plan;
   head: ReadHead;
+  walk: Walk;
   rate: number;
   next: number;
   lastT: number;
@@ -32,7 +34,9 @@ interface Reading {
   onEnd: () => void;
 }
 
-export interface ReadingInfo { id: number; item: Plan['item']; name: string; pos: number; from: number; to: number }
+export interface ReadingInfo { id: number; item: Plan['item']; name: string; pos: number; from: number; to: number; state: ReadState; point: number | null; waited: number }
+/** a crossing: which file, which point, how long it waited, and whether a tip or the longest wait released it */
+export interface Crossing { file: string; point: number; waited: number; by: 'tip' | 'time' }
 
 export class SlowReader {
   private list: Reading[] = [];
@@ -41,11 +45,35 @@ export class SlowReader {
 
   constructor(
     private ctx: AudioContext,
-    private opts: { speed: () => number; width: () => number; buildFx: (ctx: BaseAudioContext, f: FxSpec, when: number) => FxNode; rnd: () => number },
+    private opts: {
+      speed: () => number; width: () => number; buildFx: (ctx: BaseAudioContext, f: FxSpec, when: number) => FxNode; rnd: () => number;
+      /** crossing speed and longest wait (s, Infinity = never) */
+      cross: () => number; maxWait: () => number;
+      /** the points in force in a file (null while being found) */
+      points: (item: Item) => { t: number; s: number }[] | null;
+      onCross: (c: Crossing) => void;
+    },
   ) {}
 
   get count() { return this.list.length; }
-  info(): ReadingInfo[] { return this.list.map((r) => ({ id: r.id, item: r.plan.item, name: r.plan.item.name, pos: r.head.pos, from: r.plan.sliced ? r.plan.off : 0, to: r.head.dur })); }
+  info(): ReadingInfo[] { return this.list.map((r) => ({ id: r.id, item: r.plan.item, name: r.plan.item.name, pos: r.head.pos, from: r.plan.sliced ? r.plan.off : 0, to: r.head.dur, state: r.walk.state, point: r.walk.point?.t ?? null, waited: r.walk.waited })); }
+
+  /** how many readings wait at an edge, and the longest wait so far (s) */
+  waiting() {
+    let n = 0, longest = 0;
+    for (const r of this.list) if (r.walk.state === 'edge') { n++; longest = Math.max(longest, r.walk.waited); }
+    return { n, longest };
+  }
+
+  /** a tip: every reading waiting at an edge crosses */
+  release(): number {
+    let n = 0;
+    for (const r of this.list) {
+      const p = r.walk.point, waited = r.walk.waited;
+      if (p && cross(r.walk)) { n++; this.opts.onCross({ file: r.plan.item.name, point: p.t, waited, by: 'tip' }); }
+    }
+    return n;
+  }
 
   /** starts reading the plan's portion of its sound at `when`, into `dry` and the reverb send `wet` */
   add(plan: Plan, when: number, dry: AudioNode, wet: AudioNode, onEnd: () => void) {
@@ -73,7 +101,7 @@ export class SlowReader {
     pan.connect(dg).connect(dry);
     pan.connect(send).connect(wet);
     this.list.push({
-      id: ++this.n, plan, head: { pos: from, dur: to }, rate: Math.pow(2, plan.semis / 12), next: when, lastT: when,
+      id: ++this.n, plan, head: { pos: from, dur: to }, walk: newWalk(from), rate: Math.pow(2, plan.semis / 12), next: when, lastT: when,
       input, env, pan, nodes: [input, env, pan, dg, send, ...chain.flatMap((f) => f.nodes)], oscs: chain.flatMap((f) => f.osc),
       fade, fadingOut: false, panNext: when + 4 + 16 * this.opts.rnd(), onEnd,
     });
@@ -122,7 +150,10 @@ export class SlowReader {
       if (r.next < now) { r.next = now + 0.01; r.lastT = r.next; }
       while (r.next < now + LOOKAHEAD) {
         const t = r.next;
-        const done = advance(r.head, t - r.lastT, speed);
+        const wp = r.walk.point, waited = r.walk.waited;
+        const byTime = walk(r.head, r.walk, t - r.lastT, { speed, cross: this.opts.cross(), maxWait: this.opts.maxWait() }, this.opts.points(r.plan.item), this.opts.rnd);
+        if (byTime && wp) this.opts.onCross({ file: r.plan.item.name, point: wp.t, waited, by: 'time' });
+        const done = r.walk.state === 'travel' && r.head.pos >= r.head.dur - 1e-6;
         r.lastT = t;
         // the end draws near: fade out over the same time it faded in
         const left = (r.head.dur - r.head.pos) / Math.max(0.001, speed);
@@ -160,7 +191,7 @@ export class SlowReader {
     g.gain.value = 0;
     g.gain.setValueCurveAtTime(WIN, t, GRAIN);
     s.connect(g).connect(r.input);
-    s.start(t, grainStart({ pos: r.head.pos, dur: r.plan.item.buf.duration }, span, this.opts.rnd), span);
+    s.start(t, grainStart({ pos: r.head.pos, dur: r.plan.item.buf.duration }, span, this.opts.rnd, grainLimit(r.walk)), span);
     s.onended = () => { s.disconnect(); g.disconnect(); };
   }
 }

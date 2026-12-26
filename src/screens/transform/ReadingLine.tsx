@@ -10,7 +10,7 @@ export function ReadingLine({ reader }: { reader: MutableRefObject<SlowReader | 
       if (!el.current) return;
       const list = reader.current?.info() ?? [];
       el.current.textContent = list.length
-        ? list.map((r) => `${r.name} · ${r.pos.toFixed(2)} s (${Math.round((100 * (r.pos - r.from)) / Math.max(1e-6, r.to - r.from))}%)`).join('   ·   ')
+        ? list.map((r) => `${r.name} · ${r.pos.toFixed(2)} s · ${r.state === 'edge' ? `waiting ${Math.round(r.waited)} s before ${r.point?.toFixed(2)} s` : r.state === 'cross' ? `crossing ${r.point?.toFixed(2)} s` : r.state === 'approach' ? `slowing before ${r.point?.toFixed(2)} s` : `${Math.round((100 * (r.pos - r.from)) / Math.max(1e-6, r.to - r.from))}%`}`).join('   ·   ')
         : 'no slow reading sounding';
     }, 250);
     return () => window.clearInterval(id);
