@@ -12,7 +12,7 @@ const ms = (v: number) => `${Math.round(v)} ms`;
 const pct = (v: number) => `${Math.round(v)}%`;
 
 /** a small Schroeder diffuser: four damped combs and two all-passes. Returns the wet signal, `tail` seconds longer. */
-function diffuse(x: Float32Array, sr: number, fb: number, damp: number, spread: number, tail: number): Float32Array {
+export function diffuse(x: Float32Array, sr: number, fb: number, damp: number, spread: number, tail: number): Float32Array {
   const out = new Float32Array(x.length + Math.round(tail * sr));
   const combs = [29.7, 37.1, 41.1, 43.7].map((m) => Math.round(((m + spread) * sr) / 1000));
   for (const L of combs) {
@@ -169,7 +169,7 @@ const depthReveal: ModuleDef = {
 // ---------------------------------------------------------------- Fracture
 
 /** onsets (in samples) from the rise of short-time log energy: 10 ms frames, 5 ms hop */
-function onsets(x: Float32Array, sr: number, sens: number, minGap: number): number[] {
+export function onsets(x: Float32Array, sr: number, sens: number, minGap: number): number[] {
   const hop = Math.max(1, Math.round(0.005 * sr)), win = hop * 2;
   const e: number[] = [];
   for (let i = 0; i + win <= x.length; i += hop) {
@@ -438,7 +438,7 @@ const crystallisation: ModuleDef = {
 // ---------------------------------------------------------------- Attack transplant
 
 /** where the event begins: the first moment the 1 ms envelope rises above `db` below the sound's peak */
-function firstOnset(x: Float32Array, sr: number, db = 40): number {
+export function firstOnset(x: Float32Array, sr: number, db = 40): number {
   let pk = 0;
   for (let i = 0; i < x.length; i++) pk = Math.max(pk, Math.abs(x[i]));
   if (pk <= 0) return 0;
