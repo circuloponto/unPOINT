@@ -78,6 +78,26 @@ export interface ModuleDef {
   /** up to three short lines for the chain card */
   summary: (v: Values) => string[];
   process: (input: Audio, v: Values, env: Env) => Promise<Audio> | Audio;
+  /** only for recipes (tab 'recipes'): what they are and how they work, shown in the Recipes browser */
+  recipe?: RecipeInfo;
+}
+
+/** Describes a recipe: a whole transformation with its own DSP mechanism (see recipeFx.ts). */
+export interface RecipeInfo {
+  /** transformation family, e.g. 'B · Physical deformation' */
+  family: string;
+  /** processing category, e.g. 'transient / event' */
+  category: string;
+  /** bumped when the DSP changes so old renders can be told apart */
+  version: number;
+  /** uses randomness: a seed parameter makes every render repeatable */
+  stochastic: boolean;
+  /** what it needs besides the sound, if anything */
+  needs?: string;
+  /** what it actually does, step by step */
+  dsp: string;
+  /** what it suits, and where it fails */
+  limits: string;
 }
 
 /** Modulation of one number parameter (an LFO or a random source). */

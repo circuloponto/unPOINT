@@ -4,7 +4,7 @@
  * New recipes are added to RECIPE_MODULES below.
  */
 import type { Channels, ModuleDef, Values } from './types';
-import { cubic, onePoleLP } from './util';
+import { cubic, onePoleLP, rng } from './util';
 
 const num = (v: Values, k: string) => v[k] as number;
 const ms = (v: number) => `${Math.round(v)} ms`;
@@ -63,6 +63,14 @@ const depthReveal: ModuleDef = {
     { kind: 'num', id: 'depth', label: 'How far the last one is', min: 0, max: 100, step: 1, def: 75, fmt: pct },
     { kind: 'num', id: 'total', label: 'Whole thing lasts (0 = as set above)', min: 0, max: 120, step: 0.1, def: 0, fmt: (v) => (v > 0 ? `${v.toFixed(1)} s` : 'free') },
   ],
+  recipe: {
+    family: 'F · Environmental / acoustic',
+    category: 'hybrid: temporal gating + spatial distance',
+    version: 2,
+    stochastic: false,
+    dsp: 'A square gate opens on the sound N times, each opening longer than the last (geometric growth) with closed time between. Behind the gate the source keeps running (or restarts each time), read slower for each opening (pitch down). Each opening is placed further away: two one-pole low-passes (16 kHz down to about 1.1 kHz), quieter (down to −16 dB), narrower (mid/side), and more diffuse (a Schroeder diffuser with 4 damped combs and 2 all-passes, with pre-delay and wet ratio rising with distance). The gate cuts dry and room alike, except on the last opening, which rings out. An optional target duration stretches openings and closed times together.',
+    limits: 'Suits sounds that change over time (scrapes, voices, textures) in tremolo mode, and sounds with a clear attack in echo mode. With a short source the later openings run out of sound and fall silent. Distance is modelled simply (no early reflections).',
+  },
   summary: (v) => [
     `${num(v, 'steps')} openings from ${ms(num(v, 'attack'))}, ${v.read === 'restart' ? 'echo' : 'square tremolo'}`,
     `closed ${ms(num(v, 'gap'))}, −${num(v, 'pitch').toFixed(1)} st each`,
@@ -157,4 +165,137 @@ const depthReveal: ModuleDef = {
   },
 };
 
-export const RECIPE_MODULES: ModuleDef[] = [depthReveal];
+// ---------------------------------------------------------------- Fracture
+
+/** onsets (in samples) from the rise of short-time log energy: 10 ms frames, 5 ms hop */
+function onsets(x: Float32Array, sr: number, sens: number, minGap: number): number[] {
+  const hop = Math.max(1, Math.round(0.005 * sr)), win = hop * 2;
+  const e: number[] = [];
+  for (let i = 0; i + win <= x.length; i += hop) {
+    let a = 0;
+    for (let j = 0; j < win; j++) a += x[i + j] * x[i + j];
+    e.push(10 * Math.log10(a / win + 1e-10));
+  }
+  const d = e.map((v, i) => (i ? Math.max(0, v - e[i - 1]) : 0));
+  const mean = d.reduce((a, b) => a + b, 0) / Math.max(1, d.length);
+  const sd = Math.sqrt(d.reduce((a, b) => a + (b - mean) * (b - mean), 0) / Math.max(1, d.length));
+  const thr = mean + (3 - 2.7 * sens) * sd; // sensitivity 0 -> 3 sd above the mean, 1 -> 0.3 sd
+  const floor = e.reduce((m, x) => Math.max(m, x), -200) - 50; // ignore rises in near silence
+  const out = [0];
+  for (let i = 1; i < d.length - 1; i++) {
+    if (d[i] > thr && d[i] >= d[i - 1] && d[i] >= d[i + 1] && e[i] > floor) {
+      const at = Math.max(0, (i - 1) * hop);
+      if (at - out[out.length - 1] >= minGap) out.push(at);
+    }
+  }
+  return out;
+}
+
+const fracture: ModuleDef = {
+  id: 'recipe-fracture',
+  tab: 'recipes',
+  name: 'Fracture',
+  blurb: 'breaks the sound at its events into irregular fragments and rebuilds it',
+  about:
+    'Finds where events begin in the sound, cuts it there into irregular fragments, then rebuilds it: fragments change order, length, pitch and colour, some drop out or play backwards, and gaps open between them. The same seed always gives the same result; change the seed for another fracture with the same settings.',
+  recipe: {
+    family: 'B · Physical deformation',
+    category: 'transient / event',
+    version: 1,
+    stochastic: true,
+    dsp: 'Onset detection on the mono sum: log energy in 10 ms frames (5 ms hop), positive frame-to-frame rise, peaks above mean + k·sd (k set by sensitivity), ignoring near-silence. Segments between onsets are split at random points when longer than the longest fragment and merged when shorter than the shortest. Each fragment is then, from the seeded generator: kept or dropped (density), shortened, displaced in order (disorder), resampled by a random interval within ± the pitch range, given a random one-pole low- or high-pass (colour), sometimes reversed, and faded at both ends (3 ms). Fragments are laid end to end with random gaps (exponential distribution around the mean gap) and the result is matched to the input peak.',
+    limits: 'Works best on sounds with distinct events (impacts, speech, rattles). On a smooth, sustained sound onsets are rare, so cuts come mostly from the random splitting. Pitch changes alter fragment lengths (tape-style). Onsets are found on energy only, not on spectral change.',
+  },
+  params: [
+    { kind: 'num', id: 'sens', label: 'Event detection sensitivity', min: 0, max: 100, step: 1, def: 55, fmt: pct },
+    { kind: 'num', id: 'minFrag', label: 'Shortest fragment', min: 10, max: 500, step: 1, def: 35, fmt: ms },
+    { kind: 'num', id: 'maxFrag', label: 'Longest fragment', min: 40, max: 3000, step: 5, def: 450, fmt: ms },
+    { kind: 'num', id: 'density', label: 'Fragments kept', min: 5, max: 100, step: 1, def: 85, fmt: pct },
+    { kind: 'num', id: 'disorder', label: 'Disorder (0 = original order)', min: 0, max: 100, step: 1, def: 45, fmt: pct },
+    { kind: 'num', id: 'shorten', label: 'Shorten fragments by up to', min: 0, max: 95, step: 1, def: 30, fmt: pct },
+    { kind: 'num', id: 'gap', label: 'Average gap between fragments', min: 0, max: 1500, step: 5, def: 60, fmt: ms },
+    { kind: 'num', id: 'gapVar', label: 'Gap irregularity', min: 0, max: 100, step: 1, def: 70, fmt: pct },
+    { kind: 'num', id: 'pitch', label: 'Pitch variation (±)', min: 0, max: 24, step: 0.1, def: 3, fmt: (v) => `${v.toFixed(1)} st` },
+    { kind: 'num', id: 'colour', label: 'Colour variation', min: 0, max: 100, step: 1, def: 40, fmt: pct },
+    { kind: 'num', id: 'reverse', label: 'Fragments reversed', min: 0, max: 100, step: 1, def: 15, fmt: pct },
+    { kind: 'num', id: 'seed', label: 'Seed (same seed = same fracture)', min: 1, max: 9999, step: 1, def: 1, fmt: (v) => `${v}` },
+  ],
+  summary: (v) => [
+    `fragments ${ms(num(v, 'minFrag'))}–${ms(num(v, 'maxFrag'))}, ${pct(num(v, 'density'))} kept`,
+    `disorder ${pct(num(v, 'disorder'))}, gap ${ms(num(v, 'gap'))}, ±${num(v, 'pitch').toFixed(1)} st`,
+    `seed ${num(v, 'seed')}`,
+  ],
+  process(a, v) {
+    const sr = a.sr, len = a.ch[0].length;
+    const R = rng(Math.round(num(v, 'seed')) * 7919 + 17);
+    const minF = Math.max(8, Math.round((num(v, 'minFrag') / 1000) * sr));
+    const maxF = Math.max(minF + 1, Math.round((num(v, 'maxFrag') / 1000) * sr));
+    const mono = new Float32Array(len);
+    for (const c of a.ch) for (let i = 0; i < len; i++) mono[i] += c[i] / a.ch.length;
+
+    // 1. cut at the events, then bring every fragment within the length range
+    const on = onsets(mono, sr, num(v, 'sens') / 100, minF);
+    on.push(len);
+    let cuts: number[] = [0];
+    for (let k = 1; k < on.length; k++) {
+      let s0 = cuts[cuts.length - 1];
+      const e = on[k];
+      while (e - s0 > maxF) { s0 += minF + Math.floor(R() * (maxF - minF)); if (e - s0 > minF) cuts.push(s0); else break; }
+      if (e - cuts[cuts.length - 1] >= minF || e === len) cuts.push(e);
+    }
+    cuts = [...new Set(cuts)].sort((x, y) => x - y);
+    if (cuts[cuts.length - 1] !== len) cuts.push(len);
+    const frags: [number, number][] = [];
+    for (let k = 0; k + 1 < cuts.length; k++) if (cuts[k + 1] - cuts[k] >= 8) frags.push([cuts[k], cuts[k + 1]]);
+    if (!frags.length) return a;
+
+    // 2. which fragments stay, and in what order
+    const density = num(v, 'density') / 100, disorder = num(v, 'disorder') / 100;
+    const kept = frags.map((f, i) => ({ f, key: i + disorder * frags.length * (R() * 2 - 1), keep: R() < density }));
+    if (!kept.some((k) => k.keep)) kept[0].keep = true;
+    const order = kept.filter((k) => k.keep).sort((x, y) => x.key - y.key).map((k) => k.f);
+
+    // 3. each fragment transformed, then laid end to end with gaps
+    const shorten = num(v, 'shorten') / 100, semi = num(v, 'pitch'), colour = num(v, 'colour') / 100, rev = num(v, 'reverse') / 100;
+    const gapMean = (num(v, 'gap') / 1000) * sr, gapVar = num(v, 'gapVar') / 100;
+    const fade = Math.round(0.003 * sr);
+    const placed: { at: number; ch: Float32Array[] }[] = [];
+    let at = 0;
+    for (const [s0, e0] of order) {
+      const keepLen = Math.max(8, Math.round((e0 - s0) * (1 - shorten * R())));
+      const rate = Math.pow(2, (semi * (R() * 2 - 1)) / 12);
+      const outLen = Math.max(8, Math.floor(keepLen / rate));
+      const back = R() < rev;
+      const fc = colour > 0 && R() < colour ? (R() < 0.5 ? { lp: true, f: 300 * Math.pow(30, R()) } : { lp: false, f: 200 * Math.pow(20, R()) }) : null;
+      const f2 = Math.min(fade, outLen >> 2);
+      const ch = a.ch.map((d) => {
+        const o = new Float32Array(outLen);
+        for (let i = 0; i < outLen; i++) {
+          const p = back ? s0 + keepLen - 1 - i * rate : s0 + i * rate;
+          o[i] = cubic(d, Math.min(e0 - 1, Math.max(s0, p)));
+        }
+        if (fc) {
+          if (fc.lp) onePoleLP(o, sr, fc.f);
+          else { const l = o.slice(); onePoleLP(l, sr, fc.f); for (let i = 0; i < outLen; i++) o[i] -= l[i]; }
+        }
+        for (let i = 0; i < f2; i++) { const g = i / f2; o[i] *= g; o[outLen - 1 - i] *= g; }
+        return o;
+      });
+      placed.push({ at, ch });
+      const g = gapVar > 0 ? gapMean * ((1 - gapVar) + gapVar * -Math.log(1 - R() * 0.999)) : gapMean;
+      at += outLen + Math.round(g);
+    }
+
+    const total = placed.reduce((m, p) => Math.max(m, p.at + p.ch[0].length), 0);
+    const out = a.ch.map(() => new Float32Array(total));
+    for (const p of placed) for (let c = 0; c < out.length; c++) out[c].set(p.ch[c], p.at);
+    // output level: the loudest point matches the input's, so A/B is fair
+    let pin = 0, pout = 0;
+    for (const c of a.ch) for (let i = 0; i < c.length; i++) pin = Math.max(pin, Math.abs(c[i]));
+    for (const c of out) for (let i = 0; i < c.length; i++) pout = Math.max(pout, Math.abs(c[i]));
+    if (pout > 0) { const g = Math.min(pin, 0.98) / pout; for (const c of out) for (let i = 0; i < c.length; i++) c[i] *= g; }
+    return { ch: out, sr };
+  },
+};
+
+export const RECIPE_MODULES: ModuleDef[] = [fracture, depthReveal];

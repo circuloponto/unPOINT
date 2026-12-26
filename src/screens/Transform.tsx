@@ -95,6 +95,8 @@ export function Transform() {
   const deckKey = useRef('');
   /** the audio of the current preview, so a commit can reuse exactly what was heard */
   const previewAudio = useRef<{ key: string; audio: Audio } | null>(null);
+  /** the last rendered preview as a buffer, so switching A/B back to the result is instant (no re-render) */
+  const previewBuf = useRef<{ key: string; buf: AudioBuffer } | null>(null);
 
   // the deck owns the transport while this screen is open
   useEffect(() => {
@@ -110,6 +112,17 @@ export function Transform() {
       deck.pause();
       engine.attach(null);
     };
+  }, []);
+
+  // B key: A/B between the source and the result
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable))) return;
+      if (e.key === 'b' || e.key === 'B') setLive((x) => !x);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   const active = useMemo(() => chain.filter((m) => m.enabled), [chain]);
@@ -184,6 +197,15 @@ export function Transform() {
         return;
       }
 
+      const pkey = `${sound.id}:${audioRev}:${chainKey}:${warmth}`;
+      if (previewBuf.current?.key === pkey) {
+        // A/B back to a result already rendered: put it straight back
+        if (deckKey.current !== `prev:${pkey}`) put(previewBuf.current.buf);
+        deckKey.current = `prev:${pkey}`;
+        setPreview({ peaks: computePeaks(previewBuf.current.buf), duration: previewBuf.current.buf.duration });
+        setPreviewKey(pkey);
+        return;
+      }
       try {
         setBusy('rendering the preview');
         const t0 = performance.now();
@@ -194,6 +216,7 @@ export function Transform() {
         const buf = await toBuffer(out);
         if (cancelled) return;
         put(buf);
+        previewBuf.current = { key: pkey, buf };
         previewAudio.current = { key: `${sound.id}:${audioRev}:${chainKey}:${warmth}`, audio: out };
         deckKey.current = `prev:${sound.id}:${audioRev}:${chainKey}:${warmth}`;
         setPreview({ peaks: computePeaks(buf), duration: buf.duration });
@@ -313,7 +336,11 @@ export function Transform() {
         name: `${sound.name}_${names[names.length - 1] ?? 'render'}`,
         parents: [sound.id],
         tags: [...sound.tags],
-        recipe: active.map((m) => ({ module: moduleById(m.moduleId)?.name ?? m.moduleId, params: m.params })),
+        recipe: active.map((m) => {
+          const d = moduleById(m.moduleId);
+          // recipes also record their id and DSP version, so a render can be traced and repeated exactly (seed is among the params)
+          return { module: d?.name ?? m.moduleId, params: d?.recipe ? { ...m.params, recipeId: d.id, recipeVersion: d.recipe.version } : m.params };
+        }),
       });
       useApp.getState().setLibraryTab('TRANSF');
       setCommitted({ key: fullKey, name: s.name });
@@ -370,8 +397,8 @@ export function Transform() {
       main={
         <>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <Button active={live} onClick={() => setLive(!live)} title="When on, every change to the chain re-renders a preview a moment later. Processing is offline: it is rendered, not run in real time.">
-              Auto-preview {live ? 'on' : 'off'}
+            <Button active={live} onClick={() => setLive(!live)} title="A/B: B plays the chain's result (re-rendered a moment after each change), A plays the untouched source. Switching back to a result already rendered is instant. Shortcut: B key">
+              {live ? 'Hearing B · result' : 'Hearing A · source'}
             </Button>
             <Button primary disabled={!!busy || active.length === 0} onClick={doRender} title="Render the whole chain and save the result as a new sound object. The original is not changed.">▸ Commit to library</Button>
             {renderAbort.current && <Button onClick={() => renderAbort.current?.abort()}>Cancel render</Button>}
@@ -381,7 +408,7 @@ export function Transform() {
             {(() => {
               const names = active.map((m) => moduleById(m.moduleId)?.name ?? m.moduleId);
               const current = !!preview && previewKey === `${sound.id}:${audioRev}:${chainKey}:${warmth}`;
-              const state = busy ? busy : !active.length ? 'no chain: playing the original' : !live ? 'auto-preview off: playing the original' : current ? 'preview ready · up to date' : preview ? 'preview out of date' : 'waiting for a preview';
+              const state = busy ? busy : !active.length ? 'no chain: playing the original' : !live ? 'A: playing the untouched source' : current ? 'preview ready · up to date' : preview ? 'preview out of date' : 'waiting for a preview';
               const done = committed && committed.key === fullKey ? `committed as ${committed.name}` : committed ? `chain changed since ${committed.name}` : 'not committed';
               const cells: [string, string, boolean][] = [
                 ['Processing', sound.name, false],

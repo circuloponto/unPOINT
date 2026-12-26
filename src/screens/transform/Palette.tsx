@@ -1,6 +1,6 @@
 import { forwardRef, useState } from 'react';
 import { MODULES } from '../../dsp/modules';
-import type { PaletteTab } from '../../dsp/types';
+import type { ModuleDef, PaletteTab } from '../../dsp/types';
 import { Button, Panel, Tab } from '../../components/ui';
 import { useApp } from '../../state/store';
 
@@ -22,6 +22,47 @@ export const TABS: { id: PaletteTab; label: string; about: string }[] = [
   { id: 'recipes', label: 'Recipes', about: 'Effects composed to an idea: each one is a whole gesture over time built from several processes, like an echo that goes deeper into space and reveals more of the sound each time. A growing family.' },
   { id: 'modules', label: 'Devices', about: 'Processors inspired by tape machines and experimental hardware. Each is a processor with its own controls; a saved setting of it would be a preset.' },
 ];
+
+/** Recipes grouped by family, each with how it works, what it needs and where it fails. Only finished recipes are listed. */
+function RecipeBrowser({ items, onAdd }: { items: ModuleDef[]; onAdd: (id: string) => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const families = [...new Set(items.map((m) => m.recipe?.family ?? 'Other'))].sort();
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {families.map((fam) => (
+        <div key={fam} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <span className="label">{fam}</span>
+          {items.filter((m) => (m.recipe?.family ?? 'Other') === fam).map((m) => {
+            const r = m.recipe;
+            const shown = open === m.id;
+            return (
+              <div key={m.id} style={{ border: '1px solid var(--line-strong)', padding: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <Button small primary onClick={() => onAdd(m.id)} title="add this recipe to the chain">+ {m.name}</Button>
+                  <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{m.blurb}</span>
+                  <span style={{ flex: 1 }} />
+                  <Button small active={shown} onClick={() => setOpen(shown ? null : m.id)}>{shown ? 'hide how it works' : 'how it works'}</Button>
+                </div>
+                {r && (
+                  <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>
+                    {r.category} · v{r.version} · {r.stochastic ? 'random, repeatable by seed' : 'no randomness'} · {r.needs ? `needs ${r.needs}` : 'needs only the sound'}
+                  </span>
+                )}
+                {shown && r && (
+                  <div style={{ fontSize: 12, lineHeight: 1.5, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div>{m.about}</div>
+                    <div><span className="label">DSP · </span>{r.dsp}</div>
+                    <div><span className="label">Suits / limits · </span>{r.limits}</div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) {
   const [tab, setTab] = useState<PaletteTab>('tradition');
@@ -93,7 +134,9 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
         {tab === 'distort' && (
           <Button small onClick={() => setView('waveset')} title="see the wavesets of the sound and work on them">Waveset panel →</Button>
         )}
-        {items.length === 0 ? (
+        {tab === 'recipes' ? (
+          <RecipeBrowser items={items} onAdd={addModule} />
+        ) : items.length === 0 ? (
           tab === 'generate' ? null : <div className="placeholder">no processors in this family yet</div>
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 10 }}>
