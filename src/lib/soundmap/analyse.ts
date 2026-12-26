@@ -30,12 +30,17 @@ export function analyseBuffer(id: string, b: AudioBuffer): Promise<Features> {
   for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (let i = 0; i < d.length; i++) x[i] += d[i] / b.numberOfChannels; }
   return new Promise((ok, fail) => {
     waiting.set(id, { ok, fail });
-    getWorker().postMessage({ id, x, sr: b.sampleRate }, [x.buffer]);
+    try { getWorker().postMessage({ id, x, sr: b.sampleRate }, [x.buffer]); }
+    catch (e) { waiting.delete(id); fail(e instanceof Error ? e : new Error('could not start the analysis worker')); }
   });
 }
 
 const pending = new Set<string>();
-const failed = new Set<string>();
+const failed = new Map<string, string>();
+/** why analysis failed, if it did: the count and the last reason */
+export const analysisFailures = () => ({ count: failed.size, reason: [...failed.values()].pop() ?? '' });
+/** tries the failed ones again */
+export function retryFailed() { failed.clear(); ensureAnalysed(); }
 /** every capture without features is analysed (the "still" version: effects, no trajectory, no reverb) */
 export function ensureAnalysed() {
   const st = useCaptures.getState();
@@ -44,7 +49,7 @@ export function ensureAnalysed() {
     pending.add(c.id);
     analyseBuffer(c.id, c.buffer)
       .then((f) => useCaptures.getState().setFeatures(c.id, f))
-      .catch(() => { failed.add(c.id); })
+      .catch((e: unknown) => { failed.set(c.id, e instanceof Error ? e.message : String(e)); })
       .finally(() => { pending.delete(c.id); });
   }
 }

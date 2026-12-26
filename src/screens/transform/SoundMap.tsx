@@ -11,7 +11,7 @@ import type { Capture } from '../../state/captures';
 import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
 import { renderPlan, seededIr } from './Clatter';
-import { ensureAnalysed } from '../../lib/soundmap/analyse';
+import { analysisFailures, ensureAnalysed, retryFailed } from '../../lib/soundmap/analyse';
 import { noisiness } from '../../lib/soundmap/features';
 
 type SortKey = 'new' | 'bright' | 'noisy' | 'loud' | 'attack' | 'dur';
@@ -69,7 +69,12 @@ export function SoundMapView() {
   useEffect(() => { ensureAnalysed(); }, [captures.length]);
   const analysed = captures.filter((c) => c.features).length;
 
+  /** a sequence playing through the list: stopping, or playing anything else, ends it */
+  const seq = useRef(0);
+  const [inSeq, setInSeq] = useState(false);
   const stop = () => {
+    seq.current++;
+    setInSeq(false);
     const s = src.current;
     src.current = null;
     try { s?.stop(); } catch { /* not started */ }
@@ -86,7 +91,46 @@ export function SoundMapView() {
     src.current = s;
     setPlaying(`${c.id}:${moving ? 'm' : 'd'}`);
   };
-  useEffect(() => () => { try { src.current?.stop(); } catch { /* */ } }, []);
+  useEffect(() => () => { seq.current++; try { src.current?.stop(); } catch { /* */ } }, []);
+
+  /** plays the "still" versions one after another, in the order given, with a short gap */
+  const playOrder = async (order: Capture[]) => {
+    stop();
+    const token = ++seq.current;
+    setInSeq(true);
+    const ctx = await engine.ensure();
+    for (const c of order) {
+      if (seq.current !== token) return;
+      await new Promise<void>((res) => {
+        const s = ctx.createBufferSource();
+        s.buffer = c.buffer;
+        s.connect(fxIn('soundmap', ctx));
+        s.onended = () => { if (src.current === s) { src.current = null; setPlaying(null); } res(); };
+        s.start();
+        src.current = s;
+        setPlaying(`${c.id}:d`);
+        document.getElementById(`cap-${c.id}`)?.scrollIntoView({ block: 'nearest' });
+      });
+      if (seq.current !== token) return;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (seq.current === token) setInSeq(false);
+  };
+  /** sorting also plays the list in its new order, so the order can be checked by ear */
+  const sortAndPlay = (k: SortKey) => {
+    setSort(k);
+    if (k !== 'new' && !captures.some((c) => c.features)) {
+      const f = analysisFailures();
+      setMsg({ text: f.count ? `no measurements: the analysis failed for ${f.count} sounds (${f.reason})` : captures.length ? 'no measurements yet: the analysis is still running' : 'nothing captured yet', error: true });
+      return;
+    }
+    const fn = SORTS.find((x) => x[0] === k)![2];
+    const order = [...captures].filter((c) => k === 'new' || c.features).sort((a, b) => fn(b) - fn(a));
+    if (!order.length) return;
+    setMsg({ text: `playing ${order.length} sounds, ${SORTS.find((x) => x[0] === k)![1]} first · press stop to end` });
+    void playOrder(order);
+  };
+  const fails = analysisFailures();
 
   /** renders the sound again from its saved settings (the reverb impulse remade from its seed) and compares it with the stored audio */
   const recreate = async (c: Capture) => {
@@ -121,8 +165,10 @@ export function SoundMapView() {
       {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
         <span className="label">sort by</span>
-        {SORTS.map(([k, l]) => <Button key={k} small active={sort === k} onClick={() => setSort(k)}>{l}</Button>)}
-        <span className="label">· analysed {analysed} / {captures.length}</span>
+        {SORTS.map(([k, l]) => <Button key={k} small active={sort === k} title="sorts the list and plays it in that order" onClick={() => sortAndPlay(k)}>{l}</Button>)}
+        {inSeq && <Button small active onClick={stop}>■ stop</Button>}
+        <span className="label">· analysed {analysed} / {captures.length}{fails.count ? ` · ${fails.count} failed: ${fails.reason}` : ''}</span>
+        {fails.count > 0 && <Button small onClick={() => { retryFailed(); setMsg({ text: 'analysing again' }); }}>retry analysis</Button>}
       </div>
       <Panel
         title={`Captured sounds · ${captures.length}`}
@@ -136,7 +182,7 @@ export function SoundMapView() {
         )}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 560, overflow: 'auto' }}>
           {list.map((c, i) => (
-            <div key={c.id} style={{ borderBottom: '1px solid var(--line)', padding: '4px 0', background: c.kept ? '#0d1a12' : undefined }}>
+            <div key={c.id} id={`cap-${c.id}`} style={{ borderBottom: '1px solid var(--line)', padding: '4px 0', background: playing?.startsWith(c.id) ? '#14241a' : c.kept ? '#0d1a12' : undefined, outline: playing?.startsWith(c.id) ? '1px solid var(--accent)' : undefined }}>
               <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
                 <span className="label" style={{ width: 34, textAlign: 'right' }}>{i + 1}</span>
                 <Button small active={playing === `${c.id}:d`} title="without movement: what the map analyses" onClick={() => (playing === `${c.id}:d` ? stop() : void play(c, false))}>▶ still</Button>
