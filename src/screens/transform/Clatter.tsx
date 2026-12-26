@@ -25,6 +25,7 @@ import { FormPanel } from '../../components/FormPanel';
 import { NEUTRAL, cleanSpec, defaultSpec, densityFactor, shape } from '../../lib/form';
 import { newMeta, push, step } from '../../lib/metastable';
 import type { MetaState } from '../../lib/metastable';
+import { MetaMeters } from './MetaMeters';
 import { Ear } from '../../lib/ear';
 import type { Axes, FormSpec } from '../../lib/form';
 import { MouthScore } from './MouthScore';
@@ -1454,6 +1455,9 @@ export function ClatterView() {
   const analyser = useRef<AnalyserNode | null>(null);
   const lastHear = useRef(0);
   const hearTimers = useRef(new Set<number>());
+  /** when each node last tipped (performance.now), and the last tip, for the meters */
+  const tipAt = useRef<number[]>([-Infinity, -Infinity, -Infinity, -Infinity]);
+  const lastFlip = useRef<{ node: number; dir: 1 | -1; at: number } | null>(null);
   const baseL = useRef<typeof L.current | null>(null);
   const formStop = useRef<(() => void) | null>(null);
   const formSec = useRef('');
@@ -1904,6 +1908,7 @@ export function ClatterView() {
         settle();
         accum += dt * rateRef.current * densityFactor(axesNow());
         let fired = false;
+        for (const f of flips) { tipAt.current[f.node] = now; lastFlip.current = { node: f.node, dir: f.dir, at: now }; }
         if (flips.length && now - lastTip >= 40) { lastTip = now; void trigger(); fired = true; }
         if (accum >= thr) {
           if (!fired) void trigger();
@@ -2505,6 +2510,7 @@ export function ClatterView() {
                 <Slider label="Germ: how hard each sound pushes" value={germ} min={0} max={100} step={1} onChange={setGerm} />
               </div>
             )}
+            {mode === 'metastable' && <MetaMeters meta={meta} tipAt={tipAt} lastFlip={lastFlip} />}
             {mode === 'memory' && (
               <>
                 <Slider label="Identity: how much a returning sound keeps of its source" value={ident} min={0} max={100} step={1} format={(v) => (v === 50 ? 'as set below' : v < 50 ? 'freer' : 'closer')} onChange={setIdent} />
