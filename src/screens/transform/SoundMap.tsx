@@ -11,6 +11,19 @@ import type { Capture } from '../../state/captures';
 import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
 import { renderPlan, seededIr } from './Clatter';
+import { ensureAnalysed } from '../../lib/soundmap/analyse';
+import { noisiness } from '../../lib/soundmap/features';
+
+type SortKey = 'new' | 'bright' | 'noisy' | 'loud' | 'attack' | 'dur';
+const SORTS: [SortKey, string, (c: Capture) => number][] = [
+  ['new', 'newest', (c) => c.createdAt],
+  ['bright', 'brightest', (c) => c.features?.bright_log ?? -1e9],
+  ['noisy', 'noisiest', (c) => c.features?.noisy_db ?? -1e9],
+  ['loud', 'loudest', (c) => c.features?.loud_mean ?? -1e9],
+  ['attack', 'sharpest attack', (c) => -(c.features?.attack_ms ?? 1e9)],
+  ['dur', 'longest', (c) => c.features?.dur_s ?? -1e9],
+];
+const fmtHz = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)} kHz` : `${Math.round(v)} Hz`);
 
 /** the largest difference between two renders, in dB below the first one's peak */
 function diffDb(a: AudioBuffer, b: AudioBuffer): number {
@@ -51,6 +64,10 @@ export function SoundMapView() {
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const src = useRef<AudioBufferSourceNode | null>(null);
+  const [sort, setSort] = useState<SortKey>('new');
+  // anything captured but not yet measured is sent to the analysis worker
+  useEffect(() => { ensureAnalysed(); }, [captures.length]);
+  const analysed = captures.filter((c) => c.features).length;
 
   const stop = () => {
     const s = src.current;
@@ -96,11 +113,17 @@ export function SoundMapView() {
   };
 
   const kept = captures.filter((c) => c.kept).length;
-  const list = [...captures].reverse(); // newest first
+  const sortFn = SORTS.find((x) => x[0] === sort)![2];
+  const list = [...captures].sort((a, b) => sortFn(b) - sortFn(a));
 
   const main = (
     <>
       {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+        <span className="label">sort by</span>
+        {SORTS.map(([k, l]) => <Button key={k} small active={sort === k} onClick={() => setSort(k)}>{l}</Button>)}
+        <span className="label">· analysed {analysed} / {captures.length}</span>
+      </div>
       <Panel
         title={`Captured sounds · ${captures.length}`}
         aside={<span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span className="label">{kept} kept · the last {MAX_CAPTURES} are held, kept ones always</span><Button small disabled={captures.length === kept} onClick={() => { stop(); useCaptures.getState().clearUnkept(); }}>forget unkept</Button></span>}
@@ -115,20 +138,25 @@ export function SoundMapView() {
           {list.map((c, i) => (
             <div key={c.id} style={{ borderBottom: '1px solid var(--line)', padding: '4px 0', background: c.kept ? '#0d1a12' : undefined }}>
               <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
-                <span className="label" style={{ width: 34, textAlign: 'right' }}>{captures.length - i}</span>
+                <span className="label" style={{ width: 34, textAlign: 'right' }}>{i + 1}</span>
                 <Button small active={playing === `${c.id}:d`} title="without movement: what the map analyses" onClick={() => (playing === `${c.id}:d` ? stop() : void play(c, false))}>▶ still</Button>
                 <Button small active={playing === `${c.id}:m`} title="with trajectory and reverb, as Clatter plays it" onClick={() => (playing === `${c.id}:m` ? stop() : void play(c, true))}>▶ moving</Button>
                 <Button small active={c.kept} title="keep: never dropped from the list" onClick={() => toggleKeep(c.id)}>♥</Button>
                 <span style={{ flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={describe(c)}>
                   {c.sourceName} <span style={{ opacity: 0.5 }}>· {c.buffer.duration.toFixed(2)} s · {describe(c)}</span>
                 </span>
+                {c.features ? (
+                  <span className="label" style={{ whiteSpace: 'nowrap' }} title="brightness: spectral centroid · noisiness: spectral flatness · loudness: mean level of the sounding frames · attack: 10% to 90% of the peak">
+                    bright {fmtHz(c.features.bright_hz)} · noisy {Math.round(noisiness(c.features))} · {c.features.loud_mean.toFixed(0)} dB · attack {Math.round(c.features.attack_ms)} ms
+                  </span>
+                ) : <span className="label">analysing…</span>}
                 <span className="label">{c.origin === 'live' ? 'live' : 'gen'} · seed {c.seed}</span>
                 <Button small disabled={busy === c.id} title="render it again from its saved settings and compare" onClick={() => void recreate(c)}>{busy === c.id ? '…' : 'recreate'}</Button>
                 <Button small active={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>settings</Button>
               </div>
               {open === c.id && (
                 <pre style={{ fontSize: 11, maxHeight: 240, overflow: 'auto', background: '#050505', padding: 8, margin: '4px 0 0' }}>
-                  {JSON.stringify({ id: c.id, sourceName: c.sourceName, createdAt: new Date(c.createdAt).toISOString(), seed: c.seed, settings: c.settings, kept: c.kept, tags: c.tags, parentId: c.parentId }, (_, v) => (Array.isArray(v) && v.length > 16 ? `[${v.length} values]` : v), 2)}
+                  {JSON.stringify({ id: c.id, sourceName: c.sourceName, createdAt: new Date(c.createdAt).toISOString(), seed: c.seed, features: c.features, settings: c.settings, kept: c.kept, tags: c.tags, parentId: c.parentId }, (_, v) => (Array.isArray(v) && v.length > 16 ? `[${v.length} values]` : v), 2)}
                 </pre>
               )}
             </div>
@@ -137,5 +165,5 @@ export function SoundMapView() {
       </Panel>
     </>
   );
-  return <ScreenFrame title="Sound map" subtitle="phase 1 · captured sounds: replay, keep, recreate" main={main} />;
+  return <ScreenFrame title="Sound map" subtitle="captured sounds · measured: brightness, noisiness, loudness, attack, MFCC" main={main} />;
 }

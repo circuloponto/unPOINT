@@ -39,6 +39,7 @@ interface CapState {
   toggleKeep: (id: string) => void;
   replaceAudio: (id: string, buffer: AudioBuffer, bufferMoving: AudioBuffer) => void;
   clearUnkept: () => void;
+  setFeatures: (id: string, f: Record<string, number>) => void;
 }
 
 let seq = 0;
@@ -55,4 +56,5 @@ export const useCaptures = create<CapState>((set) => ({
   toggleKeep: (id) => set((s) => ({ captures: s.captures.map((c) => (c.id === id ? { ...c, kept: !c.kept } : c)) })),
   replaceAudio: (id, buffer, bufferMoving) => set((s) => ({ captures: s.captures.map((c) => (c.id === id ? { ...c, buffer, bufferMoving } : c)) })),
   clearUnkept: () => set((s) => ({ captures: s.captures.filter((c) => c.kept) })),
+  setFeatures: (id, f) => set((s) => ({ captures: s.captures.map((c) => (c.id === id ? { ...c, features: f } : c)) })),
 }));

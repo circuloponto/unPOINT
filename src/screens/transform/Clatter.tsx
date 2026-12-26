@@ -31,6 +31,7 @@ import { makeZip } from '../../lib/zip';
 import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
 import { captureId, useCaptures } from '../../state/captures';
+import { ensureAnalysed } from '../../lib/soundmap/analyse';
 import { ScreenFrame } from '../ScreenFrame';
 
 /** every random choice in Clatter goes through R. Live it is Math.random; a capture swaps in a seeded generator for the
@@ -1591,6 +1592,7 @@ export function ClatterView() {
     const { rev, irSeed } = await capRev();
     const [buffer, bufferMoving] = await Promise.all([renderPlan(plan, seed, false, null), renderPlan(plan, seed, true, rev)]);
     useCaptures.getState().add({ id: captureId(), sourceName: plan.item.name, createdAt: Date.now(), seed, settings: settingsOf(plan, rev.p, irSeed), buffer, bufferMoving, features: null, position: null, kept: false, tags: [], parentId: null, origin, plan, rev });
+    ensureAnalysed();
   };
   /** draws and renders sounds without playing them: each plan is drawn from its own seed, then goes through the same steps as a live trigger (processors, depth, balance) */
   const generate = async () => {
