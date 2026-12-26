@@ -1432,6 +1432,8 @@ export function ClatterView() {
     try { const a = JSON.parse(localStorage.getItem('unpoint.clatter.presets') ?? '[]'); return Array.isArray(a) ? a : []; } catch { return []; }
   });
   const [presetName, setPresetName] = useState('');
+  /** the preset last loaded or stored, shown in the preset box */
+  const [curPreset, setCurPreset] = useState('');
   const [evCount, setEvCount] = useState(0);
   const [exportMode, setExportMode] = useState<'each' | 'tracks'>('each');
   const [maxTracks, setMaxTracks] = useState(16);
@@ -2248,6 +2250,7 @@ export function ClatterView() {
     if (!name) { setMsg({ text: 'give the preset a name first', error: true }); return; }
     const snap = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v]));
     keepPresets([...presets.filter((p) => p.name !== name), { name, at: Date.now(), s: snap }].sort((a, b) => a.name.localeCompare(b.name)));
+    setCurPreset(name);
     setMsg({ text: `preset "${name}" stored` });
   };
   const loadPreset = (name: string) => {
@@ -2255,6 +2258,7 @@ export function ClatterView() {
     if (!p) return;
     for (const [k, v] of Object.entries(p.s)) if (k in settings && v !== undefined) settings[k][1](v as never);
     setPresetName(name);
+    setCurPreset(name);
     setMsg({ text: `preset "${name}" loaded` });
   };
   /** every setting drawn at random within its slider's range (output level, voices, loudness target and the form are left alone); undo brings the settings before it back */
@@ -2293,6 +2297,7 @@ export function ClatterView() {
     { const [a, b] = pair(() => lin(0, 100, 1)); setRevMin(a); setRevMax(b); }
     { const [lc, hc] = [log(20, 800, 5), log(1000, 20000, 100)];
       setRev({ time: log(0.3, 12, 0.1), pre: lin(0, 200, 1), damp: lin(0, 100, 1), bass: lin(0.3, 1.8, 0.05), early: lin(0, 100, 1), spread: lin(0, 100, 1), lowCut: lc, highCut: hc, lowShelf: lin(-12, 12, 0.5), midF: log(200, 6000, 10), midG: lin(-12, 12, 0.5), highShelf: lin(-18, 9, 0.5) }); }
+    setCurPreset('');
     setMsg({ text: 'every setting drawn at random (output level, voices and loudness target kept) · "↶ undo random" brings the last ones back' });
   };
   const undoRandom = () => {
@@ -2480,7 +2485,7 @@ export function ClatterView() {
             <div style={{ width: 260 }}><Slider label="Output level (all of Clatter)" value={outDb} min={-60} max={6} step={0.5} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={setOutDb} /></div>
             <Button small onClick={() => foldAll('clatter', false)} title="open every section">▾ open all</Button>
             <Button small onClick={() => foldAll('clatter', true)} title="close every section">▸ close all</Button>
-            <select value="" onChange={(e) => e.target.value && loadPreset(e.target.value)} aria-label="load a preset" style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '8px 10px' }}>
+            <select value={presets.some((p) => p.name === curPreset) ? curPreset : ''} onChange={(e) => e.target.value && loadPreset(e.target.value)} aria-label="load a preset" style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '8px 10px' }}>
               <option value="">{presets.length ? 'Load a preset…' : 'no presets yet'}</option>
               {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
             </select>
