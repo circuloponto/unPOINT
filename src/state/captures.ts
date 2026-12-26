@@ -45,8 +45,12 @@ export interface Capture {
 
 interface CapState {
   captures: Capture[];
+  /** what is happening in the background (restoring the saved captures), or null */
+  status: string | null;
+  setStatus: (s: string | null) => void;
   add: (c: Capture) => void;
   toggleKeep: (id: string) => void;
+  update: (id: string, patch: Partial<Capture>) => void;
   replaceAudio: (id: string, buffer: AudioBuffer, bufferMoving: AudioBuffer) => void;
   clearUnkept: () => void;
   setFeatures: (id: string, f: Record<string, number>) => void;
@@ -60,6 +64,8 @@ export const captureId = () => `cap${Date.now().toString(36)}${(++seq).toString(
 
 export const useCaptures = create<CapState>((set) => ({
   captures: [],
+  status: null,
+  setStatus: (status) => set({ status }),
   add: (c) => set((s) => {
     if (isSilent(c)) return s; // nothing to hear: not kept
     const all = [...s.captures, c];
@@ -67,6 +73,7 @@ export const useCaptures = create<CapState>((set) => ({
     let over = all.filter((x) => !x.kept).length - MAX_CAPTURES;
     return { captures: over > 0 ? all.filter((x) => x.kept || over-- <= 0) : all };
   }),
+  update: (id, patch) => set((s) => ({ captures: s.captures.map((c) => (c.id === id ? { ...c, ...patch } : c)) })),
   toggleKeep: (id) => set((s) => ({ captures: s.captures.map((c) => (c.id === id ? { ...c, kept: !c.kept } : c)) })),
   replaceAudio: (id, buffer, bufferMoving) => set((s) => ({ captures: s.captures.map((c) => (c.id === id ? { ...c, buffer, bufferMoving } : c)) })),
   clearUnkept: () => set((s) => ({ captures: s.captures.filter((c) => c.kept) })),

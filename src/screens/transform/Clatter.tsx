@@ -32,6 +32,9 @@ import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
 import { captureId, isSilent, useCaptures } from '../../state/captures';
 import { ensureAnalysed } from '../../lib/soundmap/analyse';
+import { restoreCaptures } from '../../lib/soundmap/persist';
+
+const AUTOSAVE = '(autosave)';
 import { ScreenFrame } from '../ScreenFrame';
 
 /** every random choice in Clatter goes through R. Live it is Math.random; a capture swaps in a seeded generator for the
@@ -2041,13 +2044,17 @@ export function ClatterView() {
   const saveSession = async () => {
     const name = sessName.trim();
     if (!name) { setMsg({ text: 'give the session a name first', error: true }); return; }
+    await writeSession(name);
+  };
+  /** `quiet`: the autosave, which says nothing unless it fails */
+  const writeSession = async (name: string, quiet = false) => {
     try {
       const all = withLive();
       const refd = async (it: Item) => {
         const lib = sounds.some((x) => x.id === it.sourceId);
         // a sound that came from a folder on disk is copied into the browser's storage so the session can bring it back
         if (!lib && !(await store.hasClatterFile(it.sourceId))) {
-          setLoading(`saving session: ${it.name}`);
+          if (!quiet) setLoading(`saving session: ${it.name}`);
           const ch = Array.from({ length: it.buf.numberOfChannels }, (_, c) => it.buf.getChannelData(c));
           await store.saveClatterFile(it.sourceId, encodeWav(ch, it.buf.sampleRate, [], { bits: 24, info: { INAM: it.name, ISFT: 'unPOINT' } }));
         }
@@ -2057,6 +2064,7 @@ export function ClatterView() {
       for (const sc of all) outScenes.push({ name: sc.name, preset: sc.preset, banks: { P: await Promise.all(sc.banks.P.map(refd)), Q: await Promise.all(sc.banks.Q.map(refd)) } });
       const rec: SessionRec = { v: 1, at: Date.now(), idx: sceneIdx, scenes: outScenes, s: Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])) };
       await store.saveClatter(name, rec);
+      if (quiet) return;
       await refreshSessions();
       setMsg({ text: `session "${name}" saved: ${all.length} scene${all.length > 1 ? 's' : ''}, every setting and the form` });
     } catch (e) {
@@ -2064,7 +2072,7 @@ export function ClatterView() {
     }
     setLoading(null);
   };
-  const loadSession = async (name: string) => {
+  const loadSession = async (name: string, quiet = false) => {
     try {
       const rec = (await store.listClatter()).find((x) => x.name === name)?.value as SessionRec | undefined;
       if (!rec || !Array.isArray(rec.scenes) || !rec.scenes.length) throw new Error('that session is empty or unreadable');
@@ -2093,13 +2101,39 @@ export function ClatterView() {
       setScenes(out);
       setSceneIdx(idx);
       setBanks(out[idx].banks);
-      setSessName(name);
-      setMsg({ text: `session "${name}" loaded: ${out.length} scene${out.length > 1 ? 's' : ''}${missing ? ` · ${missing} sound${missing > 1 ? 's' : ''} could not be found (deleted from the library?)` : ''}`, error: missing > 0 });
+      if (!quiet) setSessName(name);
+      setMsg({ text: quiet ? `brought back the banks and settings you had (${out.reduce((a, sc) => a + sc.banks.P.length + sc.banks.Q.length, 0)} sounds)` : `session "${name}" loaded: ${out.length} scene${out.length > 1 ? 's' : ''}${missing ? ` · ${missing} sound${missing > 1 ? 's' : ''} could not be found (deleted from the library?)` : ''}`, error: missing > 0 });
     } catch (e) {
       setMsg({ text: e instanceof Error ? e.message : 'could not load the session', error: true });
     }
     setLoading(null);
   };
+  /* autosave: the banks and settings are written every few seconds when they change, and brought back when Clatter opens with empty banks (after a reload or a code edit) */
+  const autoSig = useRef('');
+  const autoTick = useRef<() => void>(() => {});
+  autoTick.current = () => {
+    const all = withLive();
+    const n = all.reduce((a, sc) => a + sc.banks.P.length + sc.banks.Q.length, 0);
+    if (!n) return;
+    let sig = '';
+    try { sig = JSON.stringify([all.map((sc) => [sc.name, sc.banks.P.map((i) => i.sourceId), sc.banks.Q.map((i) => i.sourceId)]), Object.entries(settings).map(([k, [v]]) => [k, v])]); } catch { return; }
+    if (sig === autoSig.current) return;
+    autoSig.current = sig;
+    void writeSession(AUTOSAVE, true);
+  };
+  const autoLoaded = useRef(false);
+  useEffect(() => {
+    void restoreCaptures();
+    const id = window.setInterval(() => autoTick.current(), 4000);
+    (async () => {
+      if (autoLoaded.current) return;
+      autoLoaded.current = true;
+      if (banks.P.length || banks.Q.length) return;
+      try { if ((await store.listClatter()).some((x) => x.name === AUTOSAVE)) await loadSession(AUTOSAVE, true); } catch { /* nothing saved */ }
+    })();
+    return () => { window.clearInterval(id); autoTick.current(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   const deleteSession = async (name: string) => {
     if (!window.confirm(`Delete the session "${name}"? The library is not touched.`)) return;
     await store.deleteClatter(name);

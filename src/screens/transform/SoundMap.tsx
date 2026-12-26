@@ -15,6 +15,7 @@ import { analysisFailures, ensureAnalysed, retryFailed } from '../../lib/soundma
 import { noisiness } from '../../lib/soundmap/features';
 import { FIT_MIN, layoutInfo, updateLayout } from '../../lib/soundmap/layout';
 import { MapCanvas } from './MapCanvas';
+import { restoreCaptures } from '../../lib/soundmap/persist';
 import type { ColorBy } from './MapCanvas';
 
 type SortKey = 'new' | 'bright' | 'noisy' | 'loud' | 'attack' | 'dur';
@@ -61,6 +62,9 @@ const describe = (c: Capture) => {
 export function SoundMapView() {
   const setView = useApp((s) => s.setView);
   const captures = useCaptures((s) => s.captures);
+  const status = useCaptures((s) => s.status);
+  // the captures of earlier sessions come back (rendered again from their settings)
+  useEffect(() => { void restoreCaptures(); }, []);
   const toggleKeep = useCaptures((s) => s.toggleKeep);
   const [playing, setPlaying] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
@@ -78,7 +82,7 @@ export function SoundMapView() {
   const [hovered, setHovered] = useState<Capture | null>(null);
   const [, setLayoutTick] = useState(0);
   // newly analysed sounds go onto the map (into the existing layout, without moving the others)
-  useEffect(() => { void updateLayout().then(() => setLayoutTick((t) => t + 1)); }, [analysed]);
+  useEffect(() => { void updateLayout().then(() => setLayoutTick((t) => t + 1)); }, [analysed, status]);
   const rearrange = () => { void updateLayout(true).then(() => setLayoutTick((t) => t + 1)); };
   const lay = layoutInfo();
 
@@ -175,6 +179,7 @@ export function SoundMapView() {
 
   const main = (
     <>
+      {status && <div style={{ fontSize: 13 }}>{status}</div>}
       {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
       <Panel
         title="Map"

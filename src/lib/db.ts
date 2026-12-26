@@ -16,13 +16,19 @@ interface UnpointDB extends DBSchema {
   clatter: { key: string; value: unknown };
   /** audio files a Clatter session uses that are not in the library, by id */
   clatterfiles: { key: string; value: Blob };
+  /** sound-map captures: settings, measurements, position (the audio is rendered again from the settings on load) */
+  capmeta: { key: string; value: { id: string } & Record<string, unknown> };
+  /** the source sounds the captures were rendered from, by a key made from the audio */
+  capsrc: { key: string; value: { sr: number; ch: Float32Array[] } };
+  /** sound-map state: layout, families */
+  soundmap: { key: string; value: unknown };
 }
 
 let dbp: Promise<IDBPDatabase<UnpointDB>> | null = null;
 
 function db() {
   if (!dbp) {
-    dbp = openDB<UnpointDB>('unpoint', 3, {
+    dbp = openDB<UnpointDB>('unpoint', 4, {
       upgrade(d, old) {
         if (old < 1) {
           d.createObjectStore('session');
@@ -37,6 +43,11 @@ function db() {
         if (old < 3) {
           d.createObjectStore('clatter');
           d.createObjectStore('clatterfiles');
+        }
+        if (old < 4) {
+          d.createObjectStore('capmeta', { keyPath: 'id' });
+          d.createObjectStore('capsrc');
+          d.createObjectStore('soundmap');
         }
       },
     });
@@ -142,6 +153,14 @@ export const store = {
   async loadClatterFile(id: string) {
     return (await db()).get('clatterfiles', id);
   },
+  async allCaptures() { return (await db()).getAll('capmeta'); },
+  async putCapture(v: { id: string } & Record<string, unknown>) { await (await db()).put('capmeta', v); },
+  async deleteCapture(id: string) { await (await db()).delete('capmeta', id); },
+  async hasCapSrc(k: string) { return (await (await db()).getKey('capsrc', k)) !== undefined; },
+  async putCapSrc(k: string, v: { sr: number; ch: Float32Array[] }) { await (await db()).put('capsrc', v, k); },
+  async getCapSrc(k: string) { return (await db()).get('capsrc', k); },
+  async getSoundmap(k: string) { return (await db()).get('soundmap', k); },
+  async putSoundmap(k: string, v: unknown) { await (await db()).put('soundmap', v, k); },
   async loadPeaks(id: string) {
     return (await db()).get('peaks', id);
   },

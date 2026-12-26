@@ -7,6 +7,7 @@
 import { useCaptures } from '../../state/captures';
 import type { Capture } from '../../state/captures';
 import type { MapReply, MapRequest } from './map.worker';
+import { store } from '../db';
 
 export const FIT_MIN = 15;
 const SEED = 1234;
@@ -50,7 +51,23 @@ let busy = false;
 let again = false;
 let againRe = false;
 let lastError = '';
+/** the sounds the UMAP model was fitted on; after a reload the model is fitted again on the same sounds, with the same seed, so it is the same model and nothing moves */
+let fitIds: string[] = [];
+let modelReady = false;
 export const layoutInfo = () => ({ mode, error: lastError });
+
+let restored: Promise<void> | null = null;
+/** the saved layout, read once before the first update */
+function restore(): Promise<void> {
+  if (!restored) restored = (async () => {
+    try {
+      const l = (await store.getSoundmap('layout')) as { mode: typeof mode; bounds: typeof bounds; fitIds: string[] } | undefined;
+      if (l && l.mode) { mode = l.mode; bounds = l.bounds; fitIds = l.fitIds ?? []; modelReady = false; }
+    } catch { /* nothing saved */ }
+  })();
+  return restored;
+}
+const persist = () => { void store.putSoundmap('layout', { mode, bounds, fitIds }).catch(() => { /* not kept */ }); };
 
 const norm = (p: number[]) => ({
   x: Math.max(0, Math.min(1, (p[0] - bounds.x0) / Math.max(1e-9, bounds.x1 - bounds.x0))),
@@ -75,24 +92,39 @@ export async function updateLayout(rearrange = false): Promise<void> {
   if (busy) { again = true; againRe = againRe || rearrange; return; }
   busy = true;
   try {
+    await restore();
     const ready = useCaptures.getState().captures.filter((c) => c.features);
     if (!ready.length) { mode = 'none'; return; }
-    if (ready.length < FIT_MIN) {
+    // while the saved sounds are being restored nothing is laid out (their positions are already saved)
+    if (useCaptures.getState().status) return;
+    if (ready.length < FIT_MIN && mode !== 'umap') {
       // too few for UMAP: brightness across, noisiness up, all redrawn
       mode = 'simple';
       const ps = ready.map((c) => [c.features!.bright_log, c.features!.noisy_db]);
       setBounds(ps);
       save(ready, ps);
+      persist();
       return;
     }
     if (rearrange || mode !== 'umap') {
       const ps = await ask({ type: 'fit', vectors: ready.map((c) => vectorOf(c.features!)), weights: WEIGHTS, seed: SEED });
       setBounds(ps);
       mode = 'umap';
+      fitIds = ready.map((c) => c.id);
+      modelReady = true;
       save(ready, ps);
+      persist();
     } else {
       const todo = ready.filter((c) => !c.position);
-      if (todo.length) save(todo, await ask({ type: 'place', vectors: todo.map((c) => vectorOf(c.features!)) }));
+      if (todo.length) {
+        if (!modelReady) {
+          // after a reload: the same model again, from the same sounds (those that are still there) and seed; positions are not touched
+          const base = fitIds.map((id) => ready.find((c) => c.id === id)).filter((c): c is Capture => !!c);
+          await ask({ type: 'fit', vectors: (base.length >= FIT_MIN ? base : ready.filter((c) => c.position)).map((c) => vectorOf(c.features!)), weights: WEIGHTS, seed: SEED });
+          modelReady = true;
+        }
+        save(todo, await ask({ type: 'place', vectors: todo.map((c) => vectorOf(c.features!)) }));
+      }
     }
     lastError = '';
   } catch (e) {
