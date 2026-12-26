@@ -22,7 +22,8 @@ const ROLES: PhaseRole[] = ['attack', 'continuation', 'ending'];
 const SHORT: Record<PhaseRole, string> = { attack: 'A', continuation: 'C', ending: 'E' };
 const COLOR: Record<PhaseRole, string> = { attack: '#ff8a5c', continuation: '#7fc8ff', ending: '#b59cff' };
 
-interface Snd { key: number; name: string; buf: AudioBuffer; rms: number; peak: number; role: PhaseRole; srcId?: string }
+/** `raw` is the sound as it came in, so the pool can be trimmed again with another threshold; `fixed` roles (from a csv or set by hand) are not re-analysed */
+interface Snd { key: number; name: string; raw: AudioBuffer; buf: AudioBuffer; rms: number; peak: number; role: PhaseRole; fixed?: boolean; srcId?: string }
 interface Part { slot: PhaseRole; snd: Snd }
 interface Combo { id: number; parts: Part[]; rate: number; kept: boolean; saved?: boolean; buf?: AudioBuffer }
 
@@ -44,6 +45,7 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const [maxPart, setMaxPart] = useState(0);
   const [pitch, setPitch] = useState(0);
   const [match, setMatch] = useState(true);
+  const [trimDb, setTrimDb] = useState(-50);
   const [bits, setBits] = useState<16 | 24 | 32>(24);
   const [playingId, setPlayingId] = useState<number | null>(null);
   const [current, setCurrent] = useState(0);
@@ -74,12 +76,14 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
     for (let i = 0; i < list.length; i++) {
       setLoading(`analysing ${i + 1} / ${list.length}`);
       try {
-        const buf = trimSilence(await decodeBlob(list[i]), -60);
+        const raw = await decodeBlob(list[i]);
+        const buf = trimSilence(raw, trimDb);
         const row = rows.get(list[i].name);
         const num = (k: string) => (row && row[k] !== undefined && row[k] !== '' ? Number(row[k]) : NaN);
         const f = { dur: num('dur_s'), onsetMs: num('onset_ms'), peakPos: num('peak_pos'), tailRatio: num('tail_ratio'), peakDb: num('peak_db') };
-        const role = Object.values(f).every((v) => Number.isFinite(v)) ? roleFrom(f) : roleOf(buf);
-        out.push({ key: nextKey.current++, name: list[i].name.replace(/\.[^.]+$/, ''), buf, ...measure(buf), role });
+        const fromCsv = Object.values(f).every((v) => Number.isFinite(v));
+        const role = fromCsv ? roleFrom(f) : roleOf(buf);
+        out.push({ key: nextKey.current++, name: list[i].name.replace(/\.[^.]+$/, ''), raw, buf, ...measure(buf), role, fixed: fromCsv });
       } catch { bad++; }
     }
     setLoading(null);
@@ -93,15 +97,26 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       const b0 = await getBuffer(ids[i]);
       const s = sounds.find((x) => x.id === ids[i]);
       if (!b0 || !s) continue;
-      const buf = trimSilence(b0, -60);
-      out.push({ key: nextKey.current++, name: s.name, buf, ...measure(buf), role: s.phaseRole ?? roleOf(buf), srcId: s.id });
+      const buf = trimSilence(b0, trimDb);
+      out.push({ key: nextKey.current++, name: s.name, raw: b0, buf, ...measure(buf), role: s.phaseRole ?? roleOf(buf), fixed: !!s.phaseRole, srcId: s.id });
     }
     setLoading(null);
     setPool((p) => [...p, ...out]);
     setMsg({ text: `analysed ${out.length} library sounds` });
   };
   /** shift-click on a pool sound: it moves to the next role, when the analysis got it wrong */
-  const cycleRole = (k: number) => setPool((p) => p.map((s) => (s.key === k ? { ...s, role: ROLES[(ROLES.indexOf(s.role) + 1) % 3] } : s)));
+  const cycleRole = (k: number) => setPool((p) => p.map((s) => (s.key === k ? { ...s, role: ROLES[(ROLES.indexOf(s.role) + 1) % 3], fixed: true } : s)));
+  /** trims every sound again from its original, cutting both ends quieter than `trimDb` below its own peak; roles are measured again on the trimmed sound (except fixed ones) and the phrases re-render */
+  const trimPool = () => {
+    stop();
+    const before = pool.reduce((a, s) => a + s.buf.duration, 0);
+    const next = pool.map((s) => { const buf = trimSilence(s.raw, trimDb); return { ...s, buf, ...measure(buf), role: s.fixed ? s.role : roleOf(buf) }; });
+    const byKey = new Map(next.map((s) => [s.key, s]));
+    setPool(next);
+    setCombos((cs) => cs.map((c) => ({ ...c, buf: undefined, parts: c.parts.map((p) => ({ ...p, snd: byKey.get(p.snd.key) ?? p.snd })) })));
+    const after = next.reduce((a, s) => a + s.buf.duration, 0);
+    setMsg({ text: `trimmed the pool: ${before.toFixed(1)} s → ${after.toFixed(1)} s of sound` });
+  };
 
   // ---------- rolling ----------
   const choose = (slot: PhaseRole, used: Set<Snd>): Snd | null => {
@@ -335,7 +350,11 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
 
       {pool.length > 0 && (
         <Panel title={`Pool · ${pool.length} sounds`} aside={<span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span className="label">{ROLES.map((r, i) => `${counts[i]} ${r}`).join(' · ')}</span><Button small onClick={() => { stop(); setPool([]); setCombos([]); }}>Clear</Button></span>}>
-          <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>click a sound to hear it · shift-click to move it to the next role if the analysis got it wrong</span>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Slider label="Trim: silence is quieter than" value={trimDb} min={-90} max={-12} step={1} format={(v) => `${v} dB below the peak`} onChange={setTrimDb} />
+            <Button small onClick={trimPool} title="cuts the silent start and end off every sound in the pool (the files are not changed). Raise the threshold (towards −20) if a tail of quiet noise stays">✂ Trim the pool</Button>
+          </div>
+          <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>new sounds are trimmed with this threshold as they come in · click a sound to hear it · shift-click to move it to the next role if the analysis got it wrong</span>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
             {ROLES.map((r) => (
               <div key={r} style={{ maxHeight: 120, overflow: 'auto', fontSize: 12, lineHeight: 1.7 }}>
