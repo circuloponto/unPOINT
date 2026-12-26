@@ -55,6 +55,11 @@ let lastError = '';
 let fitIds: string[] = [];
 let modelReady = false;
 export const layoutInfo = () => ({ mode, error: lastError });
+/** an empty map: the next sounds start a new layout */
+export function resetLayout() {
+  mode = 'none'; bounds = { x0: 0, x1: 1, y0: 0, y1: 1 }; fitIds = []; modelReady = false; lastError = '';
+  persist();
+}
 
 let restored: Promise<void> | null = null;
 /** the saved layout, read once before the first update */

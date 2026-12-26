@@ -21,13 +21,15 @@ interface CapRec {
 const srcKeys = new WeakMap<AudioBuffer, string>();
 async function srcKeyOf(b: AudioBuffer, sourceId: string): Promise<string> {
   let k = srcKeys.get(b);
-  if (k) return k;
-  const d = b.getChannelData(0);
-  let h = 0;
-  const step = Math.max(1, Math.floor(d.length / 512));
-  for (let i = 0; i < d.length; i += step) h = (Math.imul(h, 31) + Math.round(d[i] * 1e6)) | 0;
-  k = `${sourceId}|${b.length}|${b.sampleRate}|${h}`;
-  srcKeys.set(b, k);
+  if (!k) {
+    const d = b.getChannelData(0);
+    let h = 0;
+    const step = Math.max(1, Math.floor(d.length / 512));
+    for (let i = 0; i < d.length; i += step) h = (Math.imul(h, 31) + Math.round(d[i] * 1e6)) | 0;
+    k = `${sourceId}|${b.length}|${b.sampleRate}|${h}`;
+    srcKeys.set(b, k);
+  }
+  // checked every time: the stored sources can be cleared (clear map)
   if (!(await store.hasCapSrc(k))) await store.putCapSrc(k, { sr: b.sampleRate, ch: Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c).slice()) });
   return k;
 }

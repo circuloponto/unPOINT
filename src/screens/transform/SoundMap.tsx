@@ -13,7 +13,8 @@ import { ScreenFrame } from '../ScreenFrame';
 import { renderPlan, seededIr } from './Clatter';
 import { analysisFailures, ensureAnalysed, retryFailed } from '../../lib/soundmap/analyse';
 import { noisiness } from '../../lib/soundmap/features';
-import { FIT_MIN, layoutInfo, updateLayout } from '../../lib/soundmap/layout';
+import { FIT_MIN, layoutInfo, resetLayout, updateLayout } from '../../lib/soundmap/layout';
+import { store } from '../../lib/db';
 import { MapCanvas } from './MapCanvas';
 import { WanderPanel } from './MapWander';
 import { restoreCaptures, persistInfo } from '../../lib/soundmap/persist';
@@ -191,6 +192,16 @@ export function SoundMapView() {
     <>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
         <Button small onClick={() => { stop(); setView('clatter'); }}>← back to Clatter</Button>
+        <Button small disabled={!captures.length} title="removes every sound from the map, kept ones and families too" onClick={() => {
+          if (!confirm(`Clear the map? All ${captures.length} sounds (${kept} kept) and the families are removed. Export the kept ones first if you want them.`)) return;
+          stop();
+          setSelIds([]);
+          useCaptures.setState({ captures: [], families: [] });
+          resetLayout();
+          // the stored source sounds go too, once the sounds themselves are deleted
+          window.setTimeout(() => { if (!useCaptures.getState().captures.length) void store.clearCapSrc().catch(() => { /* */ }); }, 2000);
+          setMsg({ text: 'the map is empty' });
+        }}>✕ clear map</Button>
         {(() => { const p = persistInfo(); return <span className="label" style={{ color: p.error || p.lost ? 'var(--danger)' : undefined }}>saved on this computer: {p.saved} / {captures.length}{p.restored ? ` · ${p.restored} brought back at load` : ''}{p.lost ? ` · ${p.lost} could not be brought back` : ''}{p.error ? ` · ${p.error}` : ''}</span>; })()}
       </div>
       {status && <div style={{ fontSize: 13 }}>{status}</div>}

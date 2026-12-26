@@ -162,6 +162,7 @@ export const store = {
   async deleteCapture(id: string) { await (await db()).delete('capmeta', id); },
   async hasCapSrc(k: string) { return (await (await db()).getKey('capsrc', k)) !== undefined; },
   async putCapSrc(k: string, v: { sr: number; ch: Float32Array[] }) { await (await db()).put('capsrc', v, k); },
+  async clearCapSrc() { await (await db()).clear('capsrc'); },
   async getCapSrc(k: string) { return (await db()).get('capsrc', k); },
   async getSoundmap(k: string) { return (await db()).get('soundmap', k); },
   async putSoundmap(k: string, v: unknown) { await (await db()).put('soundmap', v, k); },
