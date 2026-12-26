@@ -241,9 +241,9 @@ export function useRecorder(msg: Msg) {
   const [take, setTake] = useState<{ buf: AudioBuffer; events: PerfEvent[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const pl = usePlayer();
-  const onPlay = (c: Capture, moving: boolean, t: number) => {
+  const onPlay = (c: Capture, moving: boolean, t: number, len?: number) => {
     if (!rec) return;
-    events.current.push({ c, moving, t });
+    events.current.push({ c, moving, t, len });
     setCount(events.current.length);
   };
   const start = () => { events.current = []; setCount(0); setTake(null); setRec(true); };

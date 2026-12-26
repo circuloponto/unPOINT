@@ -17,13 +17,15 @@ const DRAG_PX = 40;
 
 const hue = (s: string) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h % 360; };
 
-export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected = [], onSelect, onPlay, recording }: {
+export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected = [], onSelect, onPlay, recording, lit = [] }: {
   captures: Capture[]; colorBy: ColorBy; moving: boolean; onKeep: (c: Capture) => void; onHover?: (c: Capture | null) => void;
   /** shift-click selects (for "more like this" and "bridge") */
   selected?: string[]; onSelect?: (c: Capture) => void;
   /** every sound the map plays, with its start on the audio clock, so a performance can be recorded */
   onPlay?: (c: Capture, moving: boolean, t: number) => void;
   recording?: boolean;
+  /** sounds Wander is playing now: a bright ring */
+  lit?: string[];
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const cv = useRef<HTMLCanvasElement>(null);
@@ -82,6 +84,7 @@ export function MapCanvas({ captures, colorBy, moving, onKeep, onHover, selected
       g.globalAlpha = 1;
       if (d.kept) { g.lineWidth = 2; g.strokeStyle = '#fff'; g.stroke(); }
       if (selected.includes(d.id)) { g.beginPath(); g.setLineDash([3, 3]); g.arc(p.x, p.y, r + 7, 0, Math.PI * 2); g.lineWidth = 2; g.strokeStyle = '#ffd34d'; g.stroke(); g.setLineDash([]); }
+      if (lit.includes(d.id)) { g.beginPath(); g.arc(p.x, p.y, r + 5, 0, Math.PI * 2); g.lineWidth = 3; g.strokeStyle = '#3ddc84'; g.stroke(); }
       if (hover === d.id) { g.beginPath(); g.arc(p.x, p.y, r + 4, 0, Math.PI * 2); g.lineWidth = 1; g.strokeStyle = '#fff'; g.stroke(); }
     }
   });

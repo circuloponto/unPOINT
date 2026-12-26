@@ -15,6 +15,7 @@ import { analysisFailures, ensureAnalysed, retryFailed } from '../../lib/soundma
 import { noisiness } from '../../lib/soundmap/features';
 import { FIT_MIN, layoutInfo, updateLayout } from '../../lib/soundmap/layout';
 import { MapCanvas } from './MapCanvas';
+import { WanderPanel } from './MapWander';
 import { restoreCaptures, persistInfo } from '../../lib/soundmap/persist';
 import type { ColorBy } from './MapCanvas';
 import { FamiliesPanel, SelectionPanel, TagEditor, exportKept, useRecorder } from './SoundMapPanels';
@@ -93,6 +94,7 @@ export function SoundMapView() {
   const selected = selIds.map((id) => captures.find((c) => c.id === id)).filter((c): c is Capture => !!c);
   const select = (c: Capture) => setSelIds((s) => (s.includes(c.id) ? s.filter((x) => x !== c.id) : [...s, c.id].slice(-2)));
   const recorder = useRecorder((m) => setMsg(m));
+  const [lit, setLit] = useState<string[]>([]);
 
   /** a sequence playing through the list: stopping, or playing anything else, ends it */
   const seq = useRef(0);
@@ -208,8 +210,9 @@ export function SoundMapView() {
           {recorder.controls}
           <span className="label" style={{ flex: 1, textAlign: 'right', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{hovered ? `${hovered.sourceName} · ${describe(hovered)}` : 'hover plays · click keeps ♥ · drag through to play what you pass · size = duration'}</span>
         </div>
-        <MapCanvas captures={captures} colorBy={colorBy} moving={hearMoving} onKeep={(c) => toggleKeep(c.id)} onHover={setHovered} selected={selIds} onSelect={select} onPlay={recorder.onPlay} recording={recorder.rec} />
+        <MapCanvas captures={captures} colorBy={colorBy} moving={hearMoving} onKeep={(c) => toggleKeep(c.id)} onHover={setHovered} selected={selIds} onSelect={select} onPlay={recorder.onPlay} recording={recorder.rec} lit={lit} />
       </Panel>
+      <WanderPanel captures={captures} moving={hearMoving} onPlay={recorder.onPlay} onLit={setLit} />
       <SelectionPanel selected={selected} clear={() => setSelIds([])} moving={hearMoving} msg={(m) => setMsg(m)} />
       <FamiliesPanel moving={hearMoving} selected={selected} msg={(m) => setMsg(m)} />
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>

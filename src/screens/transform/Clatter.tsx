@@ -2477,7 +2477,7 @@ export function ClatterView() {
           </Panel>
           <Panel title="Capture for the sound map" aside={<span className="label">{capCount} in the map</span>}>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Every sound is drawn from a seed with the settings above and rendered offline twice: with its effects but without trajectory or reverb (what the map will analyse), and as Clatter plays it. Generate renders without playing; "capture what I play" keeps the sounds as you clatter.</span>
-            <Slider label="Sounds to generate" value={genN} min={1} max={200} step={1} onChange={setGenN} />
+            <Slider label="Sounds to generate" value={genN} min={1} max={1000} step={1} onChange={setGenN} />
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <Button primary disabled={!!genBusy} onClick={() => void generate()}>{genBusy ?? `⚄ Generate ${genN}`}</Button>
               {genBusy && <Button small onClick={() => { genStop.current = true; }}>stop</Button>}

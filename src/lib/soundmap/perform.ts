@@ -1,15 +1,17 @@
 /** A performance on the map, rendered offline exactly as it was heard: the same fades and the same voice limit (the oldest voice fades out when a fifth starts). */
 import type { Capture } from '../../state/captures';
 
-export interface PerfEvent { t: number; c: Capture; moving: boolean }
+/** `len`: the sound was cut there (seconds), with a short fade, as Wander does */
+export interface PerfEvent { t: number; c: Capture; moving: boolean; len?: number }
 export const MAX_VOICES = 4;
 
 export async function renderPerformance(events: PerfEvent[]): Promise<AudioBuffer> {
   if (!events.length) throw new Error('nothing was played');
-  const t0 = events[0].t;
-  const ev = events.map((e) => ({ ...e, t: e.t - t0 + 0.02, buf: e.moving ? e.c.bufferMoving : e.c.buffer }));
+  const sorted = [...events].sort((a, b) => a.t - b.t);
+  const t0 = sorted[0].t;
+  const ev = sorted.map((e) => ({ ...e, t: e.t - t0 + 0.02, buf: e.moving ? e.c.bufferMoving : e.c.buffer }));
   const sr = ev[0].buf.sampleRate;
-  const ends = ev.map((e) => e.t + e.buf.duration);
+  const ends = ev.map((e) => e.t + (e.len && e.len < e.buf.duration ? e.len : e.buf.duration));
   const cut = ev.map(() => Infinity);
   const active: number[] = [];
   ev.forEach((e, i) => {
@@ -27,7 +29,9 @@ export async function renderPerformance(events: PerfEvent[]): Promise<AudioBuffe
     g.gain.linearRampToValueAtTime(1, e.t + 0.005);
     s.connect(g).connect(oc.destination);
     s.start(e.t);
-    if (Number.isFinite(cut[i])) { g.gain.setTargetAtTime(0, cut[i], 0.012); s.stop(cut[i] + 0.08); }
+    const cutLen = e.len && e.len < e.buf.duration && !(cut[i] < e.t + e.len);
+    if (cutLen) { g.gain.setValueAtTime(1, Math.max(e.t + 0.02, e.t + e.len! - 0.15)); g.gain.linearRampToValueAtTime(0, e.t + e.len!); s.stop(e.t + e.len! + 0.01); }
+    if (!cutLen && Number.isFinite(cut[i])) { g.gain.setTargetAtTime(0, cut[i], 0.012); s.stop(cut[i] + 0.08); }
   });
   const out = await oc.startRendering();
   let pk = 0;

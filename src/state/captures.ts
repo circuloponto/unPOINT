@@ -7,7 +7,7 @@ import { create } from 'zustand';
 import type { CaptureSettings, Plan } from '../screens/transform/Clatter';
 import type { RevP } from '../screens/transform/Clatter';
 
-export const MAX_CAPTURES = 200;
+export const MAX_CAPTURES = 1000;
 /** a capture whose peak is below this (dBFS) is silent and is not kept */
 export const SILENT_DB = -70;
 
