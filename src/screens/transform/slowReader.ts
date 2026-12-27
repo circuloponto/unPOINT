@@ -24,6 +24,9 @@ interface Reading {
   /** how fast the head moved lately (file seconds per second) */
   vel: number;
   rate: number;
+  /** its own slow drift of playback speed: two sines (Hz, phase) */
+  wf: [number, number, number, number];
+  start: number;
   next: number;
   lastT: number;
   input: GainNode;
@@ -58,6 +61,8 @@ export class SlowReader {
       onCross: (c: Crossing) => void;
       /** the share of readings that drop in pitch, 0..100 */
       dropPct: () => number;
+      /** how far the playback speed wanders, in cents (0 = steady) */
+      wander?: () => number;
     },
   ) {}
 
@@ -107,7 +112,7 @@ export class SlowReader {
     pan.connect(dg).connect(dry);
     pan.connect(send).connect(wet);
     this.list.push({
-      id: ++this.n, plan, head: { pos: from, dur: to }, walk: newWalk(from), drop: this.opts.rnd() * 100 < this.opts.dropPct(), vel: this.opts.speed(), rate: 1, next: when, lastT: when,
+      id: ++this.n, plan, head: { pos: from, dur: to }, walk: newWalk(from), drop: this.opts.rnd() * 100 < this.opts.dropPct(), vel: this.opts.speed(), rate: 1, wf: [0.05 + this.opts.rnd() * 0.2, 0.3 + this.opts.rnd() * 0.7, this.opts.rnd() * 6.283, this.opts.rnd() * 6.283], start: when, next: when, lastT: when,
       input, env, pan, nodes: [input, env, pan, dg, send, ...chain.flatMap((f) => f.nodes)], oscs: chain.flatMap((f) => f.osc),
       fade, fadingOut: false, panNext: when + 4 + 16 * this.opts.rnd(), onEnd,
     });
@@ -192,7 +197,11 @@ export class SlowReader {
   private grain(r: Reading, t: number) {
     const ctx = this.ctx;
     // a dropping reading plays as fast as it moves, so its pitch falls with the speed (and further while it slows and waits)
-    const rate = r.drop ? Math.max(0.02, Math.min(1, r.vel)) : r.rate;
+    const base = r.drop ? Math.max(0.02, Math.min(1, r.vel)) : r.rate;
+    // the playback speed wanders a little, slowly, around where it is
+    const depth = this.opts.wander?.() ?? 0;
+    const u = t - r.start;
+    const rate = depth > 0 ? base * Math.pow(2, (depth * (0.7 * Math.sin(6.283 * r.wf[0] * u + r.wf[2]) + 0.3 * Math.sin(6.283 * r.wf[1] * u + r.wf[3]))) / 1200) : base;
     const span = GRAIN * rate;
     const s = ctx.createBufferSource();
     s.buffer = r.plan.item.buf;
