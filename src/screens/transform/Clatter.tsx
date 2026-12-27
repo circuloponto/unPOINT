@@ -29,7 +29,7 @@ import { MetaMeters } from './MetaMeters';
 import { WeatherLine } from './WeatherLine';
 import { makeNoise } from '../../dsp/noise';
 import type { Noise } from '../../dsp/noise';
-import { WEATHER, addWeather, hush, weatherAt } from '../../lib/weather';
+import { CURRENT_SPEED, WEATHER, addWeather, currentPath, hush, weatherAt } from '../../lib/weather';
 import type { WeatherKind } from '../../lib/weather';
 import { SlowReader } from './slowReader';
 import { CROSS_DEFAULT, SPEED_DEFAULT, WAIT_NEVER, mergePoints, sliderOf, speedOf } from '../../lib/reader';
@@ -63,7 +63,7 @@ export function withSeed<T>(seed: number, fn: () => T): T {
   try { return fn(); } finally { R = prev; }
 }
 
-type Traj = 'LR' | 'RL' | 'swing' | 'circle' | 'walk' | 'fixed' | 'approach' | 'recede' | 'diagIn1' | 'diagIn2' | 'diagOut1' | 'diagOut2' | 'passClose' | 'spiralIn' | 'spiralOut' | 'zigIn' | 'weave' | 'orbitDepth' | 'journey';
+type Traj = 'LR' | 'RL' | 'swing' | 'circle' | 'walk' | 'fixed' | 'approach' | 'recede' | 'diagIn1' | 'diagIn2' | 'diagOut1' | 'diagOut2' | 'passClose' | 'spiralIn' | 'spiralOut' | 'zigIn' | 'weave' | 'orbitDepth' | 'journey' | 'current';
 const TRAJ: [Traj, string][] = [
   ['LR', 'left → right'], ['RL', 'right → left'], ['swing', 'swing back and forth'], ['circle', 'circling (2 turns)'], ['walk', 'random walk'], ['fixed', 'fixed random position'],
   ['approach', 'far → near, straight on'], ['recede', 'near → far, straight away'],
@@ -71,6 +71,7 @@ const TRAJ: [Traj, string][] = [
   ['passClose', 'passes close: far, near, far'], ['spiralIn', 'spiral inwards, far → near'], ['spiralOut', 'spiral outwards, near → far'],
   ['zigIn', 'zigzag approach'], ['weave', 'zigzag retreat'], ['orbitDepth', 'orbit, front to back'],
   ['journey', 'journey: dry attack near, then away to the far field with tremolo and Doppler'],
+  ['current', 'carried by a shared current: sounds at the same moment drift together'],
 ];
 /** `sourceId` is the library sound id when the sound came from the library, otherwise a stable id made from the file */
 /** set for vocal gestures: the IPA symbol, category and roles travel with every event, and `ok` says whether the rights allow handing the sound to someone else */
@@ -1301,8 +1302,16 @@ function trajectory(kind: Traj, n: number): Float32Array {
   return o;
 }
 
+/** where a 'current' path is read: the shared noise, the current's time at the start, how far it moves while the sound lasts, and the sound's lane */
+interface CurrentAt { n: Noise; t: number; sweep: number; lane: number }
+
 /** a path in the horizontal plane: x is the side (-1 left to 1 right), u the distance (0 near, 1 far) */
-function route(kind: Traj, n: number): { x: Float32Array; u: Float32Array } {
+function route(kind: Traj, n: number, cur?: CurrentAt): { x: Float32Array; u: Float32Array } {
+  if (kind === 'current') {
+    // without a shared current (a variation of a sound), a current of its own, seeded from the sound's random draws
+    const c = cur ?? { n: makeNoise(1 + Math.floor(R() * 2 ** 30)), t: R() * 100, sweep: 0.5, lane: 0 };
+    return currentPath(c.n, c.t, c.sweep, c.lane, n);
+  }
   if (kind === 'LR' || kind === 'RL' || kind === 'swing' || kind === 'circle' || kind === 'walk' || kind === 'fixed') return { x: trajectory(kind, n), u: new Float32Array(n).fill(0.3) };
   const x = new Float32Array(n);
   const u = new Float32Array(n);
@@ -1535,6 +1544,8 @@ export function ClatterView() {
     if (wNoise.current?.seed !== seed) wNoise.current = { seed, n: makeNoise(seed) };
     return wNoise.current.n;
   };
+  /** the shared current: read from the weather's noise, on its own clock (real time), whether the weather is on or not */
+  const currentAt = (dur: number, lane: number): CurrentAt => ({ n: noiseOf(L.current.weatherSeed), t: (performance.now() / 1000) * CURRENT_SPEED, sweep: Math.max(0, dur) * CURRENT_SPEED, lane });
   /** the weather's energy over the last 30 s, for the line in the panel */
   const wLog = useRef<{ at: number; e: number }[]>([]);
   const formStop = useRef<(() => void) | null>(null);
@@ -1700,7 +1711,7 @@ export function ClatterView() {
     const dur = span / rateX;
     const kinds = TRAJ.map((t) => t[0]).filter((k) => l.trajOn[k] !== false);
     const kind: Traj = l.formJourney > 0 && l.trajOn.journey !== false && R() < l.formJourney ? 'journey' : kinds.length ? kinds[Math.floor(R() * kinds.length)] : 'fixed';
-    const rt = route(kind, 128);
+    const rt = route(kind, 128, kind === 'current' ? currentAt(dur, R() * 0.6 * (1 - l.together / 100)) : undefined);
     const curve = rt.x;
     for (let i = 0; i < curve.length; i++) curve[i] *= l.width / 100;
     const wet = (l.revMin + R() * Math.max(0, l.revMax - l.revMin)) / 100;
@@ -1894,7 +1905,7 @@ export function ClatterView() {
             const tot2 = pp.item.buf.duration;
             const span = pp.sliced ? Math.min(tot2, pp.span * rf(1, 0.08)) : tot2;
             const off = pp.sliced ? Math.max(0, Math.min(tot2 - span, pp.off + rf(0, 0.03) * span)) : 0;
-            const rt = route(pp.kind, 128);
+            const rt = route(pp.kind, 128, pp.kind === 'current' ? currentAt(span / p.rate, R() * 0.6 * (1 - l.together / 100)) : undefined);
             const curve = rt.x;
             for (let i = 0; i < curve.length; i++) curve[i] *= l.width / 100;
             plan = { ...p, off, span, dur: span / p.rate, sliced: pp.sliced, level: pp.level * rf(1, 0.1), tamed: pp.tamed, kind: pp.kind, curve, dist: rt.u, bal: pp.bal, noise: pp.noise, wet: Math.max(0, Math.min(1, pp.wet + rr2(-0.05, 0.05))), fadeIn: pp.fadeIn, fadeOut: pp.fadeOut };
@@ -2329,11 +2340,17 @@ export function ClatterView() {
     setMsg({ text: `preset "${name}" stored` });
   };
   /** bind: the preset becomes this scene's own (not when a scene switch recalls it) */
+  /** settings saved before a feature existed leave it off: Weather, and the 'current' path */
+  const fromBefore = (s: Record<string, unknown>) => {
+    if (!('weather' in s)) setWeather('off');
+    const tj = s.trajOn as Record<string, boolean> | undefined;
+    if (tj && typeof tj === 'object' && !('current' in tj)) setTrajOn((c) => ({ ...c, current: false }));
+  };
   const loadPreset = (name: string, bind = true) => {
     const p = presets.find((x) => x.name === name);
     if (!p) return;
     for (const [k, v] of Object.entries(p.s)) if (k in settings && v !== undefined) settings[k][1](v as never);
-    if (!('weather' in p.s)) setWeather('off');
+    fromBefore(p.s);
     setPresetName(name);
     if (bind) patchScene({ preset: name });
     setMsg({ text: `preset "${name}" loaded` });
@@ -2501,7 +2518,7 @@ export function ClatterView() {
         out.push({ name: sc.name, preset: sc.preset ?? '', banks: bk });
       }
       for (const [k, v] of Object.entries(rec.s ?? {})) if (k in settings && v !== undefined) settings[k][1](v as never);
-      if (!('weather' in (rec.s ?? {}))) setWeather('off');
+      fromBefore(rec.s ?? {});
       const idx = Math.min(Math.max(0, rec.idx ?? 0), out.length - 1);
       setScenes(out);
       setSceneIdx(idx);

@@ -46,3 +46,20 @@ export function hush(n: Noise, kind: WeatherOn, t: number, together: number): nu
   const v = Math.min(1, Math.max(0, (weatherAt(n, kind, t, 0, together) - 0.15) / 0.2));
   return 1 - WEATHER[kind].hush * (1 - v * v * (3 - 2 * v));
 }
+
+/** the shared current's own clock: noise steps per second (it runs whether the weather is on or not) */
+export const CURRENT_SPEED = 0.3;
+
+/** a path carried by the shared current. startT: current time when the sound begins; sweep: how much current time
+ *  passes while it sounds; lane: a small offset per sound, so neighbors move alike but not identically.
+ *  x is the side (-1..1), u the distance (0 near, 1 far), as in Clatter's other paths */
+export function currentPath(n: Noise, startT: number, sweep: number, lane: number, len: number): { x: Float32Array; u: Float32Array } {
+  const x = new Float32Array(len);
+  const u = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    const t = startT + (sweep * i) / Math.max(1, len - 1);
+    x[i] = Math.max(-1, Math.min(1, n.layered(t, 200.37 + lane, 2) * 2.6));
+    u[i] = n.unit(t, 300.37 + lane, 2);
+  }
+  return { x, u };
+}
