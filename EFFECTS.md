@@ -205,6 +205,7 @@ These work on a phase-vocoder analysis of the sound and resynthesise it. Most ar
 | Upper-band blur | Time-blur only the upper channels | CDP CALTRAIN |
 | Average | Average energy across neighbouring channels | CDP BLUR AVRG |
 | Spectral chorus | Random variation of channel amplitudes or frequencies | CDP BLUR CHORUS |
+| Spectral clouds | Soft patches of silence drift across time and frequency together (2D Perlin noise), so whole registers appear and vanish | unPOINT |
 | Drunk, shuffle, weave | Walk randomly through analysis windows; shuffle them by a scheme; weave among them in a pattern | CDP BLUR |
 | Scatter, spread, noise | Thin the spectrum randomly; spread peaks; add noise to the spectrum | CDP BLUR |
 | Suppress | Remove the most prominent channels or partials in a band | CDP BLUR SUPPRESS, SUPPRESS PARTIALS |

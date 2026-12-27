@@ -2,6 +2,7 @@ import type { Audio, Channels, ModuleDef, NumParam, PaletteTab, SelParam, SoundP
 import { clamp, rng } from './util';
 import { analysePV, emptyFrames, envelopeOf, remap, synthPV } from './stft';
 import type { PV } from './stft';
+import { makeNoise } from './noise';
 
 const num = (v: Values, k: string) => v[k] as number;
 const str = (v: Values, k: string) => v[k] as string;
@@ -659,7 +660,58 @@ const envFollow: ModuleDef = {
   },
 };
 
+const clouds = mk(
+  'spec-clouds', 'spectral', 'Spectral clouds', 'regions of the spectrum open and close',
+  'Soft patches of silence drift through the sound, across time and frequency together. Neighboring frequencies move as one, so whole registers appear and vanish. Slow speeds uncover the sound gradually; fast ones break it into flickering fragments.',
+  [
+    P('depth', 'Depth', 0, 60, 1, 36, (v) => `${v} dB`),
+    P('speed', 'Speed', 0.02, 12, 0.02, 0.5, (v) => `${v.toFixed(2)} /s`),
+    P('cloud', 'Cloud height', 0.2, 6, 0.1, 1.2, (v) => `${v.toFixed(1)} oct`),
+    P('cover', 'Cover', 0, 100, 1, 50, pct),
+    P('rise', 'Rise or fall', -4, 4, 0.1, 0, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} oct/s`),
+    P('seed', 'Seed', 1, 999, 1, 7),
+    SIZE,
+  ],
+  (v) => [`${num(v, 'depth')} dB`, `${num(v, 'speed').toFixed(2)} /s`],
+  // both channels read the same clouds, so the stereo image holds
+  (a, v) => run(a, v, (pv) => {
+    const n = makeNoise(num(v, 'seed') * 131);
+    const K = pv.N / 2 + 1;
+    const BANDS = 64;
+    const top = Math.log2(pv.sr / 2 / 30);
+    const g = new Float32Array(BANDS + 1);
+    const pos = Float32Array.from({ length: K }, (_, k) => clamp((Math.log2(Math.max(30, k * binHz(pv)) / 30) / top) * BANDS, 0, BANDS - 1e-3));
+    const shift = (num(v, 'cover') / 100 - 0.5) * 1.4;
+    const depth = num(v, 'depth');
+    const speed = num(v, 'speed');
+    const height = num(v, 'cloud');
+    const rise = num(v, 'rise');
+    const mag = pv.mag.map((m, t) => {
+      const sec = (t * pv.hop) / pv.sr;
+      for (let b = 0; b <= BANDS; b++) {
+        const oct = (b / BANDS) * top - rise * sec;
+        const open = clamp(n.unit(sec * speed, 100.37 + oct / height, 3) - shift, 0, 1);
+        const sm = open * open * (3 - 2 * open);
+        g[b] = Math.pow(10, (-(1 - sm) * depth) / 20);
+      }
+      const o = new Float32Array(K);
+      let e0 = 0;
+      let e1 = 0;
+      for (let k = 0; k < K; k++) {
+        const b = Math.floor(pos[k]);
+        o[k] = m[k] * (g[b] + (g[b + 1] - g[b]) * (pos[k] - b));
+        e0 += m[k] * m[k];
+        e1 += o[k] * o[k];
+      }
+      // give part of the lost level back, so it changes color more than volume
+      const up = e1 > 1e-12 ? Math.min(4, Math.pow(e0 / e1, 0.35)) : 1;
+      for (let k = 0; k < K; k++) o[k] *= up;
+      return o;
+    });
+    return withFrames(pv, mag, pv.fr);
+  }),
+);
 export const SPECTRAL_MODULES: ModuleDef[] = [
-  blur, freeze, accumulate, warp, invert, fold, peaks, specGate, winShuffle, specChorus, scatter, pluck, exaggerate, arpeggiate, specStretch, hpss,
+  blur, freeze, accumulate, warp, invert, fold, peaks, specGate, winShuffle, specChorus, clouds, scatter, pluck, exaggerate, arpeggiate, specStretch, hpss,
   vocoder, combine, morph, interleave, formantTransplant, envFollow, pvPitch,
 ];
