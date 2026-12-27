@@ -36,6 +36,15 @@ function getWorker(): Worker {
   return worker;
 }
 
+/** a mono signal analysed in the worker (`id` must be unique while it waits) */
+export function analyseMono(id: string, x: Float32Array, sr: number): Promise<Features> {
+  return new Promise((ok, fail) => {
+    waiting.set(id, { ok, fail });
+    try { getWorker().postMessage({ id, x, sr }, [x.buffer]); }
+    catch (e) { waiting.delete(id); fail(e instanceof Error ? e : new Error('could not start the analysis worker')); }
+  });
+}
+
 /** the mono mix of a buffer, analysed in the worker */
 export function analyseBuffer(id: string, b: AudioBuffer): Promise<Features> {
   const x = new Float32Array(b.length);

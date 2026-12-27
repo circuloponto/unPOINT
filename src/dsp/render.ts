@@ -30,9 +30,11 @@ export async function renderChain(
   warmth: number,
   onProgress: (fraction: number, label: string) => void,
   signal?: AbortSignal,
+  /** second sources the caller already has (by id): they are not looked up in the library */
+  given?: Record<string, Audio>,
 ): Promise<Audio> {
   // modules that take a second source get its audio handed over up front
-  const extras: Record<string, Audio> = {};
+  const extras: Record<string, Audio> = { ...(given ?? {}) };
   for (const m of chain) {
     if (!m.enabled) continue;
     const def = moduleById(m.moduleId);

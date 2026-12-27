@@ -13,6 +13,7 @@ import { store } from '../../lib/db';
 import { TapRecorder } from '../../audio/tapRecorder';
 import { Button, Panel as BasePanel, Slider, foldAll } from '../../components/ui';
 import { MODULES } from '../../dsp/modules';
+import { renderChain } from '../../dsp/render';
 import type { Audio, ModuleDef, PaletteTab, Values } from '../../dsp/types';
 import { TABS } from './Palette';
 import { save } from '../../lib/exportSounds';
@@ -28,7 +29,6 @@ import type { MetaState } from '../../lib/metastable';
 import { MetaMeters } from './MetaMeters';
 import { WeatherLine } from './WeatherLine';
 import { makeNoise } from '../../dsp/noise';
-import { describe } from '../../lib/soundmap/features';
 import type { Noise } from '../../dsp/noise';
 import { CURRENT_SPEED, WEATHER, addWeather, currentPath, hush, weatherAt } from '../../lib/weather';
 import type { WeatherKind } from '../../lib/weather';
@@ -48,7 +48,7 @@ import { makeZip } from '../../lib/zip';
 import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
 import { captureId, isSilent, useCaptures } from '../../state/captures';
-import { ensureAnalysed } from '../../lib/soundmap/analyse';
+import { analyseMono, ensureAnalysed } from '../../lib/soundmap/analyse';
 import { restoreCaptures } from '../../lib/soundmap/persist';
 
 const AUTOSAVE = '(autosave)';
@@ -1570,16 +1570,16 @@ export function ClatterView() {
     const next = () => {
       const it = brightQ.current.shift();
       if (!it) { brightBusy.current = false; return; }
-      try {
-        const b = it.buf;
-        const n = Math.min(b.length, Math.round(b.sampleRate * 10));
-        const ch = Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c).subarray(0, n));
-        const f = describe(mono(ch), b.sampleRate);
-        bright.current.set(it.sourceId, Number.isFinite(f.bright_log) ? f.bright_log : 0);
-      } catch { bright.current.set(it.sourceId, 0); }
-      window.setTimeout(next, 30);
+      // measured in the analysis worker, one at a time, so playing and the interface never wait for it
+      const b = it.buf;
+      const n = Math.min(b.length, Math.round(b.sampleRate * 10));
+      const x = mono(Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c).subarray(0, n)));
+      analyseMono(`bright:${it.sourceId}:${Math.random()}`, x, b.sampleRate)
+        .then((f) => { bright.current.set(it.sourceId, Number.isFinite(f.bright_log) ? f.bright_log : 0); })
+        .catch(() => { bright.current.set(it.sourceId, 0); })
+        .finally(() => { window.setTimeout(next, 10); });
     };
-    window.setTimeout(next, 30);
+    next();
   };
   /** a bank in a meaningful order for Kinship: by family, then dark to bright (name order until every sound is measured) */
   const ordered = (bank: Item[]) => {
@@ -1812,10 +1812,14 @@ export function ClatterView() {
         const def = pool[Math.floor(R() * pool.length)];
         const vals = randomValues(def, l.modWild / 100, pickSound);
         try {
-          const out = await Promise.race([
-            Promise.resolve(def.process(audio, vals, env)),
-            new Promise<never>((_, rej) => window.setTimeout(() => rej(new Error('too slow')), 6000)),
-          ]);
+          // rendered in a worker, so a slow processor never freezes the app; past 6 s the worker is stopped
+          const ac = new AbortController();
+          const timer = window.setTimeout(() => ac.abort(), 6000);
+          const given = Object.fromEntries(others);
+          let out: Audio;
+          try {
+            out = await renderChain({ ch: audio.ch.map((c) => c.slice()), sr: audio.sr }, [{ uid: 'clatter', moduleId: def.id, params: vals, enabled: true }], env.warmth, () => {}, ac.signal, given);
+          } finally { window.clearTimeout(timer); }
           if (!out.ch.length || !out.ch[0].length) throw new Error('empty');
           audio = out;
           names.push(def.name.replace(/^BEAST · /, ''));
