@@ -26,6 +26,11 @@ import { NEUTRAL, cleanSpec, defaultSpec, densityFactor, shape } from '../../lib
 import { NODES, newMeta, push, step } from '../../lib/metastable';
 import type { MetaState } from '../../lib/metastable';
 import { MetaMeters } from './MetaMeters';
+import { WeatherLine } from './WeatherLine';
+import { makeNoise } from '../../dsp/noise';
+import type { Noise } from '../../dsp/noise';
+import { WEATHER, addWeather, hush, weatherAt } from '../../lib/weather';
+import type { WeatherKind } from '../../lib/weather';
 import { SlowReader } from './slowReader';
 import { CROSS_DEFAULT, SPEED_DEFAULT, WAIT_NEVER, mergePoints, sliderOf, speedOf } from '../../lib/reader';
 import { ReadingLine } from './ReadingLine';
@@ -1414,6 +1419,10 @@ export function ClatterView() {
   /** the share of slow readings that drop in pitch like slowed tape; the others keep the file's own pitch */
   const [dropPct, setDropPct] = useState(0);
   const [speedWander, setSpeedWander] = useState(0);
+  /* Weather: one shared, slowly moving noise behind density, loudness, closeness and length */
+  const [weather, setWeather] = useState<WeatherKind>('off');
+  const [together, setTogether] = useState(70);
+  const [weatherSeed, setWeatherSeed] = useState(() => 1 + Math.floor(Math.random() * 2 ** 30));
   // the three high-level controls: 50 leaves the detailed settings exactly as they are, less narrows them, more widens them
   const [depthOn, setDepthOn] = useState(true);
   const [depth, setDepth] = useState(60);
@@ -1489,7 +1498,7 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander });
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed });
   const fa = useRef<Axes | null>(null);
   /** Metastable: the network, what it hears with, the analyser on the mix, and the readings waiting to be taken */
   const meta = useRef<MetaState | null>(null);
@@ -1519,18 +1528,34 @@ export function ClatterView() {
     return reader.current;
   };
   const baseL = useRef<typeof L.current | null>(null);
+  /** Weather's own clock (noise steps): moves only while Clatter plays, by dt × the character's speed, so changing character never jumps */
+  const wx = useRef({ t: 0 });
+  const wNoise = useRef<{ seed: number; n: Noise } | null>(null);
+  const noiseOf = (seed: number) => {
+    if (wNoise.current?.seed !== seed) wNoise.current = { seed, n: makeNoise(seed) };
+    return wNoise.current.n;
+  };
+  /** the weather's energy over the last 30 s, for the line in the panel */
+  const wLog = useRef<{ at: number; e: number }[]>([]);
   const formStop = useRef<(() => void) | null>(null);
   const formSec = useRef('');
   const [form, setForm] = useState<FormSpec>(defaultSpec);
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander };
+  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed };
   /** the axes in force: the form's, plus in Metastable mode the network's four values on density, register, grain and processing */
   const axesNow = (): Axes | null => {
     const m = meta.current;
-    if (baseL.current?.mode !== 'metastable' || !m) return fa.current;
-    const a = { ...(fa.current ?? NEUTRAL) };
-    (['density', 'register', 'grain', 'processing'] as const).forEach((k, i) => { a[k] = Math.max(0, Math.min(1, a[k] + 0.45 * m.x[i])); });
+    const b = baseL.current;
+    let a: Axes | null = fa.current;
+    const net = b?.mode === 'metastable' && !!m;
+    if (net && m) {
+      const x = { ...(a ?? NEUTRAL) };
+      (['density', 'register', 'grain', 'processing'] as const).forEach((k, i) => { x[k] = Math.max(0, Math.min(1, x[k] + 0.45 * m.x[i])); });
+      a = x;
+    }
+    // Weather on top: in Metastable it leaves the network's four axes alone
+    if (b && b.weather !== 'off') a = addWeather(a, noiseOf(b.weatherSeed), b.weather, wx.current.t, b.together / 100, net);
     return a;
   };
   /** the settings in force, from the base settings and the axes; the one place they are computed, so a re-render keeps the network's influence */
@@ -1539,11 +1564,15 @@ export function ClatterView() {
     if (!b) return;
     const a = axesNow();
     const out = a ? shape(b, a) : b;
-    // the network may not lift a chance the user set to 0 (the form still may, as before)
-    if (b.mode === 'metastable' && meta.current && (b.fxChance === 0 || b.modChance === 0)) {
+    // the network and the weather may not lift a chance the user set to 0 (the form still may, as before)
+    const netOn = b.mode === 'metastable' && !!meta.current;
+    const wOn = b.weather !== 'off';
+    if ((netOn || wOn) && (b.fxChance === 0 || b.modChance === 0 || (wOn && (b.noisePct === 0 || b.intrPct === 0)))) {
       const formOnly = fa.current ? shape(b, fa.current) : b;
       if (b.fxChance === 0) out.fxChance = formOnly.fxChance;
       if (b.modChance === 0) out.modChance = formOnly.modChance;
+      if (wOn && b.noisePct === 0) out.noisePct = formOnly.noisePct;
+      if (wOn && b.intrPct === 0) out.intrPct = formOnly.intrPct;
     }
     L.current = out;
   };
@@ -1798,6 +1827,8 @@ export function ClatterView() {
     for (let i = 0; made < genN && i < genN * 3 && !genStop.current; i++) {
       setGenBusy(`rendering ${made + 1} / ${genN}`);
       const seed = 1 + Math.floor(Math.random() * 2 ** 30);
+      // with weather on, a batch travels through changing weather
+      if (L.current.weather !== 'off') { wx.current.t += 0.35; settle(); }
       let plan = withSeed(seed, () => draw(R()));
       if (!plan) break;
       const l = L.current;
@@ -1972,14 +2003,17 @@ export function ClatterView() {
     void trigger(0.2, undefined, { ...p, kind, curve, dist: rt.u, wet: Math.max(p.wet, 0.3), parent: pp.eid, gen: pp.gen + 1, relation: kin.length ? 'relative' : 'echo' });
   };
 
+  const weatherOn = weather !== 'off';
   // automatic random clattering
   useEffect(() => {
     if (!running) return;
     let alive = true;
     let timer = 0;
     const jit = () => 1 + ((R() * 2 - 1) * loose) / 100 * 0.95;
-    if (mode === 'metastable') {
-      // the network ticks every 20 ms on real elapsed time: it moves the settings, sets the rate through density, and a tip fires a sound at once
+    if (mode === 'metastable' || weatherOn) {
+      // the network (Metastable) and the weather tick every 20 ms on real elapsed time: they move the settings, set the rate through density,
+      // and in Metastable a tip fires a sound at once
+      const isMeta = mode === 'metastable';
       let last = performance.now();
       let accum = 0;
       let thr = jit();
@@ -1989,15 +2023,27 @@ export function ClatterView() {
         const now = performance.now();
         const dt = Math.min(0.5, (now - last) / 1000);
         last = now;
-        if (!meta.current) meta.current = newMeta(() => R());
-        if (!ear.current) ear.current = new Ear();
         const q = L.current;
-        // waiting at an edge raises the tension: up to 20 more over the longest wait (45 s when it is never)
-        const wt = reader.current?.waiting() ?? { n: 0, longest: 0 };
-        const bump = wt.n ? 20 * Math.min(1, wt.longest / (q.maxWait >= WAIT_NEVER ? 45 : Math.max(1, q.maxWait))) : 0;
-        const flips = step(meta.current, dt, { tension: Math.min(100, q.tension + bump) / 100, coupling: q.coupling / 100, germ: q.germ / 100 });
+        let flips: ReturnType<typeof step> = [];
+        const wt = isMeta ? reader.current?.waiting() ?? { n: 0, longest: 0 } : { n: 0, longest: 0 };
+        if (isMeta) {
+          if (!meta.current) meta.current = newMeta(() => R());
+          if (!ear.current) ear.current = new Ear();
+          // waiting at an edge raises the tension: up to 20 more over the longest wait (45 s when it is never)
+          const bump = wt.n ? 20 * Math.min(1, wt.longest / (q.maxWait >= WAIT_NEVER ? 45 : Math.max(1, q.maxWait))) : 0;
+          flips = step(meta.current, dt, { tension: Math.min(100, q.tension + bump) / 100, coupling: q.coupling / 100, germ: q.germ / 100 });
+        }
+        // the weather moves on, and can thin the triggering down to real silence
+        let hs = 1;
+        if (q.weather !== 'off') {
+          wx.current.t += dt * WEATHER[q.weather].speed;
+          const n = noiseOf(q.weatherSeed);
+          hs = hush(n, q.weather, wx.current.t, q.together / 100);
+          wLog.current.push({ at: now, e: weatherAt(n, q.weather, wx.current.t, 0, q.together / 100) });
+          if (now - wLog.current[0].at > 31000) wLog.current = wLog.current.filter((p) => now - p.at <= 30000);
+        }
         settle();
-        accum += dt * rateRef.current * densityFactor(axesNow());
+        accum += dt * rateRef.current * densityFactor(axesNow()) * hs;
         let fired = false;
         for (const f of flips) { tipAt.current[f.node] = now; lastFlip.current = { node: f.node, dir: f.dir, at: now }; tipLog.current.push({ at: now, node: f.node, dir: f.dir }); }
         if (tipLog.current.length && now - tipLog.current[0].at > 30000) tipLog.current = tipLog.current.filter((x) => now - x.at <= 30000);
@@ -2022,7 +2068,7 @@ export function ClatterView() {
     };
     tick();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [running, rate, loose, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [running, rate, loose, mode, weatherOn]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // pausing holds the slow readings where they are; starting again goes on from there
   useEffect(() => { if (running) reader.current?.resume(); else reader.current?.pause(); }, [running]);
@@ -2264,7 +2310,7 @@ export function ClatterView() {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
     trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], outDb: [outDb, setOutDb], cqOn: [cqOn, setCqOn], cqAmt: [cqAmt, setCqAmt], cqMax: [cqMax, setCqMax], cqTilt: [cqTilt, setCqTilt], intrPct: [intrPct, setIntrPct], intrCut: [intrCut, setIntrCut], intrBack: [intrBack, setIntrBack], noiseAmt: [noiseAmt, setNoiseAmt], noiseDb: [noiseDb, setNoiseDb], noiseMix: [noiseMix, setNoiseMix], noiseLo: [noiseLo, setNoiseLo], noiseHi: [noiseHi, setNoiseHi], noiseSpeed: [noiseSpeed, setNoiseSpeed], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
-    mode: [mode, setMode], tension: [tension, setTension], coupling: [coupling, setCoupling], germ: [germ, setGerm], slowOn: [slowOn, setSlowOn], slowChance: [slowChance, setSlowChance], readSpeed: [readSpeed, setReadSpeed], handPts: [handPts, setHandPts], crossSpeed: [crossSpeed, setCrossSpeed], maxWait: [maxWait, setMaxWait], dropPct: [dropPct, setDropPct], speedWander: [speedWander, setSpeedWander], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
+    mode: [mode, setMode], tension: [tension, setTension], coupling: [coupling, setCoupling], germ: [germ, setGerm], slowOn: [slowOn, setSlowOn], slowChance: [slowChance, setSlowChance], readSpeed: [readSpeed, setReadSpeed], handPts: [handPts, setHandPts], crossSpeed: [crossSpeed, setCrossSpeed], maxWait: [maxWait, setMaxWait], dropPct: [dropPct, setDropPct], speedWander: [speedWander, setSpeedWander], weather: [weather, setWeather], together: [together, setTogether], weatherSeed: [weatherSeed, setWeatherSeed], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
     depthOn: [depthOn, setDepthOn], depth: [depth, setDepth], depthFx: [depthFx, setDepthFx], depthDb: [depthDb, setDepthDb], depthRev: [depthRev, setDepthRev],
     bandOn: [bandOn, setBandOn], bandF: [bandF, setBandF], bandW: [bandW, setBandW],
@@ -2287,6 +2333,7 @@ export function ClatterView() {
     const p = presets.find((x) => x.name === name);
     if (!p) return;
     for (const [k, v] of Object.entries(p.s)) if (k in settings && v !== undefined) settings[k][1](v as never);
+    if (!('weather' in p.s)) setWeather('off');
     setPresetName(name);
     if (bind) patchScene({ preset: name });
     setMsg({ text: `preset "${name}" loaded` });
@@ -2298,6 +2345,8 @@ export function ClatterView() {
     const M = Math.random;
     const lin = (lo: number, hi: number, step: number) => Math.round((lo + M() * (hi - lo)) / step) * step;
     const log = (lo: number, hi: number, step: number) => Math.round(lo * Math.pow(hi / lo, M()) / step) * step;
+    // weather: off about half of the time (Together and its seed are kept)
+    setWeather(M() < 0.5 ? 'off' : (['calm', 'restless', 'stormy'] as const)[Math.floor(M() * 3)]);
     const pair = (f: () => number) => { const a = f(), b = f(); return [Math.min(a, b), Math.max(a, b)]; };
     const coin = (p = 0.5) => M() < p;
     /** a set of switches, at least one on */
@@ -2452,6 +2501,7 @@ export function ClatterView() {
         out.push({ name: sc.name, preset: sc.preset ?? '', banks: bk });
       }
       for (const [k, v] of Object.entries(rec.s ?? {})) if (k in settings && v !== undefined) settings[k][1](v as never);
+      if (!('weather' in (rec.s ?? {}))) setWeather('off');
       const idx = Math.min(Math.max(0, rec.idx ?? 0), out.length - 1);
       setScenes(out);
       setSceneIdx(idx);
@@ -2631,6 +2681,20 @@ export function ClatterView() {
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{presets.map((p) => <Button key={p.name} small active={p.name === presetName.trim()} onClick={() => loadPreset(p.name)}>{p.name}</Button>)}</div>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A preset holds the rates, pitch, portions, fades, trajectories, reverb and its EQ, effects, dynamics, Transform processing, depth, band-pass, memory settings and the three master controls. They are kept in this browser; export them to back them up or to move them to another computer.</span>
+          </Panel>
+          <Panel title="Weather" aside={<span style={{ display: 'flex', gap: 6 }}>
+            {(['off', 'calm', 'restless', 'stormy'] as const).map((k) => <Button key={k} small active={weather === k} onClick={() => setWeather(k)}>{k[0].toUpperCase() + k.slice(1)}</Button>)}
+          </span>}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>
+                {weather === 'off' ? 'off: Clatter behaves as before' : 'one slowly moving weather behind density, loudness, closeness and length: dense moments come louder, shorter and closer; sparse ones longer and further away'}
+              </span>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 12, alignItems: 'end' }}>
+                <Slider label="Together" value={together} min={0} max={100} step={1} format={(v) => (v <= 10 ? `${v}% · each on its own` : v >= 90 ? `${v}% · one body` : `${v}%`)} onChange={setTogether} />
+                <Button small onClick={() => { setWeatherSeed(1 + Math.floor(Math.random() * 2 ** 30)); wLog.current = []; }} title="a new weather: another seed for the noise">new weather</Button>
+              </div>
+              {weather !== 'off' && <WeatherLine log={wLog} />}
+            </div>
           </Panel>
           <Panel title="Sonic memory" aside={<span style={{ display: 'flex', gap: 6 }}>
             <Button small active={mode === 'independent'} onClick={() => { setMode('independent'); mem.current = { n: 0, hist: [] }; }}>Independent</Button>
