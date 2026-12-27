@@ -28,6 +28,7 @@ import type { MetaState } from '../../lib/metastable';
 import { MetaMeters } from './MetaMeters';
 import { WeatherLine } from './WeatherLine';
 import { makeNoise } from '../../dsp/noise';
+import { describe } from '../../lib/soundmap/features';
 import type { Noise } from '../../dsp/noise';
 import { CURRENT_SPEED, WEATHER, addWeather, currentPath, hush, weatherAt } from '../../lib/weather';
 import type { WeatherKind } from '../../lib/weather';
@@ -1431,6 +1432,7 @@ export function ClatterView() {
   /* Weather: one shared, slowly moving noise behind density, loudness, closeness and length */
   const [weather, setWeather] = useState<WeatherKind>('off');
   const [together, setTogether] = useState(70);
+  const [kinship, setKinship] = useState(0);
   const [weatherSeed, setWeatherSeed] = useState(() => 1 + Math.floor(Math.random() * 2 ** 30));
   // the three high-level controls: 50 leaves the detailed settings exactly as they are, less narrows them, more widens them
   const [depthOn, setDepthOn] = useState(true);
@@ -1507,7 +1509,7 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed });
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship });
   const fa = useRef<Axes | null>(null);
   /** Metastable: the network, what it hears with, the analyser on the mix, and the readings waiting to be taken */
   const meta = useRef<MetaState | null>(null);
@@ -1546,6 +1548,45 @@ export function ClatterView() {
   };
   /** the shared current: read from the weather's noise, on its own clock (real time), whether the weather is on or not */
   const currentAt = (dur: number, lane: number): CurrentAt => ({ n: noiseOf(L.current.weatherSeed), t: (performance.now() / 1000) * CURRENT_SPEED, sweep: Math.max(0, dur) * CURRENT_SPEED, lane });
+  /** Kinship: the usual random 0..1 `u`, leaned towards the weather's noise, so related choices come in runs.
+   *  pull 0 = untouched, 1 = decided by the noise. Its clock is the weather's while that plays, otherwise real time */
+  const lean = (u: number, place: number, pull: number) => {
+    if (pull <= 0) return u;
+    const q = L.current;
+    const t = q.weather !== 'off' ? wx.current.t * 2 : (performance.now() / 1000) * 0.4;
+    const c = noiseOf(q.weatherSeed).unit(t, 500.37 + place, 2);
+    const v = c + (u - 0.5) * (1 - pull);
+    // reflect at the ends; stay below 1, because the value is used to pick an index
+    return Math.min(0.999999, Math.max(0, v < 0 ? -v : v > 1 ? 2 - v : v));
+  };
+  /** brightness per sound, measured in the background (first 10 s), so a bank can be ordered dark to bright */
+  const bright = useRef(new Map<string, number>());
+  const brightQ = useRef<Item[]>([]);
+  const brightBusy = useRef(false);
+  const measureBright = (items: Item[]) => {
+    for (const it of items) if (!bright.current.has(it.sourceId) && !brightQ.current.includes(it)) brightQ.current.push(it);
+    if (brightBusy.current || !brightQ.current.length) return;
+    brightBusy.current = true;
+    const next = () => {
+      const it = brightQ.current.shift();
+      if (!it) { brightBusy.current = false; return; }
+      try {
+        const b = it.buf;
+        const n = Math.min(b.length, Math.round(b.sampleRate * 10));
+        const ch = Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c).subarray(0, n));
+        const f = describe(mono(ch), b.sampleRate);
+        bright.current.set(it.sourceId, Number.isFinite(f.bright_log) ? f.bright_log : 0);
+      } catch { bright.current.set(it.sourceId, 0); }
+      window.setTimeout(next, 30);
+    };
+    window.setTimeout(next, 30);
+  };
+  /** a bank in a meaningful order for Kinship: by family, then dark to bright (name order until every sound is measured) */
+  const ordered = (bank: Item[]) => {
+    const all = bank.every((i) => bright.current.has(i.sourceId));
+    if (!all) measureBright(bank);
+    return [...bank].sort((a, b) => (a.familyId ?? '').localeCompare(b.familyId ?? '') || (all ? (bright.current.get(a.sourceId) ?? 0) - (bright.current.get(b.sourceId) ?? 0) : 0) || a.name.localeCompare(b.name));
+  };
   /** the weather's energy over the last 30 s, for the line in the panel */
   const wLog = useRef<{ at: number; e: number }[]>([]);
   const formStop = useRef<(() => void) | null>(null);
@@ -1553,7 +1594,7 @@ export function ClatterView() {
   const [form, setForm] = useState<FormSpec>(defaultSpec);
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed };
+  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship };
   /** the axes in force: the form's, plus in Metastable mode the network's four values on density, register, grain and processing */
   const axesNow = (): Axes | null => {
     const m = meta.current;
@@ -1697,8 +1738,10 @@ export function ClatterView() {
     if (!opt?.item && !poolP.length && !poolQ.length) return null;
     const pickQ = poolQ.length > 0 && (!poolP.length || R() * 100 < l.mix);
     const bank = pickQ ? poolQ : poolP;
-    const item = opt?.item ?? bank[Math.floor(R() * bank.length)];
-    const semis = opt?.semis ?? (l.pitchOn ? (R() * 2 - 1) * l.pitch : 0);
+    // Kinship: the same random draws, leaned on the weather's noise (never for an echo's own sound or pitch)
+    const kin = l.kinship / 100;
+    const item = opt?.item ?? (kin > 0 ? ordered(bank)[Math.floor(lean(R(), 0, kin) * bank.length)] : bank[Math.floor(R() * bank.length)]);
+    const semis = opt?.semis ?? (l.pitchOn ? (lean(R(), 1, kin) * 2 - 1) * l.pitch : 0);
     const rateX = Math.pow(2, semis / 12);
     const total = item.buf.duration;
     let off = 0;
@@ -1706,7 +1749,7 @@ export function ClatterView() {
     if (l.slice) {
       const want = ((l.sliceMin + R() * Math.max(0, l.sliceMax - l.sliceMin)) / 1000) * rateX;
       span = Math.min(total, Math.max(0.01, want));
-      off = R() * Math.max(0, total - span);
+      off = lean(R(), 2, kin) * Math.max(0, total - span);
     }
     const dur = span / rateX;
     const kinds = TRAJ.map((t) => t[0]).filter((k) => l.trajOn[k] !== false);
@@ -2321,7 +2364,7 @@ export function ClatterView() {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
     trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], outDb: [outDb, setOutDb], cqOn: [cqOn, setCqOn], cqAmt: [cqAmt, setCqAmt], cqMax: [cqMax, setCqMax], cqTilt: [cqTilt, setCqTilt], intrPct: [intrPct, setIntrPct], intrCut: [intrCut, setIntrCut], intrBack: [intrBack, setIntrBack], noiseAmt: [noiseAmt, setNoiseAmt], noiseDb: [noiseDb, setNoiseDb], noiseMix: [noiseMix, setNoiseMix], noiseLo: [noiseLo, setNoiseLo], noiseHi: [noiseHi, setNoiseHi], noiseSpeed: [noiseSpeed, setNoiseSpeed], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
-    mode: [mode, setMode], tension: [tension, setTension], coupling: [coupling, setCoupling], germ: [germ, setGerm], slowOn: [slowOn, setSlowOn], slowChance: [slowChance, setSlowChance], readSpeed: [readSpeed, setReadSpeed], handPts: [handPts, setHandPts], crossSpeed: [crossSpeed, setCrossSpeed], maxWait: [maxWait, setMaxWait], dropPct: [dropPct, setDropPct], speedWander: [speedWander, setSpeedWander], weather: [weather, setWeather], together: [together, setTogether], weatherSeed: [weatherSeed, setWeatherSeed], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
+    mode: [mode, setMode], tension: [tension, setTension], coupling: [coupling, setCoupling], germ: [germ, setGerm], slowOn: [slowOn, setSlowOn], slowChance: [slowChance, setSlowChance], readSpeed: [readSpeed, setReadSpeed], handPts: [handPts, setHandPts], crossSpeed: [crossSpeed, setCrossSpeed], maxWait: [maxWait, setMaxWait], dropPct: [dropPct, setDropPct], speedWander: [speedWander, setSpeedWander], weather: [weather, setWeather], together: [together, setTogether], kinship: [kinship, setKinship], weatherSeed: [weatherSeed, setWeatherSeed], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
     depthOn: [depthOn, setDepthOn], depth: [depth, setDepth], depthFx: [depthFx, setDepthFx], depthDb: [depthDb, setDepthDb], depthRev: [depthRev, setDepthRev],
     bandOn: [bandOn, setBandOn], bandF: [bandF, setBandF], bandW: [bandW, setBandW],
@@ -2710,6 +2753,7 @@ export function ClatterView() {
                 <Slider label="Together" value={together} min={0} max={100} step={1} format={(v) => (v <= 10 ? `${v}% · each on its own` : v >= 90 ? `${v}% · one body` : `${v}%`)} onChange={setTogether} />
                 <Button small onClick={() => { setWeatherSeed(1 + Math.floor(Math.random() * 2 ** 30)); wLog.current = []; }} title="a new weather: another seed for the noise">new weather</Button>
               </div>
+              <Slider label="Kinship" value={kinship} min={0} max={100} step={1} format={(v) => (v === 0 ? 'off: every choice on its own' : `${v}% · related sounds, pitches and portions come in runs`)} onChange={setKinship} />
               {weather !== 'off' && <WeatherLine log={wLog} />}
             </div>
           </Panel>
