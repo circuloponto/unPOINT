@@ -50,7 +50,8 @@ export function BackupBar() {
   if (hide || b.status === 'unsupported' || b.status === 'none') return null;
   const ask = b.status === 'needs-permission';
   const lost = b.status === 'ok' && b.missing.length > 0;
-  if (!ask && !lost && !note && !b.busy) return null;
+  // everyday backing up stays quiet (Settings shows it); the bar is for what needs you
+  if (!ask && !lost && !note) return null;
   const restore = async () => { const k = await restoreMissing(); setNote(`${k} sound${k === 1 ? '' : 's'} brought back from the backup folder`); };
   return (
     <div style={{ position: 'fixed', top: 'var(--topbar-h)', left: 0, right: 0, zIndex: 9, display: 'flex', gap: 10, alignItems: 'center', padding: '6px 12px', borderBottom: '1px solid var(--line-strong)', fontSize: 12, background: 'var(--bg)' }}>
