@@ -2456,6 +2456,7 @@ export function ClatterView() {
                   <span style={{ flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: (it.gain ?? 0) <= -40 ? 0.45 : 1 }} title={it.name}>{it.name}</span>
                   <input type="range" min={-40} max={6} step={1} value={it.gain ?? 0} onChange={(e) => setGain(Number(e.target.value))} onDoubleClick={() => setGain(0)} style={{ width: 130 }} aria-label={`level of ${it.name}`} />
                   <span style={{ width: 48, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{(it.gain ?? 0) <= -40 ? 'off' : `${(it.gain ?? 0) > 0 ? '+' : ''}${it.gain ?? 0} dB`}</span>
+                  <Button small onClick={() => setBanks((x) => ({ ...x, [b]: x[b].filter((_, j) => j !== k) }))} title={`remove ${it.name} from bank ${b} (the file and the library are not touched)`}>×</Button>
                 </div>
               );
             })}
