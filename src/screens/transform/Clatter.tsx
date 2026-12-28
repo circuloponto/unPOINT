@@ -77,12 +77,13 @@ const TRAJ: [Traj, string][] = [
 /** `sourceId` is the library sound id when the sound came from the library, otherwise a stable id made from the file */
 /** set for vocal gestures: the IPA symbol, category and roles travel with every event, and `ok` says whether the rights allow handing the sound to someone else */
 interface VocalInfo { ipa: string; cat: string; roles: string; ok: boolean }
-export interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string; vocal?: VocalInfo }
+export interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string; vocal?: VocalInfo; /** the sound's own level in its bank, in dB (0 = as it is) */ gain?: number }
+const itemGain = (it: Item) => ((it.gain ?? 0) <= -40 ? 0 : Math.pow(10, (it.gain ?? 0) / 20));
 const vocOf = (x: Sound): VocalInfo | undefined => (x.vocal ? { ipa: x.vocal.ipaSymbol ?? '', cat: x.vocal.category, roles: (x.punct ?? []).join(' '), ok: exportable(x) } : undefined);
 type Norm = 'off' | 'peak' | 'loud';
 /** a scene: a group of banks (and, if you like, a preset to recall on entering it) */
 interface Scene { name: string; banks: { P: Item[]; Q: Item[] }; preset: string }
-interface SessionRec { v: number; at: number; idx: number; s: Record<string, unknown>; scenes: { name: string; preset: string; banks: Record<'P' | 'Q', { id: string; name: string; lib: boolean }[]> }[] }
+interface SessionRec { v: number; at: number; idx: number; s: Record<string, unknown>; scenes: { name: string; preset: string; banks: Record<'P' | 'Q', { id: string; name: string; lib: boolean; gain?: number }[]> }[] }
 
 /** Tame processed sounds: compresses a rendered sound towards its own average level (a peak follower with 5 ms
  *  lookahead), then brings the average back, so its loud moments no longer jump out of the mix. amt 0..1 */
@@ -1806,7 +1807,8 @@ export function ClatterView() {
     const hasQ = l.banks.Q.length > 0;
     if (!opt?.item && !hasP && !hasQ) return null;
     // optionally only draw sounds of one family (all sounds when none is chosen)
-    const inFam = (i: Item) => !l.famOnly || i.familyId === l.famOnly;
+    // a sound turned all the way down in its bank is off: it is never drawn
+    const inFam = (i: Item) => (!l.famOnly || i.familyId === l.famOnly) && (i.gain ?? 0) > -40;
     const poolP = l.banks.P.filter(inFam);
     const poolQ = l.banks.Q.filter(inFam);
     if (!opt?.item && !poolP.length && !poolQ.length) return null;
@@ -1837,7 +1839,7 @@ export function ClatterView() {
     // dynamics: some sounds are tamed by a random number of dB
     let tamed = 0;
     if (l.tameOn && R() * 100 < l.tameChance) tamed = l.tameMin + R() * Math.max(0, l.tameMax - l.tameMin);
-    const level = (0.45 + 0.55 * (1 - y)) * fix * Math.pow(10, -tamed / 20) * l.formLvl;
+    const level = (0.45 + 0.55 * (1 - y)) * fix * Math.pow(10, -tamed / 20) * l.formLvl * itemGain(item);
     const fx: FxSpec[] = opt?.fx ? [...opt.fx] : [];
     const journey = kind === 'journey';
     const pool = FX.map((f) => f[0]).filter((k) => l.fxOn[k]);
@@ -1916,10 +1918,10 @@ export function ClatterView() {
       }
       const m = measure(out);
       if (!(m.peak > 1e-5) || !Number.isFinite(m.peak)) return plan;
-      const item: Item = { name: `${plan.item.name} [${names.join(' > ')}]`, buf: out, sourceId: plan.item.sourceId, familyId: plan.item.familyId, vocal: plan.item.vocal, ...m };
+      const item: Item = { name: `${plan.item.name} [${names.join(' > ')}]`, buf: out, sourceId: plan.item.sourceId, familyId: plan.item.familyId, vocal: plan.item.vocal, gain: plan.item.gain, ...m };
       const fix = l.norm === 'peak' ? 0.9 / m.peak : l.norm === 'loud' ? Math.min(Math.pow(10, l.target / 20) / Math.max(1e-6, m.rms), 0.95 / m.peak) : 1;
       const span = out.duration;
-      return { ...plan, item, off: 0, span, dur: span / plan.rate, sliced: true, level: (0.45 + 0.55 * (1 - plan.y)) * fix * Math.pow(10, -plan.tamed / 20) * l.formLvl, mods: names, ...(l.depthOn ? { depth: l.depth / 100, depthDb: l.depthDb, depthRev: l.depthRev / 100 } : {}) };
+      return { ...plan, item, off: 0, span, dur: span / plan.rate, sliced: true, level: (0.45 + 0.55 * (1 - plan.y)) * fix * Math.pow(10, -plan.tamed / 20) * l.formLvl * itemGain(item), mods: names, ...(l.depthOn ? { depth: l.depth / 100, depthDb: l.depthDb, depthRev: l.depthRev / 100 } : {}) };
     } finally {
       busy.current--;
     }
@@ -2440,7 +2442,26 @@ export function ClatterView() {
         <select className="select" value={vRole} onChange={(e) => setVRole(e.target.value)} aria-label="punctuation role"><option value="">any role</option>{PUNCT.map(([r]) => <option key={r} value={r}>{r}</option>)}</select>
         <Button small onClick={() => void addFromLibrary(b, sounds.filter((x) => isVocal(x) && (!vCat || x.vocal?.category === vCat) && (!vRole || (x.punct ?? []).includes(vRole))))} title="adds the library's vocal gestures of that category and role (all of them when both are left open)">+ vocal gestures ({sounds.filter((x) => isVocal(x) && (!vCat || x.vocal?.category === vCat) && (!vRole || (x.punct ?? []).includes(vRole))).length})</Button>
       </span>
-      <div style={{ maxHeight: 90, overflow: 'auto', fontSize: 12, lineHeight: 1.5, marginTop: 6 }}>{banks[b].map((i) => i.name).join(' · ') || 'empty'}</div>
+      {banks[b].length === 0 ? <div style={{ fontSize: 12, marginTop: 6 }}>empty</div> : (
+        <>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Level of each sound (double-click a slider: back to 0 dB)</span>
+            {banks[b].some((i) => i.gain) && <Button small onClick={() => setBanks((x) => ({ ...x, [b]: x[b].map((it) => (it.gain ? { ...it, gain: 0 } : it)) }))}>all to 0 dB</Button>}
+          </div>
+          <div style={{ maxHeight: 220, overflow: 'auto', fontSize: 12, lineHeight: 1.5, marginTop: 4, display: 'flex', flexDirection: 'column', gap: 2 }}>
+            {banks[b].map((it, k) => {
+              const setGain = (v: number) => setBanks((x) => ({ ...x, [b]: x[b].map((o, j) => (j === k ? { ...o, gain: v } : o)) }));
+              return (
+                <div key={`${it.sourceId}:${k}`} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <span style={{ flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: (it.gain ?? 0) <= -40 ? 0.45 : 1 }} title={it.name}>{it.name}</span>
+                  <input type="range" min={-40} max={6} step={1} value={it.gain ?? 0} onChange={(e) => setGain(Number(e.target.value))} onDoubleClick={() => setGain(0)} style={{ width: 130 }} aria-label={`level of ${it.name}`} />
+                  <span style={{ width: 48, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{(it.gain ?? 0) <= -40 ? 'off' : `${(it.gain ?? 0) > 0 ? '+' : ''}${it.gain ?? 0} dB`}</span>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </Panel>
   );
 
@@ -2607,7 +2628,7 @@ export function ClatterView() {
           const ch = Array.from({ length: it.buf.numberOfChannels }, (_, c) => it.buf.getChannelData(c));
           await store.saveClatterFile(it.sourceId, encodeWav(ch, it.buf.sampleRate, [], { bits: 24, info: { INAM: it.name, ISFT: 'unPOINT' } }));
         }
-        return { id: it.sourceId, name: it.name, lib };
+        return { id: it.sourceId, name: it.name, lib, ...(it.gain ? { gain: it.gain } : {}) };
       };
       const outScenes: SessionRec['scenes'] = [];
       for (const sc of all) outScenes.push({ name: sc.name, preset: sc.preset, banks: { P: await Promise.all(sc.banks.P.map(refd)), Q: await Promise.all(sc.banks.Q.map(refd)) } });
@@ -2626,16 +2647,16 @@ export function ClatterView() {
       const rec = (await store.listClatter()).find((x) => x.name === name)?.value as SessionRec | undefined;
       if (!rec || !Array.isArray(rec.scenes) || !rec.scenes.length) throw new Error('that session is empty or unreadable');
       let missing = 0;
-      const toItem = async (r: { id: string; name: string; lib: boolean }): Promise<Item | null> => {
+      const toItem = async (r: { id: string; name: string; lib: boolean; gain?: number }): Promise<Item | null> => {
         if (r.lib) {
           const x = sounds.find((y) => y.id === r.id);
           const buf = x ? await getBuffer(x.id) : null;
           if (!x || !buf) return null;
-          return { name: x.name, buf, sourceId: x.id, familyId: famOf(x.tags), vocal: vocOf(x), ...measure(buf) };
+          return { name: x.name, buf, sourceId: x.id, familyId: famOf(x.tags), vocal: vocOf(x), ...measure(buf), ...(r.gain ? { gain: r.gain } : {}) };
         }
         const blob = await store.loadClatterFile(r.id);
         if (!blob) return null;
-        try { const buf = await decodeBlob(blob); return { name: r.name, buf, sourceId: r.id, ...measure(buf) }; } catch { return null; }
+        try { const buf = await decodeBlob(blob); return { name: r.name, buf, sourceId: r.id, ...measure(buf), ...(r.gain ? { gain: r.gain } : {}) }; } catch { return null; }
       };
       const out: Scene[] = [];
       for (let i = 0; i < rec.scenes.length; i++) {
@@ -2666,7 +2687,7 @@ export function ClatterView() {
     const n = all.reduce((a, sc) => a + sc.banks.P.length + sc.banks.Q.length, 0);
     if (!n) return;
     let sig = '';
-    try { sig = JSON.stringify([all.map((sc) => [sc.name, sc.banks.P.map((i) => i.sourceId), sc.banks.Q.map((i) => i.sourceId)]), Object.entries(settings).map(([k, [v]]) => [k, v])]); } catch { return; }
+    try { sig = JSON.stringify([all.map((sc) => [sc.name, sc.banks.P.map((i) => [i.sourceId, i.gain ?? 0]), sc.banks.Q.map((i) => [i.sourceId, i.gain ?? 0])]), Object.entries(settings).map(([k, [v]]) => [k, v])]); } catch { return; }
     if (sig === autoSig.current) return;
     autoSig.current = sig;
     void writeSession(AUTOSAVE, true);
