@@ -8,7 +8,7 @@
  * Plain JavaScript, loaded as text into an AudioWorklet (src/dsp/void/worklet.ts). Everything is allocated in the
  * constructor; the render loop allocates nothing except the picture sent to the page about 30 times a second.
  *
- * Messages in: set (all values, in physical units, from src/dsp/void/void-state.ts), run, mute, cut, scope, freeze,
+ * Messages in: ext (level of an outside sound, see worklet.ts), set (all values, in physical units, from src/dsp/void/void-state.ts), run, mute, cut, scope, freeze,
  * release, fzlevel, fzget, jack (a cable plugged into or pulled out of a matrix cell), touch (a finger on a jack tip), kill. Messages out: viz (meters, scope, freeze position), fz (the frozen loop, on request).
  */
 const VN = 8;
@@ -34,6 +34,7 @@ class VoidEngine {
     this.panT = f(); this.panC = f(); this.pl = f(); this.pr = f();
     this.mT = new Float64Array(64); this.mC = new Float64Array(64); // matrix, row = from, column = to
     this.insT = 0; this.insC = 0;
+    this.extT = 0; this.extC = 0; // an outside sound fed to every channel (0 = the no-input mixer it always was)
     for (let i = 0; i < VN; i++) { this.gT[i] = this.gC[i] = 1; this.fT[i] = this.fC[i] = 440; this.enT[i] = this.enC[i] = 1; this.pl[i] = this.pr[i] = Math.SQRT1_2; }
     this.fT[2] = this.fC[2] = 0.2; // the Memory's value is a time in seconds
 
@@ -122,6 +123,7 @@ class VoidEngine {
         break;
       }
       case 'run': this.runT = d.on ? 1 : 0; break;
+      case 'ext': this.extT = num(d.v, 0, 4, this.extT); break;
       case 'mute': this.muteT = d.on ? 0 : 1; break;
       case 'cut': this.cutT = d.on ? 0 : 1; if (d.on) this.cutFlushed = false; break;
       case 'scope': this.scSrc = num(d.src, 0, VN, 0) | 0; this.scSt = num(d.st, 1, 16, 2) | 0; break;
@@ -209,7 +211,7 @@ class VoidEngine {
     return b[i0 & DMASK] * (1 - fr) + b[(i0 + 1) & DMASK] * fr;
   }
 
-  process(L, R, len) {
+  process(L, R, len, IL, IR) {
     const sr = this.sr;
     if (this.runT === 0 && this.run < 1e-4) {
       for (let n = 0; n < len; n++) { L[n] = 0; if (R !== L) R[n] = 0; }
@@ -277,13 +279,15 @@ class VoidEngine {
       this.muteC += (this.muteT - this.muteC) * this.muteK;
       this.cutC += (this.cutT - this.cutC) * (this.cutT > this.cutC ? this.cutUp : this.cutDn);
       const cut = this.cutC;
+      this.extC += (this.extT - this.extC) * sm;
+      const ext = IL && this.extC > 1e-6 ? (IL[n] + (IR ? IR[n] : IL[n])) * 0.5 * this.extC : 0;
 
       let oL = 0, oR = 0;
       for (let i = 0; i < VN; i++) {
         // ---- what reaches this channel: the matrix (previous samples), its noise floor and a little DC
         let x = 0;
         for (let j = 0; j < VN; j++) x += mC[j * 8 + i] * s[j];
-        x = x * cut + this.rnd() * this.nf[i] + this.leak[i];
+        x = x * cut + this.rnd() * this.nf[i] + this.leak[i] + ext;
         if (this.pop[i] !== 0) { x += this.pop[i]; this.pop[i] *= this.popK; if (this.pop[i] < 1e-6 && this.pop[i] > -1e-6) this.pop[i] = 0; }
         if (this.hum[i] > 0) { x += buzz * this.humA[i] * this.hum[i]; this.hum[i] *= this.humK; if (this.hum[i] < 1e-4) this.hum[i] = 0; }
 

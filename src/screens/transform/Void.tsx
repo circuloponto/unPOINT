@@ -6,6 +6,7 @@
 import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, MouseEvent as RMouseEvent, PointerEvent as RPointerEvent } from 'react';
+import { getBuffer } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
 import { TapRecorder } from '../../audio/tapRecorder';
 import { Button, Panel } from '../../components/ui';
@@ -98,6 +99,9 @@ export function VoidView() {
   wOpt.current = { amt: wAmt, spd: wSpd };
   /** while wandering: base eases toward target (where edits, presets and scenes go), and every value circles around base */
   const Wd = useRef<{ base: VState; target: VState; ph: Float64Array; fr: Float64Array } | null>(null);
+  const selected = useApp((s) => s.sounds.find((x) => x.id === s.selectedId));
+  const [inOn, setInOn] = useState(false);
+  const [inLevel, setInLevel] = useState(0.5);
   const [jack, setJack] = useState(() => localStorage.getItem('unpoint.void.jack') !== 'off');
   const parked = useRef<number[]>(Array<number>(64).fill(0.5));
 
@@ -157,7 +161,7 @@ export function VoidView() {
       const ctx = await engine.ensure();
       await loadWorklet(ctx, 'void-processor', VOID_WORKLET);
       if (dead) return;
-      const n = new AudioWorkletNode(ctx, 'void-processor', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+      const n = new AudioWorkletNode(ctx, 'void-processor', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
       n.port.onmessage = (e: MessageEvent<{ t: string } & Record<string, unknown>>) => {
         const m = e.data;
         if (m.t === 'viz') { V.current = m as unknown as Viz; return; }
@@ -195,6 +199,29 @@ export function VoidView() {
       an.current = null;
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // input: the selected library sound, looped, is fed into every channel of the network
+  useEffect(() => {
+    post({ t: 'ext', v: inOn ? inLevel : 0 });
+  }, [inOn, inLevel, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const n = node.current;
+    if (!inOn || !ready || !n || !selected) return;
+    let dead = false;
+    let src: AudioBufferSourceNode | null = null;
+    void getBuffer(selected.id).then((b) => {
+      if (dead || !b) return;
+      src = n.context.createBufferSource();
+      src.buffer = b;
+      src.loop = true;
+      src.connect(n);
+      src.start();
+    });
+    return () => {
+      dead = true;
+      if (src) { try { src.stop(); } catch { /* not started */ } src.disconnect(); }
+    };
+  }, [inOn, ready, selected?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // wander: every knob drifts slowly around where it was, about 25 times a second
   useEffect(() => {
@@ -659,6 +686,14 @@ export function VoidView() {
               <span ref={grTxt} style={{ fontSize: 11, color: 'var(--fg-dim)' }}>limiter idle</span>
             </div>
             <div style={{ fontSize: 11, color: 'var(--fg-dim)', marginTop: 4, lineHeight: 1.4 }}>The limiter is a safety net at −1 dB, not a sound: if it works all the time, turn the feedback down.</div>
+          </Panel>
+
+          <Panel title="Input">
+            <div style={{ fontSize: 11, color: 'var(--fg-dim)', lineHeight: 1.4, marginBottom: 6 }}>Feeds the sound selected in the library, looped, into every channel of the network: a recording of Vinyl loops, for example. Off, VOID is the no-input mixer it always was.</div>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <Button small active={inOn} disabled={!selected && !inOn} onClick={() => setInOn(!inOn)}>{inOn ? `input on${selected ? `: ${selected.name}` : ': select a sound'}` : 'input off'}</Button>
+              <Knob label="input level" show={`${Math.round(inLevel * 100)} %`} value={inLevel} min={0} max={2} dflt={0.5} onChange={setInLevel} />
+            </div>
           </Panel>
 
           <Panel title="Freeze">

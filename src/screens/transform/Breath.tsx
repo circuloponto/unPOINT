@@ -19,7 +19,7 @@ const loaded = new WeakSet<AudioContext>();
 type Anchor = 'start' | 'centre' | 'end';
 
 /** the part of a channel under a frequency, with no delay (filtered forwards, then backwards) */
-function lowOf(x: Float32Array, sr: number, hz: number): Float32Array {
+function lowOf(x: Float32Array, sr: number, hz: number) {
   const y = new Float32Array(x.length);
   const w = (2 * Math.PI * Math.min(hz, sr * 0.45)) / sr;
   const cs = Math.cos(w);
