@@ -26,6 +26,11 @@ interface UnpointDB extends DBSchema {
 
 let dbp: Promise<IDBPDatabase<UnpointDB>> | null = null;
 
+/** the backup folder follows the library's writes through this (it is set by lib/backup.ts) */
+type LibWrite = (kind: 'meta' | 'audio' | 'orig' | 'delete', id: string) => void;
+let libWrite: LibWrite = () => {};
+export function onLibraryWrite(fn: LibWrite) { libWrite = fn; }
+
 function db() {
   if (!dbp) {
     dbp = openDB<UnpointDB>('unpoint', 4, {
@@ -86,6 +91,7 @@ export const store = {
   async saveSound(s: Sound) {
     try {
       await (await db()).put('sounds', s);
+      libWrite('meta', s.id);
     } catch (e) {
       saveFailed(e);
       throw e;
@@ -94,10 +100,12 @@ export const store = {
   async deleteSound(id: string) {
     const d = await db();
     await Promise.all([d.delete('sounds', id), d.delete('audio', id), d.delete('audio', `orig:${id}`), d.delete('peaks', id)]);
+    libWrite('delete', id);
   },
   async saveAudio(id: string, blob: Blob) {
     try {
       await (await db()).put('audio', blob, id);
+      libWrite('audio', id);
     } catch (e) {
       saveFailed(e);
       throw e;
@@ -106,7 +114,7 @@ export const store = {
   /** the untouched original of a sound that was edited in place; written once, never overwritten */
   async saveOriginal(id: string, blob: Blob) {
     const d = await db();
-    if (!(await d.get('audio', `orig:${id}`))) await d.put('audio', blob, `orig:${id}`);
+    if (!(await d.get('audio', `orig:${id}`))) { await d.put('audio', blob, `orig:${id}`); libWrite('orig', id); }
   },
   async loadOriginal(id: string) {
     return (await db()).get('audio', `orig:${id}`);

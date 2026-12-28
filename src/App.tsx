@@ -10,6 +10,8 @@ import { FamilyTreeOverlay } from './shell/FamilyTree';
 import { SettingsOverlay } from './shell/Settings';
 import { TourOverlay } from './shell/Tour';
 import { TopBar } from './shell/TopBar';
+import { BackupBar } from './shell/Backup';
+import { initBackup } from './lib/backup';
 import { Transport } from './shell/Transport';
 import { startAutosave, useApp } from './state/store';
 import { engine } from './audio/engine';
@@ -104,6 +106,9 @@ export function App() {
     }
   }, [ready]);
 
+  // the backup folder starts once the library is loaded, so it can tell what the library lacks
+  useEffect(() => { if (ready) void initBackup(); }, [ready]);
+
   if (!ready) return null;
 
   const screen = {
@@ -117,6 +122,7 @@ export function App() {
   return (
     <div className="app" onPointerDown={() => void engine.ensure()}>
       <TopBar onDiary={() => setDiaryOpen(true)} onCredits={() => setCreditsOpen(true)} onTree={() => setTreeOpen(true)} onSettings={() => setSettingsOpen(true)} />
+      <BackupBar />
       {screen}
       <Transport />
       {diaryOpen && <DiaryOverlay onClose={() => setDiaryOpen(false)} />}

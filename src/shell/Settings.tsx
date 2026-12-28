@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Button, Panel } from '../components/ui';
 import { loadSessionFile, saveSessionFile } from '../lib/session';
 import { useApp } from '../state/store';
+import { BackupSection } from './Backup';
 
 const ACCENTS = ['#00ff9c', '#ff9c3a', '#35c7ff', '#ff4fa3', '#c8ff3a', '#b58cff'];
 
@@ -72,6 +73,7 @@ export function SettingsOverlay({ onClose, onTour }: { onClose: () => void; onTo
           </div>
           <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>{TYPOMORPHOLOGY.join(' · ')}. They become ordinary tags you can rename or delete, and appear in the library's typomorphology filter.</span>
 
+          <BackupSection />
           <span className="label" style={{ marginTop: 6 }}>Session</span>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Button primary disabled={busy} onClick={save}>Save session file</Button>
