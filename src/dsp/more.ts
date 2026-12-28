@@ -941,7 +941,9 @@ const wavesetInteract: ModuleDef = {
       });
       return joinChannels(pieces, 0)[0];
     });
-    return { ch, sr: a.sr };
+    // each channel has its own wavesets, so the lengths can differ by a few samples: all channels get the longest length
+    const len = ch.reduce((m, c) => Math.max(m, c.length), 0);
+    return { ch: ch.map((c) => { if (c.length === len) return c; const o = new Float32Array(len); o.set(c); return o; }), sr: a.sr };
   },
 };
 

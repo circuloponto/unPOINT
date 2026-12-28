@@ -195,6 +195,7 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       const fo = q.cut ? Math.min(fadeOut / 1000, q.d / 2) : Math.min(0.03, q.d / 3);
       // level matching only turns loud parts down, never quiet ones up
       const lvl = match ? Math.min(1, 0.1 / Math.max(1e-6, q.s.rms), 0.9 / Math.max(1e-6, q.s.peak)) : 1;
+      g.gain.value = 0; // silent until its fade starts (a gain is 1 before its first scheduled value: the first sample could click)
       g.gain.setValueAtTime(0, q.t);
       g.gain.linearRampToValueAtTime(lvl, q.t + fi);
       g.gain.setValueAtTime(lvl, q.t + Math.max(fi, q.d - fo));

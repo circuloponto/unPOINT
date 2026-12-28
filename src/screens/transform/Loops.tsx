@@ -229,6 +229,7 @@ export function LoopsView() {
     const nl = Math.max(1, s.layers);
     pan.pan.value = nl === 1 ? 0 : PANS[li % 5];
     const g = ctx.createGain();
+    g.gain.value = 0; // silent until its fade starts (a gain is 1 before its first scheduled value: the first sample could click)
     g.gain.setValueAtTime(0, at);
     g.gain.linearRampToValueAtTime(1, at + 0.004);
     g.gain.setValueAtTime(1, Math.max(at + 0.005, tEnd - 0.004));

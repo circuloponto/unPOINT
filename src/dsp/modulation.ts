@@ -170,7 +170,7 @@ const noiseMod: ModuleDef = {
 };
 
 /** modulated delay core for chorus / flanger / waver */
-function modDelay(d: Float32Array, sr: number, base: number, depth: number, lfo: (i: number) => number, fb = 0): Float32Array {
+function modDelay(d: Float32Array, _sr: number, base: number, depth: number, lfo: (i: number) => number, fb = 0): Float32Array {
   const n = d.length;
   const size = Math.ceil(base + depth + 4);
   const buf = new Float32Array(size);

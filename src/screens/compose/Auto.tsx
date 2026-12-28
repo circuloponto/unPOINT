@@ -342,6 +342,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
       s.playbackRate.value = ev.rate;
       const g = oc.createGain();
       const fade = Math.min(fadeMs / 1000, ev.dur / 3);
+      g.gain.value = 0; // silent until its fade starts (a gain is 1 before its first scheduled value: the first sample could click)
       g.gain.setValueAtTime(0, ev.t);
       g.gain.linearRampToValueAtTime(ev.gain, ev.t + Math.min(0.01, fade));
       g.gain.setValueAtTime(ev.gain, ev.t + Math.max(fade, ev.dur - fade));
@@ -428,6 +429,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
           const fi = i === 0 ? 0.002 : Math.min(x, q.d * 0.5);
           const fo = i === placed.length - 1 ? Math.min(0.03, q.d / 3) : Math.min(x, q.d * 0.5);
           const lvl = Math.min(Math.pow(10, -20 / 20) / Math.max(1e-6, q.o.rms), 0.9 / Math.max(1e-6, q.o.peak));
+          g.gain.value = 0; // silent until its fade starts (a gain is 1 before its first scheduled value: the first sample could click)
           g.gain.setValueAtTime(0, q.t);
           g.gain.linearRampToValueAtTime(lvl, q.t + fi);
           g.gain.setValueAtTime(lvl, q.t + Math.max(fi, q.d - fo));

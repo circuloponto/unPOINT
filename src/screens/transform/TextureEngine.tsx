@@ -225,7 +225,7 @@ export function TextureEngine() {
                 const r = TEXTURE_RECIPES.find((x) => x.id === e.target.value);
                 if (r) {
                   const old = useApp.getState().texture;
-                  const patch = r.make(old) as Record<string, unknown>;
+                  const patch = r.make(old) as unknown as Record<string, unknown>;
                   const changed = Object.keys(patch).filter((k) => JSON.stringify(patch[k]) !== JSON.stringify((old as unknown as Record<string, unknown>)[k]));
                   setTexture(patch as Partial<TextureProject>);
                   setMessage({ text: `recipe “${r.label}” set up the texture engine (changed: ${changed.join(', ') || 'nothing'}). Everything stays editable; your sound objects are untouched.` });

@@ -97,14 +97,26 @@ export function squashBuffer(ch: Float32Array[], sr: number, amt: number) {
   const thr = rms * Math.pow(10, (10 - 8 * amt) / 20);
   const ratio = 2 + 10 * amt;
   const look = Math.round(0.005 * sr);
-  const at = Math.exp(-1 / (0.004 * sr));
+  const at = Math.exp(-1 / (0.0012 * sr));
   const rl = Math.exp(-1 / (0.12 * sr));
-  let env = 0;
+  // the level at each sample is the loudest of the next 5 ms (held), so the gain is already down when an attack arrives
+  const lvl = new Float32Array(n);
+  for (const d of ch) for (let i = 0; i < n; i++) { const a = Math.abs(d[i]); if (a > lvl[i]) lvl[i] = a; }
+  const hold = new Float32Array(n);
+  const q = new Int32Array(n); // indices of a falling run of levels: the front is the loudest in the window
+  let qh = 0;
+  let qt = 0;
+  let nx = 0;
+  for (let i = 0; i < n; i++) {
+    const end = Math.min(n - 1, i + look);
+    while (nx <= end) { while (qt > qh && lvl[q[qt - 1]] <= lvl[nx]) qt--; q[qt++] = nx++; }
+    while (q[qh] < i) qh++;
+    hold[i] = lvl[q[qh]];
+  }
+  let env = hold[0]; // a sound that starts loud is caught from its first sample
   const g = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    const j = Math.min(n - 1, i + look);
-    let lv = 0;
-    for (const d of ch) { const a = Math.abs(d[j]); if (a > lv) lv = a; }
+    const lv = hold[i];
     env = lv > env ? at * env + (1 - at) * lv : rl * env + (1 - rl) * lv;
     g[i] = env > thr ? Math.pow(env / thr, 1 / ratio - 1) : 1;
   }
@@ -892,6 +904,9 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   // fades are drawn per sound; a sound never fades longer than half its own length, and always fades out a little (no hard end)
   const fIn = Math.max(0.003, Math.min(plan.fadeIn, end / 2));
   const fOut = Math.max(Math.min(0.006, end / 2), Math.min(plan.fadeOut, end / 2));
+  // silent from the start: a gain is 1 until its first scheduled value, and a start time that falls between two samples
+  // would let the first sample through at full level (a click at the start of every portion)
+  g.gain.value = 0;
   g.gain.setValueAtTime(0, when);
   g.gain.linearRampToValueAtTime(plan.level, when + fIn);
   g.gain.setValueAtTime(plan.level, when + Math.max(fIn, end - fOut));
@@ -1546,7 +1561,7 @@ export function ClatterView() {
   /** single processors switched off inside a group that is on (by module id) */
   const [modOff, setModOff] = useState<Record<string, boolean>>({});
   /** the group whose processors are shown for choosing (interface only) */
-  const [modOpen, setModOpen] = useState<string | null>(null);
+  const [modOpen, setModOpen] = useState<PaletteTab | null>(null);
   const [norm, setNorm] = useState<Norm>('loud');
   const [target, setTarget] = useState(-18);
   const [running, setRunning] = useState(false);

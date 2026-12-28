@@ -99,6 +99,7 @@ export class SlowReader {
     for (const f of chain) { node.connect(f.input); node = f.output; }
     const env = ctx.createGain();
     const fade = Math.min(XFADE, realLen / 4);
+    env.gain.value = 0; // silent until its fade starts (a gain is 1 before its first scheduled value: the first sample could click)
     env.gain.setValueAtTime(0, when);
     env.gain.linearRampToValueAtTime(plan.level * COMP, when + Math.max(0.01, fade));
     node.connect(env);

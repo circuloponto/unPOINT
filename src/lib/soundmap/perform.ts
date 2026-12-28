@@ -19,12 +19,13 @@ export async function renderPerformance(events: PerfEvent[]): Promise<AudioBuffe
     active.push(i);
     while (active.length > MAX_VOICES) cut[active.shift()!] = e.t;
   });
-  const total = ev.reduce((m, e, i) => Math.max(m, Math.min(ends[i], cut[i] + 0.08)), 0) + 0.1;
+  const total = ev.reduce((m, _e, i) => Math.max(m, Math.min(ends[i], cut[i] + 0.08)), 0) + 0.1;
   const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(total * sr)), sr);
   ev.forEach((e, i) => {
     const s = oc.createBufferSource();
     s.buffer = e.buf;
     const g = oc.createGain();
+    g.gain.value = 0; // silent until its fade starts (a gain is 1 before its first scheduled value: the first sample could click)
     g.gain.setValueAtTime(0, e.t);
     g.gain.linearRampToValueAtTime(1, e.t + 0.005);
     s.connect(g).connect(oc.destination);

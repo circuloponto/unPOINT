@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { importFiles, type ImportResult } from '../lib/ingest';
 import { Button } from './ui';
 
-export const AUDIO_ACCEPT = 'audio/*,.wav,.aif,.aiff,.flac,.mp3,.ogg,.m4a';
+export const AUDIO_ACCEPT = 'audio/*,.wav,.aif,.aiff,.aifc,.flac,.mp3,.ogg,.m4a';
 
 export function LoadAudioButton({
   onResult,

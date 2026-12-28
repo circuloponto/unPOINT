@@ -21,7 +21,6 @@ const KEY = 'unpoint.void.v1';
 interface Viz { pin: number[]; pout: number[]; rms: number[]; mp: [number, number]; gr: number; sc: Float32Array; fz: number; fzLen: number; run: boolean; cut: boolean; eff: number[] }
 const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
 const ACC = '#00ff9c';
-const NEG = '#ff7a45';
 /** Wander's speed knob, 0..1, as cycles per second (0.03 to 3 Hz) */
 const wHz = (v: number) => 0.03 * Math.pow(100, v);
 const dbPct = (p: number) => clamp((20 * Math.log10(Math.max(p, 1e-6)) + 60) / 60, 0, 1);

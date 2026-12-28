@@ -79,6 +79,7 @@ export function PhonogeneView() {
     src.loop = L.loop;
     src.playbackRate.value = Math.pow(2, (note - 60 + L.octave * 12) / 12);
     const g = ctx.createGain();
+    g.gain.value = 0; // silent until its fade starts (a gain is 1 before its first scheduled value: the first sample could click)
     g.gain.setValueAtTime(0, ctx.currentTime);
     g.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 0.01);
     src.connect(g).connect(fxIn('phono', ctx));

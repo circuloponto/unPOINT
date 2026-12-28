@@ -180,6 +180,7 @@ export function Voice({ modeSwitch }: { modeSwitch: React.ReactNode }) {
         s.buffer = f.buf;
         s.loop = loop;
         const shape = oc.createGain();
+        shape.gain.value = 0; // silent until its fade starts (a gain is 1 before its first scheduled value: the first sample could click)
         shape.gain.setValueAtTime(0, g.t0);
         shape.gain.setValueCurveAtTime(sm, g.t0, (n - 1) * HOP);
         const lv = oc.createGain();

@@ -211,6 +211,7 @@ export function Harvest({ addToBank }: { addToBank: (bank: 'P' | 'Q', sounds: So
     const g = ctx.createGain();
     const { a, b } = bare ? r : bounds(r);
     const fi = Math.min(0.005, (b - a) / 3), fo = Math.min(0.025, (b - a) / 3);
+    g.gain.value = 0; // silent until its fade starts (a gain is 1 before its first scheduled value: the first sample could click)
     g.gain.setValueAtTime(0, ctx.currentTime);
     g.gain.linearRampToValueAtTime(1, ctx.currentTime + fi);
     g.gain.setValueAtTime(1, ctx.currentTime + Math.max(fi, b - a - fo));

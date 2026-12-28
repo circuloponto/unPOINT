@@ -69,6 +69,7 @@ export function WanderPanel({ captures, moving, onPlay, onLit }: {
     const s = ctx.createBufferSource();
     s.buffer = buf;
     const g = ctx.createGain();
+    g.gain.value = 0; // silent until its fade starts (a gain is 1 before its first scheduled value: the first sample could click)
     g.gain.setValueAtTime(0, t);
     g.gain.linearRampToValueAtTime(1, t + 0.015);
     s.connect(g).connect(fxIn('soundmap', ctx));

@@ -577,8 +577,8 @@ const sonogramImage = mk(
       }
     } else {
       const moved = remap(pv, (f, k, t) => f + am * 10 * Math.sin((2 * Math.PI * (k / 40 + (num(v, 'rate') * t * pv.hop) / pv.sr))));
-      mag = moved.mag;
-      fr = moved.fr;
+      mag = moved.mag as typeof mag;
+      fr = moved.fr as typeof fr;
     }
     return withFrames(pv, mag, fr);
   }, true),

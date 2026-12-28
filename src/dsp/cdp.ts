@@ -25,7 +25,8 @@ async function loadCdp(): Promise<CdpFactory> {
     loading = (async () => {
       const url = `${import.meta.env.BASE_URL}cdp/cdp.js`;
       const head = await fetch(url, { method: 'HEAD' });
-      if (!head.ok) throw new Error('CDP is not built yet: run scripts/build-cdp.sh (needs the Emscripten SDK and the CDP sources) and put cdp.js and cdp.wasm in public/cdp/');
+      // a dev server answers a missing file with the app's page (status 200): only a script counts as the build
+      if (!head.ok || !/javascript|ecmascript/.test(head.headers.get('content-type') ?? '')) throw new Error('CDP is not built yet: run scripts/build-cdp.sh (needs the Emscripten SDK and the CDP sources) and put cdp.js and cdp.wasm in public/cdp/');
       const mod = await import(/* @vite-ignore */ url);
       return (await mod.default({ noInitialRun: true, locateFile: (f: string) => `${import.meta.env.BASE_URL}cdp/${f}` })) as CdpFactory;
     })();

@@ -258,7 +258,7 @@ export function ParticleEngine() {
                 const r = PARTICLE_RECIPES.find((x) => x.id === e.target.value);
                 if (r) {
                   const old = useApp.getState().particle;
-                  const patch = r.make(old) as Record<string, unknown>;
+                  const patch = r.make(old) as unknown as Record<string, unknown>;
                   const changed = Object.keys(patch).filter((k) => JSON.stringify(patch[k]) !== JSON.stringify((old as unknown as Record<string, unknown>)[k]));
                   setParticle(patch as Partial<ParticleProject>);
                   setMessage({ text: `recipe “${r.label}” set up the particle engine (${patch.mode ?? old.mode} mode; changed: ${changed.join(', ') || 'nothing'}). Everything stays editable; your sound objects are untouched.` });

@@ -29,7 +29,8 @@ const vectorOf = (f: Record<string, number>) => KEYS.map((k) => (Number.isFinite
 let worker: Worker | null = null;
 let reqN = 0;
 const waiting = new Map<number, { ok: (p: number[][]) => void; fail: (e: Error) => void }>();
-function ask(m: Omit<MapRequest, 'req'>): Promise<number[][]> {
+type Ask = MapRequest extends infer T ? (T extends unknown ? Omit<T, 'req'> : never) : never;
+function ask(m: Ask): Promise<number[][]> {
   if (!worker) {
     worker = new Worker(new URL('./map.worker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = (e: MessageEvent<MapReply>) => {
