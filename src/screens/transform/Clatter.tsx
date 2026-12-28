@@ -77,13 +77,15 @@ const TRAJ: [Traj, string][] = [
 /** `sourceId` is the library sound id when the sound came from the library, otherwise a stable id made from the file */
 /** set for vocal gestures: the IPA symbol, category and roles travel with every event, and `ok` says whether the rights allow handing the sound to someone else */
 interface VocalInfo { ipa: string; cat: string; roles: string; ok: boolean }
-export interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string; vocal?: VocalInfo; /** the sound's own level in its bank, in dB (0 = as it is) */ gain?: number }
+export interface Item { name: string; buf: AudioBuffer; peak: number; rms: number; sourceId: string; familyId?: string; vocal?: VocalInfo; /** the sound's own level in its bank, in dB (0 = as it is) */ gain?: number; /** silence trimmed off: the part kept, in seconds of the whole sound, and the whole sound (to undo) */ cut?: [number, number]; whole?: AudioBuffer }
+/** the name its analyses are kept under: a trimmed sound is not the whole one */
+const keyOf = (it: Item) => (it.cut ? `${it.sourceId}@${it.cut[0].toFixed(4)}-${it.cut[1].toFixed(4)}` : it.sourceId);
 const itemGain = (it: Item) => ((it.gain ?? 0) <= -40 ? 0 : Math.pow(10, (it.gain ?? 0) / 20));
 const vocOf = (x: Sound): VocalInfo | undefined => (x.vocal ? { ipa: x.vocal.ipaSymbol ?? '', cat: x.vocal.category, roles: (x.punct ?? []).join(' '), ok: exportable(x) } : undefined);
 type Norm = 'off' | 'peak' | 'loud';
 /** a scene: a group of banks (and, if you like, a preset to recall on entering it) */
 interface Scene { name: string; banks: { P: Item[]; Q: Item[] }; preset: string }
-interface SessionRec { v: number; at: number; idx: number; s: Record<string, unknown>; scenes: { name: string; preset: string; banks: Record<'P' | 'Q', { id: string; name: string; lib: boolean; gain?: number }[]> }[] }
+interface SessionRec { v: number; at: number; idx: number; s: Record<string, unknown>; scenes: { name: string; preset: string; banks: Record<'P' | 'Q', { id: string; name: string; lib: boolean; gain?: number; cut?: [number, number] }[]> }[] }
 
 /** Tame processed sounds: compresses a rendered sound towards its own average level (a peak follower with 5 ms
  *  lookahead), then brings the average back, so its loud moments no longer jump out of the mix. amt 0..1 */
@@ -130,6 +132,45 @@ export function squashBuffer(ch: Float32Array[], sr: number, amt: number) {
   for (const d of ch) for (let i = 0; i < n; i++) d[i] *= k;
 }
 
+/** the part of a buffer between two times (seconds), as a new buffer */
+function cutBuffer(buf: AudioBuffer, a: number, b: number): AudioBuffer {
+  const i0 = Math.max(0, Math.min(buf.length - 1, Math.round(a * buf.sampleRate)));
+  const i1 = Math.max(i0 + 1, Math.min(buf.length, Math.round(b * buf.sampleRate)));
+  const out = new AudioBuffer({ length: i1 - i0, numberOfChannels: buf.numberOfChannels, sampleRate: buf.sampleRate });
+  for (let c = 0; c < buf.numberOfChannels; c++) out.copyToChannel(buf.getChannelData(c).subarray(i0, i1), c);
+  return out;
+}
+/** the sound without the silence before and after it (anything quieter than `db` below its peak), or null when there is nothing to take off */
+function trimSilence(it: Item, db: number): Item | null {
+  const buf = it.buf;
+  const sr = buf.sampleRate;
+  const thr = it.peak * Math.pow(10, db / 20);
+  let first = buf.length;
+  let last = -1;
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < first; i++) if (Math.abs(d[i]) > thr) { first = i; break; }
+    for (let i = d.length - 1; i > last; i--) if (Math.abs(d[i]) > thr) { last = i; break; }
+  }
+  if (last < first) return null;
+  // 5 ms are kept on each side, so the start and the end are not clipped
+  const pad = Math.round(0.005 * sr);
+  const i0 = Math.max(0, first - pad);
+  const i1 = Math.min(buf.length, last + 1 + pad);
+  if (i0 + (buf.length - i1) < 0.005 * sr) return null;
+  const base = it.cut?.[0] ?? 0;
+  const out = cutBuffer(buf, i0 / sr, i1 / sr);
+  return { ...it, buf: out, whole: it.whole ?? it.buf, cut: [base + i0 / sr, base + i1 / sr], ...measure(out) };
+}
+/** the whole sound again */
+function untrim(it: Item): Item {
+  if (!it.cut || !it.whole) return it;
+  const whole = it.whole;
+  const rest = { ...it };
+  delete rest.cut;
+  delete rest.whole;
+  return { ...rest, buf: whole, ...measure(whole) };
+}
 function measure(buf: AudioBuffer) {
   let peak = 0;
   let sum = 0;
@@ -1568,6 +1609,7 @@ export function ClatterView() {
   const [running, setRunning] = useState(false);
   const [recording, setRecording] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
+  const [trimDb, setTrimDb] = useState(-50);
   const [last, setLast] = useState('');
   const rec = useRef<TapRecorder | null>(null);
   const voices = useRef(0);
@@ -1609,7 +1651,7 @@ export function ClatterView() {
       speed: () => L.current.readSpeed, width: () => L.current.width, buildFx, rnd: () => R(),
       cross: () => L.current.crossSpeed,
       maxWait: () => (L.current.maxWait >= WAIT_NEVER ? Infinity : L.current.maxWait),
-      points: (item) => { const a = pointsOf(item.sourceId, item.buf); return a ? mergePoints(a, L.current.handPts[item.sourceId]) : null; },
+      points: (item) => { const a = pointsOf(keyOf(item), item.buf); return a ? mergePoints(a, L.current.handPts[keyOf(item)]) : null; },
       dropPct: () => L.current.dropPct,
       wander: () => (L.current.mode === 'metastable' ? (L.current.speedWander / 100) * WANDER_CENTS : 0),
       onCross: (c) => { crossLog.current.push({ ...c, at: performance.now() }); if (crossLog.current.length > 200) crossLog.current.shift(); },
@@ -1642,7 +1684,7 @@ export function ClatterView() {
   const brightQ = useRef<Item[]>([]);
   const brightBusy = useRef(false);
   const measureBright = (items: Item[]) => {
-    for (const it of items) if (!bright.current.has(it.sourceId) && !brightQ.current.includes(it)) brightQ.current.push(it);
+    for (const it of items) if (!bright.current.has(keyOf(it)) && !brightQ.current.includes(it)) brightQ.current.push(it);
     if (brightBusy.current || !brightQ.current.length) return;
     brightBusy.current = true;
     const next = () => {
@@ -1653,17 +1695,17 @@ export function ClatterView() {
       const n = Math.min(b.length, Math.round(b.sampleRate * 10));
       const x = mono(Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c).subarray(0, n)));
       analyseMono(`bright:${it.sourceId}:${Math.random()}`, x, b.sampleRate)
-        .then((f) => { bright.current.set(it.sourceId, Number.isFinite(f.bright_log) ? f.bright_log : 0); })
-        .catch(() => { bright.current.set(it.sourceId, 0); })
+        .then((f) => { bright.current.set(keyOf(it), Number.isFinite(f.bright_log) ? f.bright_log : 0); })
+        .catch(() => { bright.current.set(keyOf(it), 0); })
         .finally(() => { window.setTimeout(next, 10); });
     };
     next();
   };
   /** a bank in a meaningful order for Kinship: by family, then dark to bright (name order until every sound is measured) */
   const ordered = (bank: Item[]) => {
-    const all = bank.every((i) => bright.current.has(i.sourceId));
+    const all = bank.every((i) => bright.current.has(keyOf(i)));
     if (!all) measureBright(bank);
-    return [...bank].sort((a, b) => (a.familyId ?? '').localeCompare(b.familyId ?? '') || (all ? (bright.current.get(a.sourceId) ?? 0) - (bright.current.get(b.sourceId) ?? 0) : 0) || a.name.localeCompare(b.name));
+    return [...bank].sort((a, b) => (a.familyId ?? '').localeCompare(b.familyId ?? '') || (all ? (bright.current.get(keyOf(a)) ?? 0) - (bright.current.get(keyOf(b)) ?? 0) : 0) || a.name.localeCompare(b.name));
   };
   /** the weather's energy over the last 30 s, for the line in the panel */
   const wLog = useRef<{ at: number; e: number }[]>([]);
@@ -2097,7 +2139,7 @@ export function ClatterView() {
     if (l.mode === 'metastable' && l.slowOn && !sc && R() * 100 < l.slowChance) {
       voices.current++;
       const rp = plan;
-      pointsOf(rp.item.sourceId, rp.item.buf);
+      pointsOf(keyOf(rp.item), rp.item.buf);
       getReader(ctx).add(rp, t0, dest, conv, () => { voices.current--; });
       hearAt(ctx, t0);
       setLast(`slow reading ×${l.readSpeed.toFixed(2)} · ${rp.item.name} · reverb ${Math.round(rp.wet * 100)}%${rp.fx.length ? ` · chain: ${rp.fx.map((f) => f.text).join(' → ')}` : ''}`);
@@ -2444,8 +2486,19 @@ export function ClatterView() {
       </span>
       {banks[b].length === 0 ? <div style={{ fontSize: 12, marginTop: 6 }}>empty</div> : (
         <>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 6 }}>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Level of each sound (double-click a slider: back to 0 dB)</span>
+            <Button small title="takes the silence off the start and the end of every sound in this bank (the files and the library are not touched)" onClick={() => {
+              let n = 0;
+              let secs = 0;
+              const next = banks[b].map((it) => { const t = trimSilence(it, trimDb); if (!t) return it; n++; secs += it.buf.duration - t.buf.duration; return t; });
+              if (n) setBanks((x) => ({ ...x, [b]: next }));
+              setMsg({ text: n ? `bank ${b}: silence trimmed from ${n} sound${n > 1 ? 's' : ''} (${secs.toFixed(1)} s taken off)` : `bank ${b}: no silence to trim at ${trimDb} dB` });
+            }}>✂ trim silence</Button>
+            <select className="select" value={trimDb} onChange={(e) => setTrimDb(Number(e.target.value))} aria-label="silence is quieter than" title="silence is anything quieter than this, below the sound's own peak">
+              {[-30, -40, -50, -60, -70].map((d) => <option key={d} value={d}>{d} dB</option>)}
+            </select>
+            {banks[b].some((i) => i.cut) && <Button small onClick={() => setBanks((x) => ({ ...x, [b]: x[b].map(untrim) }))} title="the whole sounds again">undo trim</Button>}
             {banks[b].some((i) => i.gain) && <Button small onClick={() => setBanks((x) => ({ ...x, [b]: x[b].map((it) => (it.gain ? { ...it, gain: 0 } : it)) }))}>all to 0 dB</Button>}
           </div>
           <div style={{ maxHeight: 220, overflow: 'auto', fontSize: 12, lineHeight: 1.5, marginTop: 4, display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -2453,7 +2506,7 @@ export function ClatterView() {
               const setGain = (v: number) => setBanks((x) => ({ ...x, [b]: x[b].map((o, j) => (j === k ? { ...o, gain: v } : o)) }));
               return (
                 <div key={`${it.sourceId}:${k}`} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <span style={{ flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: (it.gain ?? 0) <= -40 ? 0.45 : 1 }} title={it.name}>{it.name}</span>
+                  <span style={{ flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: (it.gain ?? 0) <= -40 ? 0.45 : 1 }} title={it.name}>{it.cut ? '✂ ' : ''}{it.name} · {it.buf.duration.toFixed(1)} s</span>
                   <input type="range" min={-40} max={6} step={1} value={it.gain ?? 0} onChange={(e) => setGain(Number(e.target.value))} onDoubleClick={() => setGain(0)} style={{ width: 130 }} aria-label={`level of ${it.name}`} />
                   <span style={{ width: 48, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{(it.gain ?? 0) <= -40 ? 'off' : `${(it.gain ?? 0) > 0 ? '+' : ''}${it.gain ?? 0} dB`}</span>
                   <Button small onClick={() => setBanks((x) => ({ ...x, [b]: x[b].filter((_, j) => j !== k) }))} title={`remove ${it.name} from bank ${b} (the file and the library are not touched)`}>×</Button>
@@ -2629,7 +2682,7 @@ export function ClatterView() {
           const ch = Array.from({ length: it.buf.numberOfChannels }, (_, c) => it.buf.getChannelData(c));
           await store.saveClatterFile(it.sourceId, encodeWav(ch, it.buf.sampleRate, [], { bits: 24, info: { INAM: it.name, ISFT: 'unPOINT' } }));
         }
-        return { id: it.sourceId, name: it.name, lib, ...(it.gain ? { gain: it.gain } : {}) };
+        return { id: it.sourceId, name: it.name, lib, ...(it.gain ? { gain: it.gain } : {}), ...(it.cut ? { cut: it.cut } : {}) };
       };
       const outScenes: SessionRec['scenes'] = [];
       for (const sc of all) outScenes.push({ name: sc.name, preset: sc.preset, banks: { P: await Promise.all(sc.banks.P.map(refd)), Q: await Promise.all(sc.banks.Q.map(refd)) } });
@@ -2648,7 +2701,14 @@ export function ClatterView() {
       const rec = (await store.listClatter()).find((x) => x.name === name)?.value as SessionRec | undefined;
       if (!rec || !Array.isArray(rec.scenes) || !rec.scenes.length) throw new Error('that session is empty or unreadable');
       let missing = 0;
-      const toItem = async (r: { id: string; name: string; lib: boolean; gain?: number }): Promise<Item | null> => {
+      const toItem = async (r: { id: string; name: string; lib: boolean; gain?: number; cut?: [number, number] }): Promise<Item | null> => {
+        const it = await wholeItem(r);
+        if (!it || !r.cut || !(r.cut[1] > r.cut[0])) return it;
+        // trimmed when it was saved: the same part again
+        const part = cutBuffer(it.buf, r.cut[0], r.cut[1]);
+        return { ...it, buf: part, whole: it.buf, cut: r.cut, ...measure(part) };
+      };
+      const wholeItem = async (r: { id: string; name: string; lib: boolean; gain?: number }): Promise<Item | null> => {
         if (r.lib) {
           const x = sounds.find((y) => y.id === r.id);
           const buf = x ? await getBuffer(x.id) : null;
@@ -2688,7 +2748,7 @@ export function ClatterView() {
     const n = all.reduce((a, sc) => a + sc.banks.P.length + sc.banks.Q.length, 0);
     if (!n) return;
     let sig = '';
-    try { sig = JSON.stringify([all.map((sc) => [sc.name, sc.banks.P.map((i) => [i.sourceId, i.gain ?? 0]), sc.banks.Q.map((i) => [i.sourceId, i.gain ?? 0])]), Object.entries(settings).map(([k, [v]]) => [k, v])]); } catch { return; }
+    try { sig = JSON.stringify([all.map((sc) => [sc.name, sc.banks.P.map((i) => [i.sourceId, i.gain ?? 0, i.cut ?? 0]), sc.banks.Q.map((i) => [i.sourceId, i.gain ?? 0, i.cut ?? 0])]), Object.entries(settings).map(([k, [v]]) => [k, v])]); } catch { return; }
     if (sig === autoSig.current) return;
     autoSig.current = sig;
     void writeSession(AUTOSAVE, true);
