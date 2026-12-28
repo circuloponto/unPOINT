@@ -1484,6 +1484,8 @@ export function ClatterView() {
   /* Tame processed sounds */
   const [squashOn, setSquashOn] = useState(true);
   const [squash, setSquash] = useState(60);
+  /** Plain: the files as they are: no transposition, Doppler, effects, processing, noise or tremolo (position, distance and reverb stay) */
+  const [plain, setPlain] = useState(false);
   const [weatherSeed, setWeatherSeed] = useState(() => 1 + Math.floor(Math.random() * 2 ** 30));
   // the three high-level controls: 50 leaves the detailed settings exactly as they are, less narrows them, more widens them
   const [depthOn, setDepthOn] = useState(true);
@@ -1564,7 +1566,7 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash });
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain });
   const fa = useRef<Axes | null>(null);
   /** Metastable: the network, what it hears with, the analyser on the mix, and the readings waiting to be taken */
   const meta = useRef<MetaState | null>(null);
@@ -1649,7 +1651,7 @@ export function ClatterView() {
   const [form, setForm] = useState<FormSpec>(defaultSpec);
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash };
+  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain };
   /** the axes in force: the form's, plus in Metastable mode the network's four values on density, register, grain and processing */
   const axesNow = (): Axes | null => {
     const m = meta.current;
@@ -1670,17 +1672,14 @@ export function ClatterView() {
     const b = baseL.current;
     if (!b) return;
     const a = axesNow();
-    const out = a ? shape(b, a) : b;
-    // the network and the weather may not lift a chance the user set to 0 (the form still may, as before)
-    const netOn = b.mode === 'metastable' && !!meta.current;
-    const wOn = b.weather !== 'off';
-    if ((netOn || wOn) && (b.fxChance === 0 || b.modChance === 0 || (wOn && (b.noisePct === 0 || b.intrPct === 0)))) {
-      const formOnly = fa.current ? shape(b, fa.current) : b;
-      if (b.fxChance === 0) out.fxChance = formOnly.fxChance;
-      if (b.modChance === 0) out.modChance = formOnly.modChance;
-      if (wOn && b.noisePct === 0) out.noisePct = formOnly.noisePct;
-      if (wOn && b.intrPct === 0) out.intrPct = formOnly.intrPct;
-    }
+    let out = a ? { ...shape(b, a) } : { ...b };
+    // a chance set to 0 stays 0: nothing (form, network, weather) brings effects, processing, noise or interruptions back
+    if (b.fxChance === 0) out.fxChance = 0;
+    if (b.modChance === 0) out.modChance = 0;
+    if (b.noisePct === 0) out.noisePct = 0;
+    if (b.intrPct === 0) out.intrPct = 0;
+    // Plain: the files as they are (where they are, how far and in what space still moves)
+    if (b.plain) out = { ...out, pitchOn: false, dopSt: 0, fxChance: 0, modChance: 0, noisePct: 0, intrPct: 0, tremDepth: 0, journeyFx: 0, speedWander: 0, dropPct: 0 };
     L.current = out;
   };
   baseL.current = baseNow;
@@ -1822,7 +1821,7 @@ export function ClatterView() {
     const fx: FxSpec[] = opt?.fx ? [...opt.fx] : [];
     const journey = kind === 'journey';
     const pool = FX.map((f) => f[0]).filter((k) => l.fxOn[k]);
-    if (!opt?.fx && pool.length && R() * 100 < (journey ? l.journeyFx : l.fxChance)) {
+    if (!opt?.fx && pool.length && R() * 100 < (journey ? (l.fxChance > 0 ? l.journeyFx : 0) : l.fxChance)) {
       const count = 1 + Math.floor(R() * Math.min(l.fxMax, pool.length));
       pool.sort(() => R() - 0.5);
       for (const k of pool.slice(0, count)) fx.push(drawFx(k));
@@ -2025,6 +2024,10 @@ export function ClatterView() {
     if (forced) plan = forced;
     else if (!plan) plan = draw(y, sc && sc.steer && l.pitchOn ? { semis: (sc.z / 1.5) * l.pitch } : undefined);
     if (!plan) return;
+    // transposition off: no sound is transposed, also not an echo, a mutation or a journey's relative
+    if (!l.pitchOn && plan.semis !== 0) plan = { ...plan, semis: 0, rate: 1, dur: plan.span };
+    // Plain: no effect chain or noise, also on a returning sound
+    if (l.plain && (plan.fx.length || plan.noise)) plan = { ...plan, fx: [], noise: undefined, squash: undefined };
     if (tip) plan = { ...plan, tip };
     // a returning sound keeps its identity: it is not re-processed at random
     if (!forced && plan.relation === 'first' && l.modChance > 0 && R() * 100 < l.modChance && (plan.kind !== 'journey' || R() * 100 < l.journeyFx)) plan = await bake(plan);
@@ -2426,7 +2429,7 @@ export function ClatterView() {
     mix: [mix, setMix], rate: [rate, setRate], loose: [loose, setLoose], maxVoices: [maxVoices, setMaxVoices], pitch: [pitch, setPitch], pitchOn: [pitchOn, setPitchOn],
     trajOn: [trajOn, (v: Record<Traj, boolean>) => setTrajOn((c) => ({ ...c, ...v }))], noisePct: [noisePct, setNoisePct], outDb: [outDb, setOutDb], cqOn: [cqOn, setCqOn], cqAmt: [cqAmt, setCqAmt], cqMax: [cqMax, setCqMax], cqTilt: [cqTilt, setCqTilt], intrPct: [intrPct, setIntrPct], intrCut: [intrCut, setIntrCut], intrBack: [intrBack, setIntrBack], noiseAmt: [noiseAmt, setNoiseAmt], noiseDb: [noiseDb, setNoiseDb], noiseMix: [noiseMix, setNoiseMix], noiseLo: [noiseLo, setNoiseLo], noiseHi: [noiseHi, setNoiseHi], noiseSpeed: [noiseSpeed, setNoiseSpeed], noiseOn: [noiseOn, (v: Record<NoiseKind, boolean>) => setNoiseOn((c) => ({ ...c, ...v }))], balance: [balance, setBalance], journeyFx: [journeyFx, setJourneyFx], journeyLink: [journeyLink, setJourneyLink], tremDepth: [tremDepth, setTremDepth], dopSt: [dopSt, setDopSt], distAmt: [distAmt, setDistAmt], width: [width, setWidth], revMin: [revMin, setRevMin], revMax: [revMax, setRevMax], rev: [rev, (v: RevP) => setRevState({ ...REV0, ...v })],
     slice: [slice, setSlice], sliceMin: [sliceMin, setSliceMin], sliceMax: [sliceMax, setSliceMax], fadeOn: [fadeOn, setFadeOn], fadeMin: [fadeMin, setFadeMin], fadeMax: [fadeMax, setFadeMax],
-    mode: [mode, setMode], tension: [tension, setTension], coupling: [coupling, setCoupling], germ: [germ, setGerm], slowOn: [slowOn, setSlowOn], slowChance: [slowChance, setSlowChance], readSpeed: [readSpeed, setReadSpeed], handPts: [handPts, setHandPts], crossSpeed: [crossSpeed, setCrossSpeed], maxWait: [maxWait, setMaxWait], dropPct: [dropPct, setDropPct], speedWander: [speedWander, setSpeedWander], weather: [weather, setWeather], together: [together, setTogether], kinship: [kinship, setKinship], squashOn: [squashOn, setSquashOn], squash: [squash, setSquash], weatherSeed: [weatherSeed, setWeatherSeed], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
+    mode: [mode, setMode], tension: [tension, setTension], coupling: [coupling, setCoupling], germ: [germ, setGerm], slowOn: [slowOn, setSlowOn], slowChance: [slowChance, setSlowChance], readSpeed: [readSpeed, setReadSpeed], handPts: [handPts, setHandPts], crossSpeed: [crossSpeed, setCrossSpeed], maxWait: [maxWait, setMaxWait], dropPct: [dropPct, setDropPct], speedWander: [speedWander, setSpeedWander], weather: [weather, setWeather], together: [together, setTogether], kinship: [kinship, setKinship], squashOn: [squashOn, setSquashOn], squash: [squash, setSquash], plain: [plain, setPlain], weatherSeed: [weatherSeed, setWeatherSeed], vary: [vary, setVary], ident: [ident, setIdent], recur: [recur, setRecur], recProb: [recProb, setRecProb], recMin: [recMin, setRecMin], recMax: [recMax, setRecMax],
     recDepth: [recDepth, setRecDepth], recPending: [recPending, setRecPending], wEcho: [wEcho, setWEcho], wMut: [wMut, setWMut], wRel: [wRel, setWRel],
     depthOn: [depthOn, setDepthOn], depth: [depth, setDepth], depthFx: [depthFx, setDepthFx], depthDb: [depthDb, setDepthDb], depthRev: [depthRev, setDepthRev],
     bandOn: [bandOn, setBandOn], bandF: [bandF, setBandF], bandW: [bandW, setBandW],
@@ -2684,6 +2687,7 @@ export function ClatterView() {
                 <Button key={k} small active={mode === k} onClick={() => { setMode(k); mem.current = { n: 0, hist: [] }; }}>{l}</Button>
               ))}
             </span>
+            <Button active={plain} onClick={() => setPlain(!plain)} title="the files as they are: no transposition, Doppler, effects, processing, noise or tremolo. Position, distance and reverb stay">{plain ? '● Plain: files as they are' : '○ Plain'}</Button>
             <div style={{ width: 260 }}><Slider label="Output level (all of Clatter)" value={outDb} min={-60} max={6} step={0.5} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={setOutDb} /></div>
             <Button small onClick={() => foldAll('clatter', false)} title="open every section">▾ open all</Button>
             <Button small onClick={() => foldAll('clatter', true)} title="close every section">▸ close all</Button>
