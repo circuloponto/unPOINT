@@ -135,7 +135,8 @@ export function shape<T extends Shapable>(l: T, a: Axes): T {
   return {
     ...l,
     pitch: Math.min(48, l.pitch * mul(a.register, 2)),
-    noisePct: pct(l.noisePct, a.noise, 60),
+    // noise can rise to four times its own setting at most (and never past 60%): a little noise stays a little
+    noisePct: l.noisePct >= 60 ? pct(l.noisePct, a.noise, 60) : pct(l.noisePct, a.noise, Math.min(60, l.noisePct * 4)),
     intrPct: pct(l.intrPct, a.interrupt, 40),
     revMin: pct(l.revMin, a.space, 80),
     revMax: pct(l.revMax, a.space, 90),

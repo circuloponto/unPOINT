@@ -1,7 +1,7 @@
 /**
  * Audio engine. The UI never touches Web Audio directly; it goes through here.
  *
- * Signal path:  buffer source -> master gain -> limiter -> analyser -> destination
+ * Signal path:  buffer source -> master gain -> limiter -> soft ceiling -> analyser -> destination
  *
  * The limiter is a safety net for the composer's hearing (Merzbow-level output is expected).
  * Heavy DSP will live in AudioWorklets and WebAssembly modules added in later phases.
@@ -26,6 +26,7 @@ class Engine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private limiter: DynamicsCompressorNode | null = null;
+  private ceiling: WaveShaperNode | null = null;
   private analyser: AnalyserNode | null = null;
   private meterBuf: Float32Array<ArrayBuffer> | null = null;
 
@@ -58,11 +59,27 @@ class Engine {
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
 
-      master.connect(limiter).connect(analyser).connect(ctx.destination);
+      // the limiter needs a moment to react, so fast peaks pass it and would be cut hard at the output (a crackle).
+      // A soft ceiling after it: untouched below 0.8, then rounded off so nothing goes past 0.99.
+      // (a shaper only reads -1..1, so the signal is halved going in: the curve covers -2..2)
+      const half = ctx.createGain();
+      half.gain.value = 0.5;
+      const ceiling = ctx.createWaveShaper();
+      const N = 8193;
+      const curve = new Float32Array(N);
+      for (let i = 0; i < N; i++) {
+        const v = (i / (N - 1)) * 4 - 2;
+        const a = Math.abs(v);
+        curve[i] = a <= 0.8 ? v : Math.sign(v) * (0.8 + 0.19 * Math.tanh((a - 0.8) / 0.19));
+      }
+      ceiling.curve = curve;
+
+      master.connect(limiter).connect(half).connect(ceiling).connect(analyser).connect(ctx.destination);
 
       this.ctx = ctx;
       this.masterGain = master;
       this.limiter = limiter;
+      this.ceiling = ceiling;
       this.analyser = analyser;
       this.meterBuf = new Float32Array(analyser.fftSize);
     }
@@ -72,7 +89,7 @@ class Engine {
 
   /** What reaches the speakers (after master gain and limiter): the thing to record to capture what is heard. */
   get heard(): AudioNode | null {
-    return this.limiter;
+    return this.ceiling;
   }
 
   get input(): AudioNode | null {
