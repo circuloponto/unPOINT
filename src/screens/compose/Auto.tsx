@@ -584,7 +584,7 @@ export function Auto({ modeSwitch }: { modeSwitch: React.ReactNode }) {
           <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>choose a folder</span>
         </label>
         <label style={{ display: 'inline-block', marginLeft: 8 }}>
-          <input type="file" multiple accept="audio/*,.zip,.csv" style={{ display: 'none' }} onChange={(e) => { void loadFiles([...(e.target.files ?? [])]); e.target.value = ''; }} />
+          <input type="file" multiple accept="audio/*,.aif,.aiff,.aifc,.zip,.csv" style={{ display: 'none' }} onChange={(e) => { void loadFiles([...(e.target.files ?? [])]); e.target.value = ''; }} />
           <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>or add files</span>
         </label>
       </div>

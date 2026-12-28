@@ -256,7 +256,7 @@ export function StudyView() {
   const lbl = { textTransform: 'none', letterSpacing: 0 } as const;
   const fileBtn = (text: string, as: 'passage' | 'target') => (
     <label className="btn small" style={{ border: '1px solid var(--line-strong)', padding: '3px 8px', cursor: 'pointer' }}>{text}
-      <input type="file" accept="audio/*" style={{ display: 'none' }} onChange={(e) => { void loadFile(e.target.files?.[0], as); e.target.value = ''; }} />
+      <input type="file" accept="audio/*,.aif,.aiff,.aifc" style={{ display: 'none' }} onChange={(e) => { void loadFile(e.target.files?.[0], as); e.target.value = ''; }} />
     </label>
   );
 

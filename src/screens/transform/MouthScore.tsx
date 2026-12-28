@@ -108,7 +108,7 @@ export function MouthScore({ fire, stopRef }: { fire: (sc: Score) => void; stopR
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <Button active={recording} onClick={() => void toggleRec()}>{recording ? '■ Stop recording' : '● Record a mouth take'}</Button>
         <label style={{ display: 'inline-block' }}>
-          <input type="file" accept="audio/*" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files?.[0]; if (f) void load(f, f.name); e.target.value = ''; }} />
+          <input type="file" accept="audio/*,.aif,.aiff,.aifc" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files?.[0]; if (f) void load(f, f.name); e.target.value = ''; }} />
           <span className="btn small" style={{ border: '1px solid var(--line-strong)', padding: '5px 10px', cursor: 'pointer', display: 'inline-block' }}>or open a file</span>
         </label>
         <Button small disabled={!selectedId} onClick={async () => { const b = selectedId ? await getBuffer(selectedId) : null; if (b) void load(b, 'library take'); }}>the selected library sound</Button>

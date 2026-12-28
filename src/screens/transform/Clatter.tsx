@@ -2408,7 +2408,7 @@ export function ClatterView() {
         <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>Upload a folder into bank {b}</span>
       </label>
       <label style={{ display: 'inline-block', marginLeft: 8 }}>
-        <input type="file" multiple accept="audio/*" style={{ display: 'none' }} onChange={(e) => { void load(b, e.target.files); e.target.value = ''; }} />
+        <input type="file" multiple accept="audio/*,.aif,.aiff,.aifc" style={{ display: 'none' }} onChange={(e) => { void load(b, e.target.files); e.target.value = ''; }} />
         <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>or add files</span>
       </label>
       <Button small onClick={() => void addFromLibrary(b)} title="adds the sounds ticked in the list below and the ones selected in the library on the left">+ ticked / selected library sounds ({new Set([...picked, ...selection]).size})</Button>

@@ -277,7 +277,7 @@ export function Voice({ modeSwitch }: { modeSwitch: React.ReactNode }) {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <Button active={recording} onClick={() => void toggleRec()}>{recording ? '■ Stop recording' : '● Record with the microphone'}</Button>
           <label style={{ display: 'inline-block' }}>
-            <input type="file" accept="audio/*" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files?.[0]; if (f) void loadTake(f, f.name, true); e.target.value = ''; }} />
+            <input type="file" accept="audio/*,.aif,.aiff,.aifc" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files?.[0]; if (f) void loadTake(f, f.name, true); e.target.value = ''; }} />
             <span className="btn small" style={{ border: '1px solid var(--line-strong)', padding: '5px 10px', cursor: 'pointer', display: 'inline-block' }}>or open a file</span>
           </label>
           <Button small disabled={!selectedId} onClick={async () => { const b = selectedId ? await getBuffer(selectedId) : null; if (b) { setTake({ buf: b, name: 'library take' }); setResult(null); } }}>the selected library sound</Button>
@@ -322,7 +322,7 @@ export function Voice({ modeSwitch }: { modeSwitch: React.ReactNode }) {
           <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>choose a folder</span>
         </label>
         <label style={{ display: 'inline-block', marginLeft: 8 }}>
-          <input type="file" multiple accept="audio/*,.zip" style={{ display: 'none' }} onChange={(e) => { void loadMatter([...(e.target.files ?? [])]); e.target.value = ''; }} />
+          <input type="file" multiple accept="audio/*,.aif,.aiff,.aifc,.zip" style={{ display: 'none' }} onChange={(e) => { void loadMatter([...(e.target.files ?? [])]); e.target.value = ''; }} />
           <span className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer', display: 'inline-block' }}>or add files</span>
         </label>
         <div style={{ marginTop: 8, display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>

@@ -1,5 +1,6 @@
 import { store } from '../lib/db';
 import { engine } from './engine';
+import { decodeAiff, isAiff } from './aiff';
 
 const cache = new Map<string, AudioBuffer>();
 const MAX_CACHED = 12;
@@ -7,6 +8,8 @@ const MAX_CACHED = 12;
 export async function decodeBlob(blob: Blob): Promise<AudioBuffer> {
   const ctx = await engine.ensure();
   const data = await blob.arrayBuffer();
+  // AIFF is read here: Chrome and Firefox cannot decode it themselves
+  if (isAiff(data)) return decodeAiff(data);
   return ctx.decodeAudioData(data);
 }
 

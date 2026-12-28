@@ -6,7 +6,7 @@
  */
 import { fxIn } from '../../audio/fxChannel';
 import { useEffect, useRef, useState } from 'react';
-import { getBuffer } from '../../audio/buffers';
+import { decodeBlob, getBuffer } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
 import { TapRecorder } from '../../audio/tapRecorder';
 import { Button, Panel } from '../../components/ui';
@@ -238,7 +238,8 @@ export function CouveeView() {
     if (!f || !node.current) return;
     try {
       const ctx = await engine.ensure();
-      const a = await ctx.decodeAudioData(await f.arrayBuffer());
+      void ctx;
+      const a = await decodeBlob(f);
       const n = Math.min(a.length, a.sampleRate * 300);
       closeMic();
       node.current.port.postMessage({ t: 'load', l: a.getChannelData(0).slice(0, n), r: a.getChannelData(Math.min(1, a.numberOfChannels - 1)).slice(0, n), rate: a.sampleRate });
@@ -478,7 +479,7 @@ export function CouveeView() {
             <Button active={mode === 'live'} onClick={() => void input('live')}>{mode === 'live' ? 'Stop live input' : 'Live input'}</Button>
             <Button active={recording} onClick={() => void toggleRec()}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>
             <Button onClick={() => fileIn.current?.click()}>Open a sound file</Button>
-            <input ref={fileIn} type="file" accept="audio/*" hidden onChange={(e) => { void openFile(e.target.files?.[0]); e.target.value = ''; }} />
+            <input ref={fileIn} type="file" accept="audio/*,.aif,.aiff,.aifc" hidden onChange={(e) => { void openFile(e.target.files?.[0]); e.target.value = ''; }} />
             <Button small disabled={!canUndo} onClick={doUndo}>Undo</Button>
           </div>
           {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
