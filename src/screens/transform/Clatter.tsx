@@ -1536,6 +1536,10 @@ export function ClatterView() {
   const [modWild, setModWild] = useState(50);
   const [modSecs, setModSecs] = useState(3);
   const [modTabs, setModTabs] = useState<Record<string, boolean>>(DEFAULT_TABS);
+  /** single processors switched off inside a group that is on (by module id) */
+  const [modOff, setModOff] = useState<Record<string, boolean>>({});
+  /** the group whose processors are shown for choosing (interface only) */
+  const [modOpen, setModOpen] = useState<string | null>(null);
   const [norm, setNorm] = useState<Norm>('loud');
   const [target, setTarget] = useState(-18);
   const [running, setRunning] = useState(false);
@@ -1560,7 +1564,7 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash });
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash });
   const fa = useRef<Axes | null>(null);
   /** Metastable: the network, what it hears with, the analyser on the mix, and the readings waiting to be taken */
   const meta = useRef<MetaState | null>(null);
@@ -1645,7 +1649,7 @@ export function ClatterView() {
   const [form, setForm] = useState<FormSpec>(defaultSpec);
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash };
+  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash };
   /** the axes in force: the form's, plus in Metastable mode the network's four values on density, register, grain and processing */
   const axesNow = (): Axes | null => {
     const m = meta.current;
@@ -1836,7 +1840,7 @@ export function ClatterView() {
   /** bakes a random chain of Transform processors, with random settings, into this plan's slice of sound */
   const bake = async (plan: Plan): Promise<Plan> => {
     const l = L.current;
-    const pool = UNIQUE.filter((m) => l.modTabs[m.tab] && !bad.current.has(m.id));
+    const pool = UNIQUE.filter((m) => l.modTabs[m.tab] && !l.modOff[m.id] && !bad.current.has(m.id));
     if (!pool.length || busy.current >= 2) return plan;
     busy.current++;
     try {
@@ -2427,7 +2431,7 @@ export function ClatterView() {
     depthOn: [depthOn, setDepthOn], depth: [depth, setDepth], depthFx: [depthFx, setDepthFx], depthDb: [depthDb, setDepthDb], depthRev: [depthRev, setDepthRev],
     bandOn: [bandOn, setBandOn], bandF: [bandF, setBandF], bandW: [bandW, setBandW],
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
-    modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs],
+    modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
     form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
   };
@@ -2909,16 +2913,43 @@ export function ClatterView() {
             <Slider label="Longest portion" value={sliceMax} min={10} max={5000} step={5} format={(v) => `${v} ms`} onChange={(v) => { setSliceMax(v); if (v < sliceMin) setSliceMin(v); }} />
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Each trigger plays a random piece of that length from a random place in the sound (short sounds play whole), with a tiny fade in and out.</span>
           </Panel>
-          <Panel title="Random processors (every Transform effect)" aside={<span className="label">{UNIQUE.filter((m) => modTabs[m.tab]).length} of {UNIQUE.length} available</span>}>
+          <Panel title="Random processors (every Transform effect)" aside={<span className="label">{UNIQUE.filter((m) => modTabs[m.tab] && !modOff[m.id]).length} of {UNIQUE.length} available</span>}>
             <Slider label="Chance that a sound is processed" value={modChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setModChance} />
             <Slider label="Most processors in one chain" value={modMax} min={1} max={4} step={1} onChange={setModMax} />
             <Slider label="Wildness of their settings" value={modWild} min={0} max={100} step={1} format={(v) => (v === 0 ? 'defaults' : `${v}%`)} onChange={setModWild} />
             <Slider label="Longest processed result" value={modSecs} min={0.5} max={10} step={0.5} format={(v) => `${v} s`} onChange={setModSecs} />
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {MOD_TABS.map((t) => (
-                <Button key={t} small active={!!modTabs[t]} onClick={() => setModTabs((x) => ({ ...x, [t]: !x[t] }))}>{TAB_LABEL(t)} ({UNIQUE.filter((m) => m.tab === t).length})</Button>
-              ))}
+              {MOD_TABS.map((t) => {
+                const all = UNIQUE.filter((m) => m.tab === t);
+                const on = all.filter((m) => !modOff[m.id]).length;
+                return (
+                  <span key={t} style={{ display: 'inline-flex' }}>
+                    <Button small active={!!modTabs[t]} onClick={() => setModTabs((x) => ({ ...x, [t]: !x[t] }))}>{TAB_LABEL(t)} ({on < all.length ? `${on}/${all.length}` : all.length})</Button>
+                    <Button small active={modOpen === t} onClick={() => setModOpen(modOpen === t ? null : t)} title="choose which processors of this group may be drawn">{modOpen === t ? '▴' : '▾'}</Button>
+                  </span>
+                );
+              })}
             </div>
+            {modOpen && (() => {
+              const all = UNIQUE.filter((m) => m.tab === modOpen).sort((a, b) => a.name.localeCompare(b.name));
+              const setAll = (off: boolean) => setModOff((x) => { const n = { ...x }; for (const m of all) { if (off) n[m.id] = true; else delete n[m.id]; } return n; });
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, border: '1px solid var(--line)', padding: 8 }}>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span className="label">{TAB_LABEL(modOpen)}{modTabs[modOpen] ? '' : ' (group is off)'}</span>
+                    <Button small onClick={() => setAll(false)}>all</Button>
+                    <Button small onClick={() => setAll(true)}>none</Button>
+                  </div>
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    {all.map((m) => (
+                      <Button key={m.id} small active={!modOff[m.id]} title={bad.current.has(m.id) ? 'dropped for this session: it failed or was too slow' : m.blurb} onClick={() => setModOff((x) => { const n = { ...x }; if (n[m.id]) delete n[m.id]; else n[m.id] = true; return n; })}>
+                        {m.name.replace(/^BEAST · /, '')}{bad.current.has(m.id) ? ' ✕' : ''}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A processed sound takes its slice, runs it through 1 up to the maximum processors drawn at random from the groups switched on, each with random settings (wildness 0 = their defaults, 100 = anywhere in their ranges), and plays the result. It is rendered just before it sounds, so heavy processors can make a trigger a little late; any that fail or are too slow here are dropped for the session. Modules that need a second sound use a random one from the banks.</span>
           </Panel>
           <Panel title="Random effect chain" aside={<span className="label">optional, new for every sound</span>}>
