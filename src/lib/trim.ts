@@ -11,7 +11,7 @@ export type TrimMode = 'replace' | 'copy';
  * (loop region shifts with it); 'copy' leaves the original and adds a new sound that
  * lists the original as its parent. Cuts are sample-exact and keep full float precision.
  */
-export async function trimSound(id: string, start: number, end: number, mode: TrimMode): Promise<string> {
+export async function trimSound(id: string, start: number, end: number, mode: TrimMode, tag = 'trim'): Promise<string> {
   const app = useApp.getState();
   const sound = app.sounds.find((s) => s.id === id);
   const buffer = await getBuffer(id);
@@ -51,8 +51,8 @@ export async function trimSound(id: string, start: number, end: number, mode: Tr
   }
 
   const taken = new Set(app.sounds.map((s) => s.name));
-  let name = `${sound.name}_trim`;
-  for (let i = 2; taken.has(name); i++) name = `${sound.name}_trim${i}`;
+  let name = `${sound.name}_${tag}`;
+  for (let i = 2; taken.has(name); i++) name = `${sound.name}_${tag}${i}`;
   const copy = app.addSound({
     name,
     kind: sound.kind,

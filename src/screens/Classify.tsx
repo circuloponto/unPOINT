@@ -353,6 +353,24 @@ export function Classify() {
   const audioRev = useApp((s) => s.audioRev);
   useEffect(() => setTrim(null), [sound?.id, audioRev]);
 
+  // a selection saved as its own sound: this file and the selection stay as they are
+  const [kept, setKept] = useState('');
+  const [keeping, setKeeping] = useState(false);
+  useEffect(() => setKept(''), [sound?.id]);
+  const keepSelection = async () => {
+    const r = trim ?? (sound?.loop ? { start: sound.loop.start, end: sound.loop.end } : null);
+    if (!sound || !r || keeping) return;
+    setKeeping(true);
+    try {
+      const id = await trimSound(sound.id, r.start, r.end, 'copy', 'sel');
+      const made = useApp.getState().sounds.find((x) => x.id === id);
+      setKept(`saved ${made?.name ?? 'selection'} (${f2(r.end - r.start)} s)`);
+    } catch (e) {
+      setKept(e instanceof Error ? e.message : 'could not save the selection');
+    }
+    setKeeping(false);
+  };
+
   // keep the engine's loop region in step with the sound
   const loop = sound?.loop ?? null;
   useEffect(() => {
@@ -402,6 +420,8 @@ export function Classify() {
               <span className="label">Drag tool</span>
               <Button small active={tool === 'loop'} onClick={() => setTool('loop')}>Loop</Button>
               <Button small active={tool === 'trim'} onClick={() => setTool('trim')}>Trim</Button>
+              <Button small disabled={(!trim && !sound.loop) || keeping} onClick={keepSelection} title="saves the selected part (the trim selection, or the loop if there is none) as a new sound in the library; this file is not changed, so you can select another part and save again">Selection → library</Button>
+              {kept && <span className="label">{kept}</span>}
               <Button small disabled={!loop} onClick={() => updateSound(sound.id, { loop: undefined })}>Clear loop</Button>
             </div>
             {nav}
