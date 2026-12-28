@@ -882,15 +882,20 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   const g = ctx.createGain();
   const sp = plan.dist && plan.spc && plan.spc.dop + plan.spc.amt > 0 ? spatialCurves(plan.curve, plan.dist, plan.dur, plan.spc.dop, plan.spc.amt) : null;
   const sd = Math.max(0.02, plan.dur);
-  // fades are drawn per sound; a sound never fades longer than half its own length
-  const fIn = Math.min(plan.fadeIn, plan.dur / 2);
-  const fOut = Math.min(plan.fadeOut, plan.dur / 2);
+  // the Doppler and the speed wander make the sound play faster at times, so the file can run out before plan.dur:
+  // the envelope must be closed by the earliest moment it could run out, or the sound is cut hard (a click like a jack plugged in)
+  let fast = 1;
+  if (sp) for (const s of sp.semis) fast = Math.max(fast, Math.pow(2, s / 12));
+  if (plan.wander) for (const c of plan.wander) fast = Math.max(fast, Math.pow(2, c / 1200));
+  const span = plan.sliced ? plan.span : Math.max(0, plan.item.buf.duration);
+  const end = Math.max(0.01, Math.min(plan.dur, span / Math.max(1e-6, plan.rate * fast) - 0.003));
+  // fades are drawn per sound; a sound never fades longer than half its own length, and always fades out a little (no hard end)
+  const fIn = Math.max(0.003, Math.min(plan.fadeIn, end / 2));
+  const fOut = Math.max(Math.min(0.006, end / 2), Math.min(plan.fadeOut, end / 2));
   g.gain.setValueAtTime(0, when);
-  g.gain.linearRampToValueAtTime(plan.level, when + Math.max(0.002, fIn));
-  if (fOut > 0.0005) {
-    g.gain.setValueAtTime(plan.level, when + Math.max(fIn, plan.dur - fOut));
-    g.gain.linearRampToValueAtTime(0, when + plan.dur);
-  }
+  g.gain.linearRampToValueAtTime(plan.level, when + fIn);
+  g.gain.setValueAtTime(plan.level, when + Math.max(fIn, end - fOut));
+  g.gain.linearRampToValueAtTime(0, when + end);
   // depth: a sound placed far back is quieter, duller, narrower and more in the reverb, but still travels its trajectory
   const dp = plan.depth ?? 0;
   const curve = dp > 0 ? plan.curve.map((v) => v * (1 - 0.3 * dp)) : plan.curve;
