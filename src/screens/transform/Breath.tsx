@@ -9,13 +9,38 @@ import { getBuffer } from '../../audio/buffers';
 import { engine } from '../../audio/engine';
 import { TapRecorder } from '../../audio/tapRecorder';
 import { Button, Panel, Select, Slider } from '../../components/ui';
+import { onsets } from '../../dsp/recipeFx';
 import { addRendered } from '../../lib/ingest';
 import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
 
-const VERSION = 1;
+const VERSION = 2;
 const loaded = new WeakSet<AudioContext>();
 type Anchor = 'start' | 'centre' | 'end';
+
+/** the part of a channel under a frequency, with no delay (filtered forwards, then backwards) */
+function lowOf(x: Float32Array, sr: number, hz: number): Float32Array {
+  const y = new Float32Array(x.length);
+  const w = (2 * Math.PI * Math.min(hz, sr * 0.45)) / sr;
+  const cs = Math.cos(w);
+  const al = Math.sin(w) / (2 * Math.SQRT1_2);
+  const a0 = 1 + al;
+  const b0 = (1 - cs) / 2 / a0, b1 = (1 - cs) / a0, a1 = (-2 * cs) / a0, a2 = (1 - al) / a0;
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < x.length; i++) {
+    const v = b0 * x[i] + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1; x1 = x[i]; y2 = y1; y1 = v;
+    y[i] = v;
+  }
+  x1 = 0; x2 = 0; y1 = 0; y2 = 0;
+  for (let i = y.length - 1; i >= 0; i--) {
+    const u = y[i];
+    const v = b0 * u + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1; x1 = u; y2 = y1; y1 = v;
+    y[i] = v;
+  }
+  return y;
+}
 
 export function BreathView() {
   const setView = useApp((s) => s.setView);
@@ -35,6 +60,32 @@ export function BreathView() {
   const [rev, setRev] = useState(false);
   const [gain, setGain] = useState(0.8);
   const [spring, setSpring] = useState(0);
+  // living loop: everything at 0 is the exact loop
+  const [life, setLife] = useState(100);
+  const [float, setFloat] = useState(0);
+  const [wobble, setWobble] = useState(40);
+  const [hold, setHold] = useState(false);
+  const [edge, setEdge] = useState('wrap');
+  const [drift, setDrift] = useState(0);
+  const [wander, setWander] = useState(0);
+  const [split, setSplit] = useState(false);
+  const [xover, setXover] = useState(200);
+  const [ratio, setRatio] = useState('1');
+  const [glide, setGlide] = useState(0);
+  const [glideCh, setGlideCh] = useState(0);
+  const [events, setEvents] = useState(0);
+  const [accent, setAccent] = useState('0');
+  const [react, setReact] = useState(0);
+  const [reso, setReso] = useState(0);
+  const [resoHz, setResoHz] = useState(110);
+  const [erode, setErode] = useState(0);
+  const [freeze, setFreeze] = useState(0);
+  const [scatter, setScatter] = useState(0);
+  const [throws, setThrows] = useState(0);
+  const [conv, setConv] = useState(0);
+  const convs = useRef<{ c: ConvolverNode; g: GainNode }[] | null>(null);
+  const convWhich = useRef(0);
+  const convAmt = useRef(0);
   const [head, setHead] = useState(0);
   const [recording, setRecording] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
@@ -60,6 +111,33 @@ export function BreathView() {
     return { a, b: a + len, len };
   };
   const send = (m: object) => node.current?.port.postMessage(m);
+  const lf = life / 100;
+  const living = () => ({
+    type: 'set',
+    float: (Math.min(100, hold ? Math.max(float, 60) : float) / 100) * lf,
+    wobble: wobble / 100,
+    pend: edge === 'pendulum',
+    drift: (drift / 100) * lf,
+    wander: (wander / 100) * lf,
+    split,
+    ratio: lf > 0 ? Number(ratio) : 1,
+    glide: glide * lf,
+    glideCh: (glideCh / 100) * lf,
+    events: (events / 100) * lf,
+    accent: lf > 0 ? Number(accent) : 0,
+    react: (react / 100) * lf,
+    reso: (reso / 100) * lf,
+    resoHz,
+    erode: (erode / 100) * lf,
+    freeze: (freeze / 100) * lf,
+    scatter: (scatter / 100) * lf,
+    throwCh: (throws / 100) * lf,
+  });
+  /** the bass of the sound, for the bass and clicks split */
+  const pushLow = (b: AudioBuffer) => {
+    const lo = Array.from({ length: Math.min(2, b.numberOfChannels) }, (_, c) => lowOf(b.getChannelData(c), b.sampleRate, xover));
+    node.current?.port.postMessage({ type: 'lo', lo }, lo.map((c) => c.buffer));
+  };
 
   // the audio node
   useEffect(() => {
@@ -68,9 +146,19 @@ export function BreathView() {
       const ctx = await engine.ensure();
       if (!loaded.has(ctx)) { await ctx.audioWorklet.addModule(`/breath-worklet.js?v=${VERSION}`); loaded.add(ctx); }
       if (dead) return;
-      const n = new AudioWorkletNode(ctx, 'breath-processor', { outputChannelCount: [2] });
+      const n = new AudioWorkletNode(ctx, 'breath-processor', { numberOfOutputs: 2, outputChannelCount: [2, 2] });
       n.port.onmessage = (e: MessageEvent) => { if (e.data.type === 'pos') setHead(e.data.pos); };
-      n.connect(fxIn('breath', ctx));
+      n.connect(fxIn('breath', ctx), 0);
+      // convolution: the second output (the clicks) goes through two convolvers that take turns
+      convs.current = [0, 1].map(() => {
+        const c = ctx.createConvolver();
+        const g = ctx.createGain();
+        g.gain.value = 0;
+        n.connect(c, 1);
+        c.connect(g);
+        g.connect(fxIn('breath', ctx));
+        return { c, g };
+      });
       node.current = n;
       setMsg(null);
     })();
@@ -78,6 +166,8 @@ export function BreathView() {
       dead = true;
       node.current?.disconnect();
       node.current = null;
+      convs.current?.forEach((x) => { x.c.disconnect(); x.g.disconnect(); });
+      convs.current = null;
     };
   }, []);
 
@@ -108,9 +198,61 @@ export function BreathView() {
       node.current.port.postMessage({ type: 'load', ch, sr: buf.sampleRate }, ch.map((c) => c.buffer));
       const r = region(1, 0);
       send({ type: 'set', a: r.a, b: r.b });
+      send({ type: 'set', fi: fadeIn / 1000, fo: fadeOut / 1000, rate, rev, gain, smooth: smooth / 1000 });
+      send(living());
+      if (buf.duration <= 600) {
+        const at = onsets(buf.getChannelData(0), buf.sampleRate, 0.6, Math.round(0.03 * buf.sampleRate));
+        send({ type: 'slices', at: Float64Array.from(at) });
+      }
+      if (split) pushLow(buf);
     };
     put();
   }, [buf]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // living loop controls
+  useEffect(() => { send(living()); }, [life, float, wobble, hold, edge, drift, wander, split, ratio, glide, glideCh, events, accent, react, reso, resoHz, erode, freeze, scatter, throws]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the bass, worked out again a moment after the split or its frequency changes
+  useEffect(() => {
+    if (!buf || !split) return;
+    const id = window.setTimeout(() => pushLow(buf), 250);
+    return () => window.clearTimeout(id);
+  }, [buf, split, xover]); // eslint-disable-line react-hooks/exhaustive-deps
+  // convolution: every 7 seconds a new piece of the same sound becomes the colour the clicks ring with
+  const convOn = conv > 0 && lf > 0;
+  useEffect(() => {
+    const amt = (conv / 100) * lf;
+    convAmt.current = amt;
+    const cv = convs.current;
+    if (!cv) return;
+    const ctx = cv[0].c.context;
+    cv[convWhich.current].g.gain.setTargetAtTime(amt, ctx.currentTime, 0.1);
+    if (amt <= 0) cv[1 - convWhich.current].g.gain.setTargetAtTime(0, ctx.currentTime, 0.1);
+  }, [conv, lf]);
+  useEffect(() => {
+    const cv = convs.current;
+    if (!cv || !buf || !convOn) return;
+    const ctx = cv[0].c.context;
+    const swap = () => {
+      const w = 1 - convWhich.current;
+      try {
+        const n = Math.max(64, Math.round((0.05 + Math.random() * 0.45) * buf.sampleRate));
+        const at = Math.floor(Math.random() * Math.max(1, buf.length - n));
+        const ir = ctx.createBuffer(2, n, ctx.sampleRate);
+        for (let c = 0; c < 2; c++) {
+          const src = buf.getChannelData(Math.min(c, buf.numberOfChannels - 1));
+          const d = ir.getChannelData(c);
+          for (let j = 0; j < n; j++) d[j] = at + j < src.length ? src[at + j] * Math.min(1, j / 64) * Math.pow(1 - j / n, 2) : 0;
+        }
+        cv[w].c.buffer = ir;
+      } catch { return; }
+      convWhich.current = w;
+      cv[w].g.gain.setTargetAtTime(convAmt.current, ctx.currentTime, 0.4);
+      cv[1 - w].g.gain.setTargetAtTime(0, ctx.currentTime, 0.4);
+    };
+    swap();
+    const id = window.setInterval(swap, 7000);
+    return () => window.clearInterval(id);
+  }, [buf, convOn]);
 
   // push controls
   useEffect(() => { const r = region(); send({ type: 'set', a: r.a, b: r.b }); }, [size, pos, anchor, minMs, maxPct, dur]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -124,9 +266,12 @@ export function BreathView() {
       const tag = (e.target as HTMLElement)?.tagName;
       if (e.code === 'Space' && tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'BUTTON') { e.preventDefault(); setPlaying((p) => !p); }
       if (e.key === 'Escape') setPlaying(false);
+      if (e.code === 'KeyF' && tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA' && !e.metaKey && !e.ctrlKey) setHold(true);
     };
+    const ku = (e: KeyboardEvent) => { if (e.code === 'KeyF') setHold(false); };
     window.addEventListener('keydown', kd);
-    return () => window.removeEventListener('keydown', kd);
+    window.addEventListener('keyup', ku);
+    return () => { window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku); };
   }, []);
 
   // the waveform with the loop region drawn on it
@@ -215,6 +360,11 @@ export function BreathView() {
     setMsg({ text: `saved ${s.name} to the library` });
   };
 
+  const pc = (v: number) => (v === 0 ? 'off' : `${v}%`);
+  const mechanical = () => {
+    setFloat(0); setDrift(0); setWander(0); setGlide(0); setGlideCh(0); setEvents(0); setAccent('0'); setRatio('1');
+    setReact(0); setReso(0); setErode(0); setFreeze(0); setScatter(0); setThrows(0); setConv(0);
+  };
   const r = region();
   return (
     <ScreenFrame
@@ -259,6 +409,52 @@ export function BreathView() {
             <Slider label="Fade out at the end of the region" value={fadeOut} min={0} max={1000} step={1} format={(v) => `${v} ms`} onChange={setFadeOut} />
             <Slider label="Region smoothing (how fast it follows the pointer)" value={smooth} min={2} max={500} step={1} format={(v) => `${v} ms`} onChange={setSmooth} />
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>The fades are never longer than the region itself: when it gets very small they shrink with it.</span>
+          </Panel>
+          <Panel title="Living loop" aside={<Button small onClick={mechanical}>Mechanical (all off)</Button>}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
+              With everything at 0 the loop is exact, the same every pass. Each control below lets it move a little. Life scales all of them at once.
+            </span>
+            <Slider label="Life (scales everything below)" value={life} min={0} max={100} step={1} format={pc} onChange={setLife} />
+            <Slider label="Float: how loosely the playhead holds to the exact loop" value={float} min={0} max={100} step={1} format={(v) => (v === 0 ? 'mechanical' : `${v}%`)} onChange={setFloat} />
+            <Slider label="Wobble: how much the floating playhead wanders" value={wobble} min={0} max={100} step={1} format={pc} onChange={setWobble} />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <Button small active={hold} onPointerDown={() => setHold(true)} onPointerUp={() => setHold(false)} onPointerLeave={() => setHold(false)}>Hold to float (or hold F)</Button>
+              <span className="label">At the edge</span>
+              <Select value={edge} onChange={setEdge} options={[{ value: 'wrap', label: 'jump back to the start' }, { value: 'pendulum', label: 'turn around (pendulum)' }]} />
+            </div>
+          </Panel>
+          <Panel title="Each pass a little different">
+            <Slider label="Drift: level and brightness change from pass to pass" value={drift} min={0} max={100} step={1} format={pc} onChange={setDrift} />
+            <Slider label="Wander zone: how far outside the region a pass may start" value={wander} min={0} max={100} step={1} format={(v) => (v === 0 ? 'off' : `${v}% of the loop`)} onChange={setWander} />
+            <Slider label="Small glide on most passes" value={glide} min={0} max={50} step={1} format={(v) => (v === 0 ? 'off' : `up to ${v} cents`)} onChange={setGlide} />
+            <Slider label="Large glide (3 to 12 semitones): how often" value={glideCh} min={0} max={50} step={1} format={pc} onChange={setGlideCh} />
+            <Slider label="A pass is skipped, reversed or repeated in pieces: how often" value={events} min={0} max={50} step={1} format={pc} onChange={setEvents} />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="label">Accent</span>
+              <Select value={accent} onChange={setAccent} options={[{ value: '0', label: 'none' }, { value: '3', label: 'every 3rd pass' }, { value: '5', label: 'every 5th pass' }, { value: '7', label: 'every 7th pass' }]} />
+            </div>
+          </Panel>
+          <Panel title="Bass and clicks">
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <Button small active={split} onClick={() => setSplit(!split)}>{split ? 'split: bass stays steady, clicks move' : 'not split: the whole sound moves'}</Button>
+              <span className="label">Clicks loop length</span>
+              <Select value={ratio} onChange={setRatio} options={[{ value: '1', label: 'same as the bass' }, { value: '0.99', label: '99% (slow phasing)' }, { value: '0.8', label: '80% (4 against 5)' }, { value: '0.75', label: '75% (3 against 4)' }, { value: '0.5', label: '50%' }]} />
+            </div>
+            <Slider label="Split at" value={xover} min={60} max={600} step={5} format={(v) => `${v} Hz`} onChange={setXover} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
+              When split, skips, reverses, repeats, scatter, erode and throws touch the clicks only. The bass floats and drifts much less.
+            </span>
+          </Panel>
+          <Panel title="Behaviours (best one or two at a time)">
+            <Slider label="React: each click ducks the bass and dips its pitch (needs the split)" value={react} min={0} max={100} step={1} format={pc} onChange={setReact} />
+            <Slider label="Resonate: clicks ring tuned resonators" value={reso} min={0} max={100} step={1} format={pc} onChange={setReso} />
+            <Slider label="Resonate: lowest note" value={resoHz} min={40} max={440} step={1} format={(v) => `${v} Hz`} onChange={setResoHz} />
+            <Slider label="Erode: each pass wears the sound down" value={erode} min={0} max={100} step={1} format={pc} onChange={setErode} />
+            <div><Button small onClick={() => send({ type: 'heal' })}>Heal: bring the original sound back</Button></div>
+            <Slider label="Freeze: now and then a moment is held as a drone" value={freeze} min={0} max={100} step={1} format={pc} onChange={setFreeze} />
+            <Slider label="Scatter: at a transient, jump to another one" value={scatter} min={0} max={100} step={1} format={pc} onChange={setScatter} />
+            <Slider label="Throws: one pass is sent to an echo: how often" value={throws} min={0} max={50} step={1} format={pc} onChange={setThrows} />
+            <Slider label="Convolution: clicks ring with a piece of the same sound" value={conv} min={0} max={100} step={1} format={pc} onChange={setConv} />
           </Panel>
           <Panel title="Playback">
             <Slider label="Speed and pitch" value={rate} min={0.1} max={4} step={0.01} format={(v) => `×${v.toFixed(2)}`} onChange={setRate} />
