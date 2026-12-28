@@ -16,7 +16,7 @@ import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
 import { filesOf, measure, trimSilence, unzip } from './Auto';
 
-const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
+const AUDIO = /\.(wav|aif|aiff|aifc|mp3|flac|ogg|m4a|aac|opus)$/i;
 interface Item { name: string; buf: AudioBuffer; rms: number; peak: number; env: Float32Array; d: Desc }
 interface Cand { i: number; d: number }
 

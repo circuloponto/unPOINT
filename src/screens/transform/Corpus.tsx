@@ -16,7 +16,7 @@ import { ScreenFrame } from '../ScreenFrame';
 const W = 1000;
 const H = 220;
 const RULER = 18;
-const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
+const AUDIO = /\.(wav|aif|aiff|aifc|mp3|flac|ogg|m4a|aac|opus)$/i;
 const LICENCES: LicenceStatus[] = ['unknown', 'owned', 'licensed', 'permission', 'reference-only'];
 const STATUSES: AnalysisStatus[] = ['awaiting', 'partial', 'full'];
 

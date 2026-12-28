@@ -27,7 +27,7 @@ const FORMS: [Form, string, string][] = [
   ['waves', 'waves', 'swells and recedes several times'],
   ['sections', 'sections', 'random sections, some busy, some nearly empty'],
 ];
-const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
+const AUDIO = /\.(wav|aif|aiff|aifc|mp3|flac|ogg|m4a|aac|opus)$/i;
 /** `role`, `fam`, `eid`, `parent`, `srcId` and `rel` come from a Clatter export's sounds.csv, when one was dropped with the sounds */
 interface Obj { name: string; buf: AudioBuffer; rms: number; peak: number; rev?: AudioBuffer; role?: PhaseRole; fam?: string; eid?: string; parent?: string; srcId?: string; rel?: string; dropped?: boolean }
 const ROLES: [PhaseRole, string][] = [['attack', 'attack'], ['continuation', 'continuation'], ['ending', 'ending']];

@@ -134,7 +134,7 @@ const famOf = (tags: string[]) => tags.find((t) => t.startsWith('family:'))?.sli
 function Panel(p: React.ComponentProps<typeof BasePanel>) {
   return <BasePanel fold foldKey="clatter" defaultShut {...p} />;
 }
-const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
+const AUDIO = /\.(wav|aif|aiff|aifc|mp3|flac|ogg|m4a|aac|opus)$/i;
 
 export type Fx = 'lowpass' | 'highpass' | 'bandpass' | 'echo' | 'distort' | 'crush' | 'tremolo' | 'ring';
 export const FX: [Fx, string][] = [['lowpass', 'low-pass'], ['highpass', 'high-pass'], ['bandpass', 'band-pass'], ['echo', 'echo'], ['distort', 'distortion'], ['crush', 'bit crush'], ['tremolo', 'tremolo'], ['ring', 'ring mod']];

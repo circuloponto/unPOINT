@@ -22,7 +22,7 @@ import { ScreenFrame } from '../ScreenFrame';
 import { filesOf, trimSilence, unzip } from '../compose/Auto';
 import { buildFx, drawFx, FX, type FxNode } from './Clatter';
 
-const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
+const AUDIO = /\.(wav|aif|aiff|aifc|mp3|flac|ogg|m4a|aac|opus)$/i;
 const HUES = ['#00ff9c', '#ffb02e', '#5ec8ff', '#ff5e8a', '#c58bff'];
 const PANS = [-0.7, 0.7, -0.25, 0.25, 0];
 const REG = [150, 400, 1000, 2500, 6000];

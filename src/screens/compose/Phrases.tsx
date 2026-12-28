@@ -17,7 +17,7 @@ import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
 import { filesOf, measure, trimSilence, unzip } from './Auto';
 
-const AUDIO = /\.(wav|aif|aiff|mp3|flac|ogg|m4a|aac|opus)$/i;
+const AUDIO = /\.(wav|aif|aiff|aifc|mp3|flac|ogg|m4a|aac|opus)$/i;
 const ROLES: PhaseRole[] = ['attack', 'continuation', 'ending'];
 const SHORT: Record<PhaseRole, string> = { attack: 'A', continuation: 'C', ending: 'E' };
 const COLOR: Record<PhaseRole, string> = { attack: '#ff8a5c', continuation: '#7fc8ff', ending: '#b59cff' };
