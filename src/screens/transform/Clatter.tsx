@@ -1483,11 +1483,13 @@ export function ClatterView() {
   const [sceneIdx, setSceneIdx] = useState(0);
   /** other scenes that sound together with the one shown: their banks join its banks */
   const [also, setAlso] = useState<number[]>([]);
+  /** mixed: one stream of sounds drawn from all of them; apart: each scene triggers on its own, with its own preset */
+  const [alsoHow, setAlsoHow] = useState<'mixed' | 'apart'>('apart');
   const playBanks = useMemo(() => {
-    const more = also.filter((j) => j !== sceneIdx && scenes[j]);
+    const more = alsoHow === 'mixed' ? also.filter((j) => j !== sceneIdx && scenes[j]) : [];
     if (!more.length) return banks;
     return { P: [...banks.P, ...more.flatMap((j) => scenes[j].banks.P)], Q: [...banks.Q, ...more.flatMap((j) => scenes[j].banks.Q)] };
-  }, [banks, scenes, sceneIdx, also]);
+  }, [banks, scenes, sceneIdx, also, alsoHow]);
   const [loading, setLoading] = useState<string | null>(null);
   const [mix, setMix] = useState(50); // share of triggers drawn from Q when both banks hold sounds
   const [rate, setRate] = useState(4);
@@ -1845,9 +1847,9 @@ export function ClatterView() {
   }, [rev]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** draws everything random about one sound */
-  const draw = (y: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }): Plan | null => {
+  const drawWith = (y: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }, lo?: typeof L.current): Plan | null => {
     // Variation: widens or narrows the random ranges the detailed settings give (50 = as they are)
-    const l0 = L.current;
+    const l0 = lo ?? L.current;
     const vs = l0.vary / 50;
     const spread = (a: number, b: number, lo: number, hi: number): [number, number] => { const m = (a + b) / 2; const h = ((b - a) / 2) * vs; return [Math.max(lo, m - h), Math.min(hi, m + h)]; };
     const [sMin, sMax] = spread(l0.sliceMin, l0.sliceMax, 10, 5000);
@@ -1909,9 +1911,11 @@ export function ClatterView() {
     return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, noise, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, ...(journey ? { trem: { hz: 4 + R() * 5, depth: l.tremDepth / 100 } } : {}), level, tamed, kind, curve, wet, fx, tail, y, mods: [], ...(l.squashOn && (fx.length || noise) ? { squash: l.squash / 100 } : {}) };
   };
 
+  const draw = (y: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }) => drawWith(y, opt);
+
   /** bakes a random chain of Transform processors, with random settings, into this plan's slice of sound */
-  const bake = async (plan: Plan): Promise<Plan> => {
-    const l = L.current;
+  const bake = async (plan: Plan, lo?: typeof L.current): Promise<Plan> => {
+    const l = lo ?? L.current;
     const pool = UNIQUE.filter((m) => l.modTabs[m.tab] && !l.modOff[m.id] && !bad.current.has(m.id));
     if (!pool.length || busy.current >= 2) return plan;
     busy.current++;
@@ -1927,7 +1931,7 @@ export function ClatterView() {
         getAudio: async (id: string) => others.get(id) ?? null,
       };
       const pickSound = () => {
-        const all = [...L.current.banks.P, ...L.current.banks.Q];
+        const all = [...l.banks.P, ...l.banks.Q];
         const it = all[Math.floor(R() * all.length)];
         const id = `clatter:${others.size}`;
         others.set(id, { ch: Array.from({ length: Math.min(2, it.buf.numberOfChannels) }, (_, c) => it.buf.getChannelData(c).slice(0, Math.floor(it.buf.sampleRate * 4))), sr: it.buf.sampleRate });
@@ -2046,12 +2050,14 @@ export function ClatterView() {
     hearTimers.current.add(id);
   };
 
-  const trigger = async (y = R(), sc?: Score, forced?: Plan, tip?: string) => {
-    if (voices.current >= L.current.maxVoices) return;
-    const l = L.current;
+  /** lo: the settings of a scene that sounds apart from the one shown (no memory, no slow reading, no network there) */
+  const trigger = async (y = R(), sc?: Score, forced?: Plan, tip?: string, lo?: typeof L.current) => {
+    const l = lo ?? L.current;
+    if (voices.current >= l.maxVoices) return;
+    const draw = (yy: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }) => drawWith(yy, opt, lo);
     let plan: Plan | null = null;
     let recurOf: { plan: Plan; n: number; done: boolean } | null = null;
-    if (l.mode === 'memory' && !sc && !forced) {
+    if (l.mode === 'memory' && !sc && !forced && !lo) {
       const m = mem.current;
       const idx = ++m.n;
       // an event stays eligible from recMin intervening events until recMax, then it is forgotten
@@ -2103,7 +2109,7 @@ export function ClatterView() {
     if (l.plain && (plan.fx.length || plan.noise)) plan = { ...plan, fx: [], noise: undefined, squash: undefined };
     if (tip) plan = { ...plan, tip };
     // a returning sound keeps its identity: it is not re-processed at random
-    if (!forced && plan.relation === 'first' && l.modChance > 0 && R() * 100 < l.modChance && (plan.kind !== 'journey' || R() * 100 < l.journeyFx)) plan = await bake(plan);
+    if (!forced && plan.relation === 'first' && l.modChance > 0 && R() * 100 < l.modChance && (plan.kind !== 'journey' || R() * 100 < l.journeyFx)) plan = await bake(plan, lo);
     // sounds with an effect chain can be set back too, by half as much
     if (!plan.depth && l.depthOn && l.depthFx && plan.fx.length) plan = { ...plan, depth: l.depth / 200, depthDb: l.depthDb / 2, depthRev: l.depthRev / 200 };
     if (sc) plan = fitToScore(plan, sc);
@@ -2122,7 +2128,7 @@ export function ClatterView() {
       capPending.current++;
       void capture(plan, 1 + Math.floor(Math.random() * 2 ** 30), 'live').catch(() => { /* skipped */ }).finally(() => { capPending.current--; });
     }
-    if (l.mode === 'memory' && plan.gen < l.recDepth) {
+    if (l.mode === 'memory' && !lo && plan.gen < l.recDepth) {
       const m = mem.current;
       m.hist.push({ plan, n: m.n, done: false });
       while (m.hist.length > Math.max(1, Math.round(l.recPending * (l.recur / 50)))) m.hist.shift();
@@ -2145,7 +2151,7 @@ export function ClatterView() {
       if (now0.length) setMsg({ text: `noise interrupts ${now0.length} sound${now0.length > 1 ? 's' : ''} (${l.intrCut}%)` });
     }
     // Slow reading: this sound is read slowly with grains instead of played once
-    if (l.mode === 'metastable' && l.slowOn && !sc && R() * 100 < l.slowChance) {
+    if (l.mode === 'metastable' && !lo && l.slowOn && !sc && R() * 100 < l.slowChance) {
       voices.current++;
       const rp = plan;
       pointsOf(keyOf(rp.item), rp.item.buf);
@@ -2155,7 +2161,7 @@ export function ClatterView() {
       return;
     }
     const v = playPlan(ctx, plan, t0, dest, conv);
-    if (l.mode === 'metastable') hearAt(ctx, t0);
+    if (l.mode === 'metastable' && !lo) hearAt(ctx, t0);
     act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur }];
     if (recStart.current !== null) events.current.push({ t: Math.max(0, t0 - recStart.current), plan, sec: formSec.current });
     voices.current++;
@@ -2174,16 +2180,16 @@ export function ClatterView() {
     // a journey reaches the far field at about the end of the sound: a related sound is triggered there
     if (plan.kind === 'journey' && l.journeyLink) {
       const jp = plan;
-      jTimers.current.push(window.setTimeout(() => follow(jp), Math.max(0, jp.dur * 1000 * 0.9)));
+      jTimers.current.push(window.setTimeout(() => follow(jp, lo), Math.max(0, jp.dur * 1000 * 0.9)));
     }
   };
 
   /** the sound that answers a journey in the far field: a relative of the first (same family if there is one), starting far away where the journey ended */
-  const follow = (pp: Plan) => {
-    const l = L.current;
+  const follow = (pp: Plan, lo?: typeof L.current) => {
+    const l = lo ?? L.current;
     const kin = pp.item.familyId ? [...l.banks.P, ...l.banks.Q].filter((i) => i.familyId === pp.item.familyId && i.sourceId !== pp.item.sourceId) : [];
     const item = kin.length ? kin[Math.floor(R() * kin.length)] : pp.item;
-    const p = draw(R() * 0.5, { item, semis: pp.semis + (R() * 2 - 1) * 5 });
+    const p = drawWith(R() * 0.5, { item, semis: pp.semis + (R() * 2 - 1) * 5 }, lo);
     if (!p) return;
     const starts: Traj[] = ['approach', 'diagIn1', 'diagIn2', 'spiralIn', 'zigIn'];
     const kind = starts[Math.floor(R() * starts.length)];
@@ -2192,7 +2198,7 @@ export function ClatterView() {
     const from = pp.curve[pp.curve.length - 1];
     const curve = rt.x;
     for (let i = 0; i < curve.length; i++) { const t = i / (curve.length - 1); curve[i] = (curve[i] * (l.width / 100)) + (from - curve[0] * (l.width / 100)) * (1 - t); }
-    void trigger(0.2, undefined, { ...p, kind, curve, dist: rt.u, wet: Math.max(p.wet, 0.3), parent: pp.eid, gen: pp.gen + 1, relation: kin.length ? 'relative' : 'echo' });
+    void trigger(0.2, undefined, { ...p, kind, curve, dist: rt.u, wet: Math.max(p.wet, 0.3), parent: pp.eid, gen: pp.gen + 1, relation: kin.length ? 'relative' : 'echo' }, undefined, lo);
   };
 
   const weatherOn = weather !== 'off';
@@ -2659,6 +2665,45 @@ export function ClatterView() {
     setBanks(all[ni].banks);
   };
   const patchScene = (patch: Partial<Scene>) => setScenes((all) => all.map((sc, j) => (j === sceneIdx ? { ...sc, ...patch } : sc)));
+  // scenes that sound apart: each has its own stream of triggers, with its own preset (or the settings shown if it has none) and its own banks
+  const apartRef = useRef<() => { l: typeof L.current; rate: number; loose: number }[]>(() => []);
+  apartRef.current = () => {
+    const b = baseL.current;
+    if (!b || alsoHow !== 'apart') return [];
+    const out: { l: typeof L.current; rate: number; loose: number }[] = [];
+    for (const j of also) {
+      const sc = j !== sceneIdx ? scenes[j] : undefined;
+      if (!sc || (!sc.banks.P.length && !sc.banks.Q.length)) continue;
+      const ps: Record<string, unknown> = presets.find((x) => x.name === sc.preset)?.s ?? {};
+      const own: Record<string, unknown> = {};
+      for (const k of Object.keys(b)) if (k in ps && ps[k] !== undefined) own[k] = ps[k];
+      let l = { ...b, ...(own as Partial<typeof L.current>), banks: sc.banks };
+      if (l.plain) l = { ...l, pitchOn: false, dopSt: 0, fxChance: 0, modChance: 0, noisePct: 0, intrPct: 0, tremDepth: 0, journeyFx: 0, speedWander: 0, dropPct: 0 };
+      const num = (v: unknown, d: number) => (typeof v === 'number' && isFinite(v) ? v : d);
+      out.push({ l, rate: Math.max(0.01, num(ps.rate, rate)), loose: num(ps.loose, loose) });
+    }
+    return out;
+  };
+  const trigRef = useRef(trigger);
+  trigRef.current = trigger;
+  const apartOn = running && alsoHow === 'apart' && also.some((j) => j !== sceneIdx);
+  useEffect(() => {
+    if (!apartOn) return;
+    let alive = true;
+    const next: number[] = [];
+    const id = window.setInterval(() => {
+      if (!alive) return;
+      const now = performance.now();
+      apartRef.current().forEach((st, k) => {
+        if (next[k] === undefined) next[k] = now + Math.random() * (1000 / st.rate);
+        if (now < next[k]) return;
+        void trigRef.current(undefined, undefined, undefined, undefined, st.l);
+        const jit = 1 + ((Math.random() * 2 - 1) * st.loose) / 100 * 0.95;
+        next[k] = Math.max(now, next[k] + (1000 / st.rate) * jit);
+      });
+    }, 15);
+    return () => { alive = false; window.clearInterval(id); };
+  }, [apartOn]);
   const switchRef = useRef(switchScene);
   switchRef.current = switchScene;
   useEffect(() => {
@@ -2826,11 +2871,14 @@ export function ClatterView() {
             {scenes.length > 1 && (
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
                 <span className="label">together with</span>
+                <Button small active={alsoHow === 'apart'} onClick={() => setAlsoHow('apart')} title="each scene triggers on its own, at its own rate, with its own preset and its own banks">apart</Button>
+                <Button small active={alsoHow === 'mixed'} onClick={() => setAlsoHow('mixed')} title="one stream of sounds, drawn from the banks of all of them, with the settings shown">mixed</Button>
+                <span style={{ color: 'var(--fg-dim)' }}>·</span>
                 {scenes.map((sc, i) => i === sceneIdx ? null : (
                   <Button key={i} small active={also.includes(i)} onClick={() => setAlso((a) => (a.includes(i) ? a.filter((j) => j !== i) : [...a, i]))} title="this scene's sounds join the ones of the scene shown, also while it plays">{i + 1} · {sc.name}</Button>
                 ))}
                 {also.some((j) => j !== sceneIdx) && <Button small onClick={() => setAlso([])}>none</Button>}
-                <span style={{ color: 'var(--fg-dim)' }}>{also.some((j) => j !== sceneIdx) ? `${playBanks.P.length + playBanks.Q.length} sounds in play, with the settings shown` : 'choose scenes to sound along with this one'}</span>
+                <span style={{ color: 'var(--fg-dim)' }}>{!also.some((j) => j !== sceneIdx) ? 'choose scenes to sound along with this one' : alsoHow === 'mixed' ? `${playBanks.P.length + playBanks.Q.length} sounds in play, with the settings shown` : 'each scene plays on its own, with its own preset (the settings shown if it has none)'}</span>
               </div>
             )}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
