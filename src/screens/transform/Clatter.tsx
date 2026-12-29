@@ -49,6 +49,8 @@ import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
 import { captureId, isSilent, useCaptures } from '../../state/captures';
 import { PathsPanel } from './ClatterPaths';
+import { binPos, drawBin, makeHrtf } from '../../lib/binaural';
+import type { Bin } from '../../lib/binaural';
 import { useClatterInbox } from '../../state/clatterInbox';
 import { analyseMono, ensureAnalysed } from '../../lib/soundmap/analyse';
 import { restoreCaptures } from '../../lib/soundmap/persist';
@@ -826,8 +828,8 @@ export function chainOfPlan(plan: Plan): LikedChain | null {
 }
 
 export interface Plan {
-  /** binaural (headphones): the sound is placed around the head; behind it or not, and how high (-1..1) */
-  bin?: { back: boolean; elev: number };
+  /** binaural (headphones): where the sound is around the head and how it travels there */
+  bin?: Bin;
   /** the Transform processors baked into this sound, with their settings */
   modSpecs?: ModSpec[];
   /** set when the chain came from the liked chains */
@@ -1005,22 +1007,21 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   const wet = plan.wet + (1 - plan.wet) * (plan.depthRev ?? 0);
   let pan: AudioNode;
   if (plan.bin) {
-    // binaural: left..right becomes an angle from 90° left to 90° right, in front of the head or behind it.
+    // binaural: left..right becomes an angle from 90° left to 90° right, and the sound's path takes it in front, behind, over the head or round it.
     // The panner only gives the direction; distance stays with the level, filter and reverb, as in stereo
-    const hr = ctx.createPanner();
-    hr.panningModel = 'HRTF';
-    hr.distanceModel = 'linear';
-    hr.rolloffFactor = 0;
-    hr.channelCount = 1;
-    hr.channelCountMode = 'explicit';
-    const zs = plan.bin.back ? 1 : -1;
-    const xs = curve.map((v) => Math.sin((Math.max(-1, Math.min(1, v)) * Math.PI) / 2));
-    const zz = curve.map((v) => zs * Math.cos((Math.max(-1, Math.min(1, v)) * Math.PI) / 2));
-    hr.positionY.value = plan.bin.elev;
+    const hr = makeHrtf(ctx);
+    const n = curve.length;
+    const xs = new Float32Array(n), ys = new Float32Array(n), zz = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const q = binPos(plan.bin, curve[i], n > 1 ? i / (n - 1) : 0); xs[i] = q[0]; ys[i] = q[1]; zz[i] = q[2]; }
+    const pd = Math.max(0.02, plan.dur);
     hr.positionX.setValueAtTime(xs[0], when);
-    hr.positionX.setValueCurveAtTime(xs, when, Math.max(0.02, plan.dur));
+    hr.positionY.setValueAtTime(ys[0], when);
     hr.positionZ.setValueAtTime(zz[0], when);
-    hr.positionZ.setValueCurveAtTime(zz, when, Math.max(0.02, plan.dur));
+    if (n >= 2) {
+      hr.positionX.setValueCurveAtTime(xs, when, pd);
+      hr.positionY.setValueCurveAtTime(ys, when, pd);
+      hr.positionZ.setValueCurveAtTime(zz, when, pd);
+    }
     pan = hr;
   } else {
     const st = ctx.createStereoPanner();
@@ -1585,7 +1586,7 @@ export function ClatterView() {
   const [banks, setBanks] = useState<{ P: Item[]; Q: Item[] }>({ P: [], Q: [] });
   /* binaural, for headphones: sounds are placed around the head; "around" lets some of them be behind and above or below */
   const [binOn, setBinOn] = useState(false);
-  const [binAround, setBinAround] = useState(0);
+  const [binAround, setBinAround] = useState(60);
   const [scenes, setScenes] = useState<Scene[]>([{ name: 'scene 1', banks: { P: [], Q: [] }, preset: '' }]);
   const [sceneIdx, setSceneIdx] = useState(0);
   /** other scenes that sound together with the one shown: their banks join its banks */
@@ -1661,8 +1662,19 @@ export function ClatterView() {
     const near = ctx.createGain();
     near.gain.setValueAtTime(Math.max(0.001, Math.pow(10, (-(20 + 16 * k) * far) / 20)), t0);
     near.gain.exponentialRampToValueAtTime(1, arrive);
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = Math.max(-1, Math.min(1, panAt));
+    let pan: AudioNode;
+    if (L.current.binOn) {
+      const hr = makeHrtf(ctx);
+      const q = binPos({ path: 'front' }, panAt, 0);
+      hr.positionX.value = q[0];
+      hr.positionY.value = q[1];
+      hr.positionZ.value = q[2];
+      pan = hr;
+    } else {
+      const st = ctx.createStereoPanner();
+      st.pan.value = Math.max(-1, Math.min(1, panAt));
+      pan = st;
+    }
     const send = ctx.createGain();
     send.gain.setValueAtTime(0.3 * (c.rev / 100), t0);
     send.gain.linearRampToValueAtTime(0.03, arrive);
@@ -2099,7 +2111,7 @@ export function ClatterView() {
     const fd = () => (l.fadeOn ? (l.fadeMin + R() * Math.max(0, l.fadeMax - l.fadeMin)) / 1000 : Math.min(0.02, dur / 3));
     const fadeIn = l.slice || l.fadeOn ? fd() : 0.002;
     const fadeOut = l.slice || l.fadeOn ? fd() : 0;
-    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, noise, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, ...(journey ? { trem: { hz: 4 + R() * 5, depth: l.tremDepth / 100 } } : {}), level, tamed, kind, curve, wet, fx, tail, y, mods: [], ...(l.binOn ? { bin: { back: R() * 100 < l.binAround * 0.5, elev: (R() * 0.9 - 0.3) * (l.binAround / 100) } } : {}), ...(l.squashOn && (fx.length || noise) ? { squash: l.squash / 100 } : {}) };
+    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, noise, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, ...(journey ? { trem: { hz: 4 + R() * 5, depth: l.tremDepth / 100 } } : {}), level, tamed, kind, curve, wet, fx, tail, y, mods: [], ...(l.binOn ? { bin: drawBin(R, l.binAround, dur) } : {}), ...(l.squashOn && (fx.length || noise) ? { squash: l.squash / 100 } : {}) };
   };
 
   const draw = (y: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }) => drawWith(y, opt);
@@ -3333,8 +3345,8 @@ export function ClatterView() {
             )}
           </Panel>
           <Panel title="Binaural (headphones)" aside={<Button small active={binOn} onClick={() => setBinOn(!binOn)}>{binOn ? 'on' : 'off'}</Button>}>
-            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>For headphones: each new sound is placed around the head, and its trajectory sweeps from 90° left to 90° right. Distance still comes from the level, filter and reverb. On speakers it sounds coloured. Captured and exported sounds are binaural too while this is on.</span>
-            {binOn && <Slider label="Around the head (some sounds behind, above or below)" value={binAround} min={0} max={100} step={1} format={(v) => (v === 0 ? 'in front only' : `${v}%`)} onChange={setBinAround} />}
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>For headphones: every new sound is placed around the head. Its trajectory sweeps from 90° left to 90° right, and it can stay behind, pass from front to back over the head or by its side, come from behind, or circle the head. Distance still comes from the level, filter and reverb. On speakers it sounds coloured. Captured and exported sounds are binaural too while this is on.</span>
+            {binOn && <Slider label="Around the head (the share of sounds that leave the front)" value={binAround} min={0} max={100} step={1} format={(v) => (v === 0 ? 'in front only' : `${v}%`)} onChange={setBinAround} />}
           </Panel>
           <Panel title="Depth cycle" aside={<Button small active={cycOn} onClick={() => setCycOn(!cycOn)}>{cycOn ? 'on' : 'off'}</Button>}>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>When two or more sounds are sounding they share the depth in steps, from the front to far back (quieter, duller, more in the reverb), and take turns. It is heard on sounds long enough to overlap; it starts with the next sounds triggered.</span>

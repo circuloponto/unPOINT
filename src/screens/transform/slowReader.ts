@@ -6,6 +6,7 @@
  */
 import { GRAIN, XFADE, cross, grainLimit, grainStart, hann, newWalk, nextHop, walk } from '../../lib/reader';
 import type { ReadHead, ReadState, Walk } from '../../lib/reader';
+import { binPos, makeHrtf } from '../../lib/binaural';
 import type { Item } from './Clatter';
 import type { FxNode, FxSpec, Plan } from './Clatter';
 
@@ -31,7 +32,7 @@ interface Reading {
   lastT: number;
   input: GainNode;
   env: GainNode;
-  pan: StereoPannerNode;
+  pan: StereoPannerNode | PannerNode;
   nodes: AudioNode[];
   oscs: OscillatorNode[];
   /** real seconds the whole reading takes, and the fade at each end */
@@ -103,8 +104,20 @@ export class SlowReader {
     env.gain.setValueAtTime(0, when);
     env.gain.linearRampToValueAtTime(plan.level * COMP, when + Math.max(0.01, fade));
     node.connect(env);
-    const pan = ctx.createStereoPanner();
-    pan.pan.setValueAtTime(plan.curve[0] ?? 0, when);
+    // binaural: the reading sits around the head where its sound was placed
+    let pan: StereoPannerNode | PannerNode;
+    if (plan.bin) {
+      const hr = makeHrtf(ctx);
+      const q = binPos(plan.bin, plan.curve[0] ?? 0, 0);
+      hr.positionX.value = q[0];
+      hr.positionY.value = q[1];
+      hr.positionZ.value = q[2];
+      pan = hr;
+    } else {
+      const st = ctx.createStereoPanner();
+      st.pan.setValueAtTime(plan.curve[0] ?? 0, when);
+      pan = st;
+    }
     const dg = ctx.createGain();
     dg.gain.value = 1 - plan.wet * 0.5;
     const send = ctx.createGain();
@@ -188,7 +201,16 @@ export class SlowReader {
       // the position in stereo drifts slowly, a new direction every 20 s or so
       if (now > r.panNext) {
         const w = this.opts.width() / 100;
-        r.pan.pan.setTargetAtTime((this.opts.rnd() * 2 - 1) * w, now, 7);
+        const c = (this.opts.rnd() * 2 - 1) * w;
+        if (r.pan instanceof PannerNode) {
+          // binaural: it drifts to a new place around the head (anywhere, unless its sound stays in front)
+          const bin = r.plan.bin ?? {};
+          const front = (bin.path ?? (bin.back ? 'back' : 'front')) === 'front';
+          const q = binPos(front ? bin : { path: this.opts.rnd() < 0.5 ? 'back' : 'front', elev: this.opts.rnd() * 0.6 - 0.2 }, c, 0);
+          r.pan.positionX.setTargetAtTime(q[0], now, 7);
+          r.pan.positionY.setTargetAtTime(q[1], now, 7);
+          r.pan.positionZ.setTargetAtTime(q[2], now, 7);
+        } else r.pan.pan.setTargetAtTime(c, now, 7);
         r.panNext = now + 18 + 12 * this.opts.rnd();
       }
     }
