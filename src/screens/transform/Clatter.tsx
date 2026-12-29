@@ -826,6 +826,8 @@ export function chainOfPlan(plan: Plan): LikedChain | null {
 }
 
 export interface Plan {
+  /** binaural (headphones): the sound is placed around the head; behind it or not, and how high (-1..1) */
+  bin?: { back: boolean; elev: number };
   /** the Transform processors baked into this sound, with their settings */
   modSpecs?: ModSpec[];
   /** set when the chain came from the liked chains */
@@ -1001,9 +1003,33 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   const dp = plan.depth ?? 0;
   const curve = dp > 0 ? plan.curve.map((v) => v * (1 - 0.3 * dp)) : plan.curve;
   const wet = plan.wet + (1 - plan.wet) * (plan.depthRev ?? 0);
-  const pan = ctx.createStereoPanner();
-  pan.pan.setValueAtTime(curve[0], when);
-  pan.pan.setValueCurveAtTime(curve, when, Math.max(0.02, plan.dur));
+  let pan: AudioNode;
+  if (plan.bin) {
+    // binaural: left..right becomes an angle from 90° left to 90° right, in front of the head or behind it.
+    // The panner only gives the direction; distance stays with the level, filter and reverb, as in stereo
+    const hr = ctx.createPanner();
+    hr.panningModel = 'HRTF';
+    hr.distanceModel = 'linear';
+    hr.rolloffFactor = 0;
+    hr.channelCount = 1;
+    hr.channelCountMode = 'explicit';
+    const zs = plan.bin.back ? 1 : -1;
+    const xs = curve.map((v) => Math.sin((Math.max(-1, Math.min(1, v)) * Math.PI) / 2));
+    const zz = curve.map((v) => zs * Math.cos((Math.max(-1, Math.min(1, v)) * Math.PI) / 2));
+    hr.positionY.value = plan.bin.elev;
+    hr.positionX.setValueAtTime(xs[0], when);
+    hr.positionX.setValueCurveAtTime(xs, when, Math.max(0.02, plan.dur));
+    hr.positionZ.setValueAtTime(zz[0], when);
+    hr.positionZ.setValueCurveAtTime(zz, when, Math.max(0.02, plan.dur));
+    pan = hr;
+  } else {
+    const st = ctx.createStereoPanner();
+    st.pan.setValueAtTime(curve[0], when);
+    st.pan.setValueCurveAtTime(curve, when, Math.max(0.02, plan.dur));
+    pan = st;
+  }
+  /** where the sound is between left and right at a given time */
+  const panAt = (t: number) => curve[Math.max(0, Math.min(curve.length - 1, Math.floor(((t - when) / Math.max(0.02, plan.dur)) * (curve.length - 1))))];
   const dg = ctx.createGain();
   dg.gain.value = 1 - wet * 0.5;
   const send = ctx.createGain();
@@ -1141,7 +1167,7 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   oscs.forEach((o) => o.stop(when + plan.dur + plan.tail + 0.1));
   if (plan.sliced) src.start(when, plan.off, plan.span);
   else src.start(when);
-  return { src, oscs, duck, ring, pan, nodes: [src, g, duck, pan, dg, send, guard, ...far, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
+  return { src, oscs, duck, ring, panAt, nodes: [src, g, duck, pan, dg, send, guard, ...far, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
 }
 
 /* ---------- variations of a plan, for the sound map: "more like this" and "bridge" ---------- */
@@ -1557,6 +1583,9 @@ function spatialCurves(pan: Float32Array, dist: Float32Array, dur: number, dopSt
 export function ClatterView() {
   const setView = useApp((s) => s.setView);
   const [banks, setBanks] = useState<{ P: Item[]; Q: Item[] }>({ P: [], Q: [] });
+  /* binaural, for headphones: sounds are placed around the head; "around" lets some of them be behind and above or below */
+  const [binOn, setBinOn] = useState(false);
+  const [binAround, setBinAround] = useState(0);
   const [scenes, setScenes] = useState<Scene[]>([{ name: 'scene 1', banks: { P: [], Q: [] }, preset: '' }]);
   const [sceneIdx, setSceneIdx] = useState(0);
   /** other scenes that sound together with the one shown: their banks join its banks */
@@ -1582,7 +1611,7 @@ export function ClatterView() {
   const [intrPct, setIntrPct] = useState(0);
   const [intrCut, setIntrCut] = useState(100);
   const [intrBack, setIntrBack] = useState(true);
-  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number; ring?: Ring | null; place?: number; pan?: StereoPannerNode }[]>([]);
+  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number; ring?: Ring | null; place?: number; panAt?: (t: number) => number }[]>([]);
   /* depth cycle: the sounding voices take turns from front to back */
   const [cycOn, setCycOn] = useState(false);
   const [cycHow, setCycHow] = useState<'clock' | 'sound'>('clock');
@@ -1662,7 +1691,7 @@ export function ClatterView() {
       // with strength the steps are uneven: the front one stands alone, the others gather at the back
       const k = c.str / 100;
       if (v.ring) setRing(v.ring, Math.pow(v.place, 1 / (1 + 2 * k)) * (c.far / 100), now, c.glide, k, c.dop, c.rev / 100);
-      if (step === 0 && turn && ctx && c.obj > 0 && Math.random() * 100 < c.obj) transit(ctx, now, v.pan ? v.pan.pan.value : 0);
+      if (step === 0 && turn && ctx && c.obj > 0 && Math.random() * 100 < c.obj) transit(ctx, now, v.panAt ? v.panAt(now) : 0);
     });
   };
   const cycleRef = useRef(cycle);
@@ -1802,7 +1831,7 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks: playBanks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain });
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, binOn, binAround, banks: playBanks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain });
   const fa = useRef<Axes | null>(null);
   /** Metastable: the network, what it hears with, the analyser on the mix, and the readings waiting to be taken */
   const meta = useRef<MetaState | null>(null);
@@ -1887,7 +1916,7 @@ export function ClatterView() {
   const [form, setForm] = useState<FormSpec>(defaultSpec);
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks: playBanks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain };
+  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, binOn, binAround, banks: playBanks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain };
   /** the axes in force: the form's, plus in Metastable mode the network's four values on density, register, grain and processing */
   const axesNow = (): Axes | null => {
     const m = meta.current;
@@ -2070,7 +2099,7 @@ export function ClatterView() {
     const fd = () => (l.fadeOn ? (l.fadeMin + R() * Math.max(0, l.fadeMax - l.fadeMin)) / 1000 : Math.min(0.02, dur / 3));
     const fadeIn = l.slice || l.fadeOn ? fd() : 0.002;
     const fadeOut = l.slice || l.fadeOn ? fd() : 0;
-    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, noise, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, ...(journey ? { trem: { hz: 4 + R() * 5, depth: l.tremDepth / 100 } } : {}), level, tamed, kind, curve, wet, fx, tail, y, mods: [], ...(l.squashOn && (fx.length || noise) ? { squash: l.squash / 100 } : {}) };
+    return { eid: `e${++evSeq.current}`, gen: 0, relation: 'first' as Relation, noise, item, semis, rate: rateX, off, span, dur, sliced: l.slice, fadeIn, fadeOut, dist: rt.u, spc: { dop: l.dopSt, amt: l.distAmt / 100 }, ...(journey ? { trem: { hz: 4 + R() * 5, depth: l.tremDepth / 100 } } : {}), level, tamed, kind, curve, wet, fx, tail, y, mods: [], ...(l.binOn ? { bin: { back: R() * 100 < l.binAround * 0.5, elev: (R() * 0.9 - 0.3) * (l.binAround / 100) } } : {}), ...(l.squashOn && (fx.length || noise) ? { squash: l.squash / 100 } : {}) };
   };
 
   const draw = (y: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }) => drawWith(y, opt);
@@ -2353,7 +2382,7 @@ export function ClatterView() {
     const v = playPlan(ctx, plan, t0, dest, conv, cyc.current.on, cyc.current.dop);
     if (l.mode === 'metastable' && !lo) hearAt(ctx, t0);
     // a new sound enters at the front (just in front of the others); with "each new sound" it pushes them one step back
-    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, ring: v.ring, place: -1, pan: v.pan }];
+    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, ring: v.ring, place: -1, panAt: v.panAt }];
     if (cyc.current.on && cyc.current.how === 'sound') cycle(t0, false);
     if (recStart.current !== null) events.current.push({ t: Math.max(0, t0 - recStart.current), plan, sec: formSec.current });
     voices.current++;
@@ -2745,7 +2774,7 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
-    cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop], cycRev: [cycRev, setCycRev], cycObj: [cycObj, setCycObj], cycObjDb: [cycObjDb, setCycObjDb],
+    binOn: [binOn, setBinOn], binAround: [binAround, setBinAround], cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop], cycRev: [cycRev, setCycRev], cycObj: [cycObj, setCycObj], cycObjDb: [cycObjDb, setCycObjDb],
     form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
   };
   const keepPresets = (next: typeof presets) => { setPresets(next); try { localStorage.setItem('unpoint.clatter.presets', JSON.stringify(next)); } catch { setMsg({ text: 'the browser would not store the presets: use "export presets" to keep them', error: true }); } };
@@ -3302,6 +3331,10 @@ export function ClatterView() {
                 </details>
               </>
             )}
+          </Panel>
+          <Panel title="Binaural (headphones)" aside={<Button small active={binOn} onClick={() => setBinOn(!binOn)}>{binOn ? 'on' : 'off'}</Button>}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>For headphones: each new sound is placed around the head, and its trajectory sweeps from 90° left to 90° right. Distance still comes from the level, filter and reverb. On speakers it sounds coloured. Captured and exported sounds are binaural too while this is on.</span>
+            {binOn && <Slider label="Around the head (some sounds behind, above or below)" value={binAround} min={0} max={100} step={1} format={(v) => (v === 0 ? 'in front only' : `${v}%`)} onChange={setBinAround} />}
           </Panel>
           <Panel title="Depth cycle" aside={<Button small active={cycOn} onClick={() => setCycOn(!cycOn)}>{cycOn ? 'on' : 'off'}</Button>}>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>When two or more sounds are sounding they share the depth in steps, from the front to far back (quieter, duller, more in the reverb), and take turns. It is heard on sounds long enough to overlap; it starts with the next sounds triggered.</span>
