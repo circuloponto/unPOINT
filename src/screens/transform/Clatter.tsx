@@ -5,7 +5,7 @@
  * panoramic trajectory across the stereo field, and its own random amount of reverb.
  */
 import { fxIn } from '../../audio/fxChannel';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { decodeBlob, getBuffer } from '../../audio/buffers';
 import { deck } from '../../audio/deck';
 import { engine } from '../../audio/engine';
@@ -1479,6 +1479,15 @@ function spatialCurves(pan: Float32Array, dist: Float32Array, dur: number, dopSt
 export function ClatterView() {
   const setView = useApp((s) => s.setView);
   const [banks, setBanks] = useState<{ P: Item[]; Q: Item[] }>({ P: [], Q: [] });
+  const [scenes, setScenes] = useState<Scene[]>([{ name: 'scene 1', banks: { P: [], Q: [] }, preset: '' }]);
+  const [sceneIdx, setSceneIdx] = useState(0);
+  /** other scenes that sound together with the one shown: their banks join its banks */
+  const [also, setAlso] = useState<number[]>([]);
+  const playBanks = useMemo(() => {
+    const more = also.filter((j) => j !== sceneIdx && scenes[j]);
+    if (!more.length) return banks;
+    return { P: [...banks.P, ...more.flatMap((j) => scenes[j].banks.P)], Q: [...banks.Q, ...more.flatMap((j) => scenes[j].banks.Q)] };
+  }, [banks, scenes, sceneIdx, also]);
   const [loading, setLoading] = useState<string | null>(null);
   const [mix, setMix] = useState(50); // share of triggers drawn from Q when both banks hold sounds
   const [rate, setRate] = useState(4);
@@ -1629,7 +1638,7 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain });
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks: playBanks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain });
   const fa = useRef<Axes | null>(null);
   /** Metastable: the network, what it hears with, the analyser on the mix, and the readings waiting to be taken */
   const meta = useRef<MetaState | null>(null);
@@ -1714,7 +1723,7 @@ export function ClatterView() {
   const [form, setForm] = useState<FormSpec>(defaultSpec);
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain };
+  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, banks: playBanks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain };
   /** the axes in force: the form's, plus in Metastable mode the network's four values on density, register, grain and processing */
   const axesNow = (): Axes | null => {
     const m = meta.current;
@@ -2619,8 +2628,6 @@ export function ClatterView() {
   };
 
   /* ---------- scenes: groups of banks you can change between, even while playing; and sessions that keep them ---------- */
-  const [scenes, setScenes] = useState<Scene[]>([{ name: 'scene 1', banks: { P: [], Q: [] }, preset: '' }]);
-  const [sceneIdx, setSceneIdx] = useState(0);
   const [sessions, setSessions] = useState<string[]>([]);
   const [sessName, setSessName] = useState('');
   const withLive = () => scenes.map((sc, j) => (j === sceneIdx ? { ...sc, banks } : sc));
@@ -2628,6 +2635,7 @@ export function ClatterView() {
     if (i === sceneIdx || i < 0 || i >= scenes.length) return;
     const all = withLive();
     setScenes(all);
+    if (also.includes(i)) setAlso([...also.filter((j) => j !== i), sceneIdx]);
     setSceneIdx(i);
     setBanks(all[i].banks);
     if (all[i].preset) loadPreset(all[i].preset, false);
@@ -2646,6 +2654,7 @@ export function ClatterView() {
     const all = withLive().filter((_, j) => j !== sceneIdx);
     const ni = Math.min(sceneIdx, all.length - 1);
     setScenes(all);
+    setAlso([]);
     setSceneIdx(ni);
     setBanks(all[ni].banks);
   };
@@ -2731,6 +2740,7 @@ export function ClatterView() {
       fromBefore(rec.s ?? {});
       const idx = Math.min(Math.max(0, rec.idx ?? 0), out.length - 1);
       setScenes(out);
+      setAlso([]);
       setSceneIdx(idx);
       setBanks(out[idx].banks);
       if (!quiet) setSessName(name);
@@ -2813,6 +2823,16 @@ export function ClatterView() {
               <Button small onClick={() => addScene(true)} title="a new scene that starts with the same banks as this one">duplicate</Button>
               <Button small disabled={scenes.length < 2} onClick={delScene}>delete scene</Button>
             </div>
+            {scenes.length > 1 && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
+                <span className="label">together with</span>
+                {scenes.map((sc, i) => i === sceneIdx ? null : (
+                  <Button key={i} small active={also.includes(i)} onClick={() => setAlso((a) => (a.includes(i) ? a.filter((j) => j !== i) : [...a, i]))} title="this scene's sounds join the ones of the scene shown, also while it plays">{i + 1} · {sc.name}</Button>
+                ))}
+                {also.some((j) => j !== sceneIdx) && <Button small onClick={() => setAlso([])}>none</Button>}
+                <span style={{ color: 'var(--fg-dim)' }}>{also.some((j) => j !== sceneIdx) ? `${playBanks.P.length + playBanks.Q.length} sounds in play, with the settings shown` : 'choose scenes to sound along with this one'}</span>
+              </div>
+            )}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
               <label>name <input style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '3px 6px', width: 150, fontFamily: 'inherit' }} value={scenes[sceneIdx].name} onChange={(e) => patchScene({ name: e.target.value })} /></label>
               <label>
