@@ -2923,6 +2923,28 @@ export function ClatterView() {
     if (!name) { setMsg({ text: 'give the session a name first', error: true }); return; }
     await writeSession(name);
   };
+  const countOf = (r: SessionRec | undefined) => (r && Array.isArray(r.scenes) ? r.scenes.reduce((a, sc) => a + (sc.banks?.P?.length ?? 0) + (sc.banks?.Q?.length ?? 0), 0) : 0);
+  /** before the autosave is replaced by something with fewer scenes or far fewer sounds (or always, with no `next`), what it held is kept as a session named "backup …" (the last 8 are kept) */
+  const keepCopy = async (next?: SessionRec) => {
+    try {
+      const all = await store.listClatter();
+      const old = all.find((x) => x.name === AUTOSAVE)?.value as SessionRec | undefined;
+      const n = countOf(old);
+      if (!old || !n) return;
+      if (next && next.scenes.length >= old.scenes.length && countOf(next) >= n * 0.7) return;
+      const backs = all.filter((x) => x.name.startsWith('backup ')).sort((a, b) => a.name.localeCompare(b.name));
+      if (backs.some((b) => (b.value as SessionRec | undefined)?.at === old.at)) return;
+      // the routine copy when Clatter opens: at most one an hour
+      if (!next && backs.some((b) => Math.abs(((b.value as SessionRec | undefined)?.at ?? 0) - old.at) < 3600000)) return;
+      const d = new Date(old.at || Date.now());
+      const two = (v: number) => String(v).padStart(2, '0');
+      await store.saveClatter(`backup ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}.${two(d.getMinutes())}.${two(d.getSeconds())} · ${old.scenes.length} scenes, ${n} sounds`, old);
+      // over 8: the ones holding the fewest sounds go first, so a full one is never pushed out by empty ones
+      const poorest = [...backs].sort((a, b) => countOf(a.value as SessionRec | undefined) - countOf(b.value as SessionRec | undefined));
+      for (const b of poorest.slice(0, Math.max(0, backs.length + 1 - 8))) await store.deleteClatter(b.name);
+      void refreshSessions();
+    } catch { /* storage unavailable */ }
+  };
   /** `quiet`: the autosave, which says nothing unless it fails */
   const writeSession = async (name: string, quiet = false) => {
     try {
@@ -2940,6 +2962,7 @@ export function ClatterView() {
       const outScenes: SessionRec['scenes'] = [];
       for (const sc of all) outScenes.push({ name: sc.name, preset: sc.preset, banks: { P: await Promise.all(sc.banks.P.map(refd)), Q: await Promise.all(sc.banks.Q.map(refd)) } });
       const rec: SessionRec = { v: 1, at: Date.now(), idx: sceneIdx, scenes: outScenes, s: Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])) };
+      if (name === AUTOSAVE) await keepCopy(rec);
       await store.saveClatter(name, rec);
       if (quiet) return;
       await refreshSessions();
@@ -2951,6 +2974,9 @@ export function ClatterView() {
   };
   const loadSession = async (name: string, quiet = false) => {
     try {
+      // the library must be there first: a session loaded before it would come back with its library sounds missing
+      for (let i = 0; i < 150 && !useApp.getState().ready; i++) await new Promise((r) => window.setTimeout(r, 100));
+      const sounds = useApp.getState().sounds;
       const rec = (await store.listClatter()).find((x) => x.name === name)?.value as SessionRec | undefined;
       if (!rec || !Array.isArray(rec.scenes) || !rec.scenes.length) throw new Error('that session is empty or unreadable');
       let missing = 0;
@@ -2996,8 +3022,11 @@ export function ClatterView() {
   };
   /* autosave: the banks and settings are written every few seconds when they change, and brought back when Clatter opens with empty banks (after a reload or a code edit) */
   const autoSig = useRef('');
+  /** set once the saved state has been brought back (or there was none): nothing is autosaved before that */
+  const autoDone = useRef(false);
   const autoTick = useRef<() => void>(() => {});
   autoTick.current = () => {
+    if (!autoDone.current) return;
     const all = withLive();
     const n = all.reduce((a, sc) => a + sc.banks.P.length + sc.banks.Q.length, 0);
     if (!n) return;
@@ -3014,8 +3043,11 @@ export function ClatterView() {
     (async () => {
       if (autoLoaded.current) return;
       autoLoaded.current = true;
-      if (banks.P.length || banks.Q.length) return;
+      // what the autosave holds right now is kept as a backup session before anything else can touch it
+      await keepCopy();
+      if (banks.P.length || banks.Q.length) { autoDone.current = true; return; }
       try { if ((await store.listClatter()).some((x) => x.name === AUTOSAVE)) await loadSession(AUTOSAVE, true); } catch { /* nothing saved */ }
+      autoDone.current = true;
     })();
     return () => { window.clearInterval(id); autoTick.current(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
