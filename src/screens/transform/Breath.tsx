@@ -361,6 +361,48 @@ export function BreathView() {
   };
 
   const pc = (v: number) => (v === 0 ? 'off' : `${v}%`);
+  /* presets: every parameter of the instrument (not the sound), kept in this browser */
+  const params: Record<string, [unknown, (v: never) => void]> = {
+    size: [size, setSize], pos: [pos, setPos], anchor: [anchor, setAnchor], followX: [followX, setFollowX], minMs: [minMs, setMinMs], maxPct: [maxPct, setMaxPct],
+    fadeIn: [fadeIn, setFadeIn], fadeOut: [fadeOut, setFadeOut], smooth: [smooth, setSmooth], rate: [rate, setRate], rev: [rev, setRev], gain: [gain, setGain], spring: [spring, setSpring],
+    life: [life, setLife], float: [float, setFloat], wobble: [wobble, setWobble], edge: [edge, setEdge], drift: [drift, setDrift], wander: [wander, setWander],
+    split: [split, setSplit], xover: [xover, setXover], ratio: [ratio, setRatio], glide: [glide, setGlide], glideCh: [glideCh, setGlideCh], events: [events, setEvents], accent: [accent, setAccent],
+    react: [react, setReact], reso: [reso, setReso], resoHz: [resoHz, setResoHz], erode: [erode, setErode], freeze: [freeze, setFreeze], scatter: [scatter, setScatter], throws: [throws, setThrows], conv: [conv, setConv],
+  };
+  const [presets, setPresets] = useState<{ name: string; s: Record<string, unknown> }[]>(() => {
+    try { const v = JSON.parse(localStorage.getItem('unpoint.breath.presets') ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+  });
+  const [presetName, setPresetName] = useState('');
+  const [keepRegion, setKeepRegion] = useState(false);
+  const keepPresets = (next: typeof presets) => {
+    setPresets(next);
+    try { localStorage.setItem('unpoint.breath.presets', JSON.stringify(next)); } catch { setMsg({ text: 'the browser would not store the presets', error: true }); }
+  };
+  const savePreset = () => {
+    const name = presetName.trim();
+    if (!name) { setMsg({ text: 'give the preset a name first', error: true }); return; }
+    const snap = Object.fromEntries(Object.entries(params).map(([k, [v]]) => [k, v]));
+    keepPresets([...presets.filter((x) => x.name !== name), { name, s: snap }].sort((x, y) => x.name.localeCompare(y.name)));
+    setMsg({ text: `preset "${name}" stored` });
+  };
+  const loadPreset = (name: string) => {
+    const pr = presets.find((x) => x.name === name);
+    if (!pr) return;
+    for (const [k, v] of Object.entries(pr.s)) {
+      if (!(k in params) || v === undefined || v === null) continue;
+      if (keepRegion && (k === 'size' || k === 'pos' || k === 'anchor')) continue;
+      params[k][1](v as never);
+    }
+    setPresetName(name);
+    setMsg({ text: `preset "${name}" loaded` });
+  };
+  const deletePreset = () => {
+    const name = presetName.trim();
+    if (!presets.some((x) => x.name === name)) return;
+    keepPresets(presets.filter((x) => x.name !== name));
+    setMsg({ text: `preset "${name}" deleted` });
+  };
+
   const mechanical = () => {
     setFloat(0); setDrift(0); setWander(0); setGlide(0); setGlideCh(0); setEvents(0); setAccent('0'); setRatio('1');
     setReact(0); setReso(0); setErode(0); setFreeze(0); setScatter(0); setThrows(0); setConv(0);
@@ -392,6 +434,18 @@ export function BreathView() {
             style={{ width: '100%', height: 260, border: '1px solid var(--line-strong)', touchAction: 'none', cursor: 'crosshair' }}
           />
           <div style={{ fontSize: 12 }}>loop {Math.round(r.len * 1000)} ms · repeats {r.len > 0 ? (rate / r.len).toFixed(r.len < 0.1 ? 0 : 1) : 0} per second · from {r.a.toFixed(3)} s to {r.b.toFixed(3)} s of {dur.toFixed(2)} s</div>
+          <Panel title={`Presets · ${presets.length}`} aside={<span className="label">every parameter, not the sound</span>}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <select value={presets.some((x) => x.name === presetName) ? presetName : ''} onChange={(e) => e.target.value && loadPreset(e.target.value)} aria-label="load a preset" style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '8px 10px' }}>
+                <option value="">{presets.length ? 'load a preset…' : 'no presets yet'}</option>
+                {presets.map((x) => <option key={x.name} value={x.name}>{x.name}</option>)}
+              </select>
+              <input value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="preset name" style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '8px 10px', width: 170, fontFamily: 'inherit' }} />
+              <Button small primary onClick={savePreset}>save</Button>
+              <Button small disabled={!presets.some((x) => x.name === presetName.trim())} onClick={deletePreset}>delete</Button>
+              <Button small active={keepRegion} onClick={() => setKeepRegion(!keepRegion)} title="on: loading a preset leaves the loop's size and position where they are">{keepRegion ? 'loading keeps the region' : 'loading moves the region'}</Button>
+            </div>
+          </Panel>
           <Panel title="Region">
             <Slider label="Size (also set by dragging up and down)" value={Math.round(size * 1000)} min={0} max={1000} step={1} format={() => `${Math.round(r.len * 1000)} ms`} onChange={(v) => setSize(v / 1000)} />
             <Slider label="Position" value={Math.round(pos * 1000)} min={0} max={1000} step={1} format={() => `${(pos * dur).toFixed(2)} s`} onChange={(v) => setPos(v / 1000)} />
