@@ -950,7 +950,7 @@ function fitToScore(p: Plan, sc: Score): Plan {
 export interface Ring { lp: BiquadFilterNode; hp: BiquadFilterNode; dry: GainNode; send: GainNode; wet: GainNode; st: GainNode; mono: GainNode; det: AudioParam | null; d: number }
 /** moves a voice to depth d. k (0..1) is the strength: the front loses its reverb and steps forward, the back becomes thin, narrow and nearly all reverb;
  *  dop (cents) bends the pitch while it travels: up as it comes forward, down as it goes away */
-export function setRing(r: Ring, d: number, at: number, glide: number, k = 0, dop = 0) {
+export function setRing(r: Ring, d: number, at: number, glide: number, k = 0, dop = 0, rev = 1) {
   const coming = d < r.d;
   const gl = glide * (coming ? 1 - 0.6 * k : 1 + 0.5 * k);
   const tc = Math.max(0.01, gl / 3);
@@ -958,7 +958,7 @@ export function setRing(r: Ring, d: number, at: number, glide: number, k = 0, do
   r.lp.frequency.setTargetAtTime(Math.min(sr * 0.45, 20000 * Math.pow(0.12 - 0.08 * k, d)), at, tc);
   r.hp.frequency.setTargetAtTime(20 * Math.pow(1 + 20 * k, d), at, tc);
   r.dry.gain.setTargetAtTime(Math.pow(10, (-(20 + 16 * k) * d + 3 * k * Math.pow(1 - d, 4)) / 20), at, tc);
-  r.send.gain.setTargetAtTime((0.45 + 0.5 * k) * d, at, tc);
+  r.send.gain.setTargetAtTime((0.45 + 0.5 * k) * d * rev, at, tc);
   r.wet.gain.setTargetAtTime(1 - k * (1 - d) * (1 - d), at, tc);
   const w = 1 - 0.85 * k * d;
   r.st.gain.setTargetAtTime(w, at, tc);
@@ -1591,8 +1591,9 @@ export function ClatterView() {
   const [cycBack, setCycBack] = useState(false);
   const [cycStr, setCycStr] = useState(60);
   const [cycDop, setCycDop] = useState(30);
-  const cyc = useRef({ on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack, str: cycStr, dop: cycDop });
-  cyc.current = { on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack, str: cycStr, dop: cycDop };
+  const [cycRev, setCycRev] = useState(30);
+  const cyc = useRef({ on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack, str: cycStr, dop: cycDop, rev: cycRev });
+  cyc.current = { on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack, str: cycStr, dop: cycDop, rev: cycRev };
   /** gives every sounding voice its place again. turn: the farthest comes to the front and the others go one step back (or the other way round);
    *  without it the places are only spread again, which is what a new sound at the front needs to push the others back */
   const cycle = (now: number, turn: boolean) => {
@@ -1605,7 +1606,7 @@ export function ClatterView() {
       v.place = step / (n - 1);
       // with strength the steps are uneven: the front one stands alone, the others gather at the back
       const k = c.str / 100;
-      if (v.ring) setRing(v.ring, Math.pow(v.place, 1 / (1 + 2 * k)) * (c.far / 100), now, c.glide, k, c.dop);
+      if (v.ring) setRing(v.ring, Math.pow(v.place, 1 / (1 + 2 * k)) * (c.far / 100), now, c.glide, k, c.dop, c.rev / 100);
     });
   };
   const cycleRef = useRef(cycle);
@@ -2688,7 +2689,7 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
-    cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop],
+    cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop], cycRev: [cycRev, setCycRev],
     form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
   };
   const keepPresets = (next: typeof presets) => { setPresets(next); try { localStorage.setItem('unpoint.clatter.presets', JSON.stringify(next)); } catch { setMsg({ text: 'the browser would not store the presets: use "export presets" to keep them', error: true }); } };
@@ -3212,6 +3213,7 @@ export function ClatterView() {
                 <Slider label="Glide to the new place" value={cycGlide} min={0.05} max={6} step={0.05} format={(v) => `${v.toFixed(2)} s`} onChange={setCycGlide} />
                 <Slider label="How far back the last place is" value={cycFar} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setCycFar} />
                 <Slider label="Strength (front dry and forward, back thin, narrow and in the reverb)" value={cycStr} min={0} max={100} step={1} format={(v) => (v === 0 ? 'plain' : `${v}%`)} onChange={setCycStr} />
+                <Slider label="Extra reverb at the back" value={cycRev} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none' : `${v}%`)} onChange={setCycRev} />
                 <Slider label="Pitch bend while moving" value={cycDop} min={0} max={100} step={1} format={(v) => (v === 0 ? 'off' : `${v} cents`)} onChange={setCycDop} />
               </>
             )}
