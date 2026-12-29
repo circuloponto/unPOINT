@@ -49,6 +49,7 @@ import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
 import { captureId, isSilent, useCaptures } from '../../state/captures';
 import { PathsPanel } from './ClatterPaths';
+import { useClatterInbox } from '../../state/clatterInbox';
 import { analyseMono, ensureAnalysed } from '../../lib/soundmap/analyse';
 import { restoreCaptures } from '../../lib/soundmap/persist';
 
@@ -3036,6 +3037,20 @@ export function ClatterView() {
     autoSig.current = sig;
     void writeSession(AUTOSAVE, true);
   };
+  /** sounds sent from another screen (kept phrases): added to the bank they were sent to, in the scene shown */
+  const takeInbox = async () => {
+    const items = useClatterInbox.getState().take();
+    if (!items.length) return;
+    const lib = useApp.getState().sounds;
+    let n = 0;
+    for (const b of ['P', 'Q'] as const) {
+      const list = items.filter((x) => x.bank === b).map((x) => lib.find((y) => y.id === x.id)).filter((x): x is Sound => !!x);
+      if (list.length) { await addRef.current(b, list); n += list.length; }
+    }
+    if (n) setMsg({ text: `${n} phrase${n > 1 ? 's' : ''} from Compose added to the banks of this scene` });
+  };
+  const addRef = useRef(addFromLibrary);
+  addRef.current = addFromLibrary;
   const autoLoaded = useRef(false);
   useEffect(() => {
     void restoreCaptures();
@@ -3045,9 +3060,10 @@ export function ClatterView() {
       autoLoaded.current = true;
       // what the autosave holds right now is kept as a backup session before anything else can touch it
       await keepCopy();
-      if (banks.P.length || banks.Q.length) { autoDone.current = true; return; }
+      if (banks.P.length || banks.Q.length) { autoDone.current = true; await takeInbox(); return; }
       try { if ((await store.listClatter()).some((x) => x.name === AUTOSAVE)) await loadSession(AUTOSAVE, true); } catch { /* nothing saved */ }
       autoDone.current = true;
+      await takeInbox();
     })();
     return () => { window.clearInterval(id); autoTick.current(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps

@@ -9,6 +9,7 @@ import { engine } from '../../audio/engine';
 import { Button, Panel, Slider } from '../../components/ui';
 import { save } from '../../lib/exportSounds';
 import { addRendered } from '../../lib/ingest';
+import { useClatterInbox } from '../../state/clatterInbox';
 import { analyse, parseCsv, roleFrom } from '../../lib/roles';
 import type { PhaseRole } from '../../lib/types';
 import { encodeWav } from '../../lib/wav';
@@ -25,7 +26,7 @@ const COLOR: Record<PhaseRole, string> = { attack: '#ff8a5c', continuation: '#7f
 /** `raw` is the sound as it came in, so the pool can be trimmed again with another threshold; `fixed` roles (from a csv or set by hand) are not re-analysed */
 interface Snd { key: number; name: string; raw: AudioBuffer; buf: AudioBuffer; rms: number; peak: number; role: PhaseRole; fixed?: boolean; srcId?: string }
 interface Part { slot: PhaseRole; snd: Snd }
-interface Combo { id: number; parts: Part[]; rate: number; kept: boolean; saved?: boolean; buf?: AudioBuffer }
+interface Combo { id: number; parts: Part[]; rate: number; kept: boolean; saved?: boolean; libId?: string; buf?: AudioBuffer }
 
 const clean = (n: string) => n.replace(/[^\w-]+/g, '_').slice(0, 24);
 const pick = <T,>(a: T[]): T => a[Math.floor(Math.random() * a.length)];
@@ -260,11 +261,29 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
   const saveCombo = async (c: Combo) => {
     const b = await renderCombo(c);
     const parents = [...new Set(c.parts.map((p) => p.snd.srcId).filter((id): id is string => !!id && sounds.some((q) => q.id === id)))];
-    await addRendered({
+    const made = await addRendered({
       channels: [b.getChannelData(0).slice(), b.getChannelData(1).slice()], sampleRate: b.sampleRate, name: nameOf(c), parents, kind: 'OBJ', tags: ['phrase'],
       recipe: [{ module: 'Phrases', params: { parts: c.parts.map((p) => `${p.slot}: ${p.snd.name}`).join(' + '), pitch_st: Number((12 * Math.log2(c.rate)).toFixed(2)), length_ms: c.parts.map((p) => len[p.slot]).join('/'), entry_ms: c.parts.map((p) => enter[p.slot]).join('/') } }],
     });
-    setCombos((cs) => cs.map((q) => (q.id === c.id ? { ...q, saved: true, kept: true } : q)));
+    setCombos((cs) => cs.map((q) => (q.id === c.id ? { ...q, saved: true, kept: true, libId: made.id } : q)));
+    return made.id;
+  };
+  /** the kept phrases go to the library (those not there yet) and wait for Clatter, which takes them into the bank when it opens */
+  const toClatter = async (bank: 'P' | 'Q') => {
+    const list = combos.filter((c) => c.kept);
+    if (!list.length) { setMsg({ text: 'nothing kept: press K or ♥ on the phrases you like', error: true }); return; }
+    const ids: string[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      const have = c.libId && useApp.getState().sounds.some((q) => q.id === c.libId) ? c.libId : null;
+      if (!have) setLoading(`saving ${i + 1} / ${list.length}`);
+      ids.push(have ?? (await saveCombo(c)));
+    }
+    setLoading(null);
+    useClatterInbox.getState().push(ids, bank);
+    const app = useApp.getState();
+    app.setView('clatter');
+    app.setStage('transform');
   };
   const saveKept = async () => {
     const list = combos.filter((c) => c.kept && !c.saved);
@@ -393,6 +412,8 @@ export function Phrases({ modeSwitch }: { modeSwitch: React.ReactNode }) {
           <Button disabled={!combos.length} active={chain} onClick={() => (chain ? stop() : playAll())}>{chain ? '■ Stop' : '▶ Play all in a row'}</Button>
           <Button disabled={!kept} onClick={() => void saveKept()}>Save kept to library ({kept})</Button>
           <Button disabled={!kept} onClick={() => void exportKept()}>⤓ Export kept (zip)</Button>
+          <Button disabled={!kept} onClick={() => void toClatter('P')} title="saves the kept phrases to the library, opens Clatter and adds them to bank P of the scene shown">Kept → Clatter bank P</Button>
+          <Button disabled={!kept} onClick={() => void toClatter('Q')} title="saves the kept phrases to the library, opens Clatter and adds them to bank Q of the scene shown">→ bank Q</Button>
           {([16, 24, 32] as const).map((b) => <Button key={b} small active={bits === b} onClick={() => setBits(b)}>{b === 32 ? '32 float' : `${b} bit`}</Button>)}
         </div>
         {!combos.length && <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{pool.length ? 'press R to roll a set of phrases' : 'drop a folder first'}</span>}
