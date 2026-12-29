@@ -1140,7 +1140,7 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   oscs.forEach((o) => o.stop(when + plan.dur + plan.tail + 0.1));
   if (plan.sliced) src.start(when, plan.off, plan.span);
   else src.start(when);
-  return { src, oscs, duck, ring, nodes: [src, g, duck, pan, dg, send, guard, ...far, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
+  return { src, oscs, duck, ring, pan, nodes: [src, g, duck, pan, dg, send, guard, ...far, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
 }
 
 /* ---------- variations of a plan, for the sound map: "more like this" and "bridge" ---------- */
@@ -1581,7 +1581,7 @@ export function ClatterView() {
   const [intrPct, setIntrPct] = useState(0);
   const [intrCut, setIntrCut] = useState(100);
   const [intrBack, setIntrBack] = useState(true);
-  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number; ring?: Ring | null; place?: number }[]>([]);
+  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number; ring?: Ring | null; place?: number; pan?: StereoPannerNode }[]>([]);
   /* depth cycle: the sounding voices take turns from front to back */
   const [cycOn, setCycOn] = useState(false);
   const [cycHow, setCycHow] = useState<'clock' | 'sound'>('clock');
@@ -1592,11 +1592,65 @@ export function ClatterView() {
   const [cycStr, setCycStr] = useState(60);
   const [cycDop, setCycDop] = useState(30);
   const [cycRev, setCycRev] = useState(30);
-  const cyc = useRef({ on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack, str: cycStr, dop: cycDop, rev: cycRev });
-  cyc.current = { on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack, str: cycStr, dop: cycDop, rev: cycRev };
+  const [cycObj, setCycObj] = useState(0);
+  const [cycObjDb, setCycObjDb] = useState(-6);
+  const cyc = useRef({ on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack, str: cycStr, dop: cycDop, rev: cycRev, obj: cycObj, objDb: cycObjDb });
+  cyc.current = { on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack, str: cycStr, dop: cycDop, rev: cycRev, obj: cycObj, objDb: cycObjDb };
+  /** a generated sound that travels from the back to the front along with the voice that steps forward, and arrives with it */
+  const transit = (ctx: AudioContext, now: number, panAt: number) => {
+    const c = cyc.current;
+    if (voices.current >= L.current.maxVoices) return;
+    const all = useCaptures.getState().captures;
+    const pool = all.some((x) => x.kept) ? all.filter((x) => x.kept) : all;
+    if (!pool.length) return;
+    const buf = pool[Math.floor(Math.random() * pool.length)].buffer;
+    const k = c.str / 100;
+    const far = c.far / 100;
+    const G = Math.max(0.12, c.glide * (1 - 0.6 * k));
+    // a long object is faded to fit the move; a short one is placed so it ends on the arrival
+    const len = Math.min(buf.duration, G * 1.25);
+    const t0 = now + Math.max(0, G - len);
+    const arrive = Math.max(t0 + 0.05, now + G);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const env = ctx.createGain();
+    const lvl = Math.pow(10, c.objDb / 20);
+    const fIn = Math.min(0.01, len / 4);
+    const fOut = Math.max(0.02, len * 0.3);
+    env.gain.value = 0;
+    env.gain.setValueAtTime(0, t0);
+    env.gain.linearRampToValueAtTime(lvl, t0 + fIn);
+    env.gain.setValueAtTime(lvl, t0 + Math.max(fIn, len - fOut));
+    env.gain.linearRampToValueAtTime(0, t0 + len);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.value = 0.5;
+    const top = Math.min(ctx.sampleRate * 0.45, 20000);
+    lp.frequency.setValueAtTime(Math.max(200, top * Math.pow(0.12 - 0.08 * k, far)), t0);
+    lp.frequency.exponentialRampToValueAtTime(top, arrive);
+    const near = ctx.createGain();
+    near.gain.setValueAtTime(Math.max(0.001, Math.pow(10, (-(20 + 16 * k) * far) / 20)), t0);
+    near.gain.exponentialRampToValueAtTime(1, arrive);
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = Math.max(-1, Math.min(1, panAt));
+    const send = ctx.createGain();
+    send.gain.setValueAtTime(0.3 * (c.rev / 100), t0);
+    send.gain.linearRampToValueAtTime(0.03, arrive);
+    src.connect(env).connect(lp).connect(near).connect(pan);
+    pan.connect(getBand(ctx).input);
+    pan.connect(send).connect(getReverb(ctx));
+    voices.current++;
+    live.current.add(src);
+    src.onended = () => {
+      voices.current--;
+      live.current.delete(src);
+      window.setTimeout(() => { for (const n of [src, env, lp, near, pan, send]) n.disconnect(); }, 200);
+    };
+    src.start(t0, 0, len);
+  };
   /** gives every sounding voice its place again. turn: the farthest comes to the front and the others go one step back (or the other way round);
    *  without it the places are only spread again, which is what a new sound at the front needs to push the others back */
-  const cycle = (now: number, turn: boolean) => {
+  const cycle = (now: number, turn: boolean, ctx?: AudioContext) => {
     const c = cyc.current;
     const vs = act.current.filter((a) => a.ring && a.end > now + 0.15).sort((a, b) => (a.place ?? 0) - (b.place ?? 0));
     const n = vs.length;
@@ -1607,6 +1661,7 @@ export function ClatterView() {
       // with strength the steps are uneven: the front one stands alone, the others gather at the back
       const k = c.str / 100;
       if (v.ring) setRing(v.ring, Math.pow(v.place, 1 / (1 + 2 * k)) * (c.far / 100), now, c.glide, k, c.dop, c.rev / 100);
+      if (step === 0 && turn && ctx && c.obj > 0 && Math.random() * 100 < c.obj) transit(ctx, now, v.pan ? v.pan.pan.value : 0);
     });
   };
   const cycleRef = useRef(cycle);
@@ -2297,7 +2352,7 @@ export function ClatterView() {
     const v = playPlan(ctx, plan, t0, dest, conv, cyc.current.on, cyc.current.dop);
     if (l.mode === 'metastable' && !lo) hearAt(ctx, t0);
     // a new sound enters at the front (just in front of the others); with "each new sound" it pushes them one step back
-    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, ring: v.ring, place: -1 }];
+    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, ring: v.ring, place: -1, pan: v.pan }];
     if (cyc.current.on && cyc.current.how === 'sound') cycle(t0, false);
     if (recStart.current !== null) events.current.push({ t: Math.max(0, t0 - recStart.current), plan, sec: formSec.current });
     voices.current++;
@@ -2407,7 +2462,7 @@ export function ClatterView() {
   // depth cycle on a clock
   useEffect(() => {
     if (!running || !cycOn || cycHow !== 'clock') return;
-    const id = window.setInterval(() => { void engine.ensure().then((ctx) => cycleRef.current(ctx.currentTime + 0.01, true)); }, Math.max(100, cycSecs * 1000));
+    const id = window.setInterval(() => { void engine.ensure().then((ctx) => cycleRef.current(ctx.currentTime + 0.01, true, ctx)); }, Math.max(100, cycSecs * 1000));
     return () => window.clearInterval(id);
   }, [running, cycOn, cycHow, cycSecs]);
 
@@ -2689,7 +2744,7 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
-    cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop], cycRev: [cycRev, setCycRev],
+    cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop], cycRev: [cycRev, setCycRev], cycObj: [cycObj, setCycObj], cycObjDb: [cycObjDb, setCycObjDb],
     form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
   };
   const keepPresets = (next: typeof presets) => { setPresets(next); try { localStorage.setItem('unpoint.clatter.presets', JSON.stringify(next)); } catch { setMsg({ text: 'the browser would not store the presets: use "export presets" to keep them', error: true }); } };
@@ -3214,6 +3269,13 @@ export function ClatterView() {
                 <Slider label="How far back the last place is" value={cycFar} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setCycFar} />
                 <Slider label="Strength (front dry and forward, back thin, narrow and in the reverb)" value={cycStr} min={0} max={100} step={1} format={(v) => (v === 0 ? 'plain' : `${v}%`)} onChange={setCycStr} />
                 <Slider label="Extra reverb at the back" value={cycRev} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none' : `${v}%`)} onChange={setCycRev} />
+                {cycHow === 'clock' && (
+                  <>
+                    <Slider label="A sound object travels with the step forward" value={cycObj} min={0} max={100} step={1} format={(v) => (v === 0 ? 'off' : `${v}% of the turns`)} onChange={setCycObj} />
+                    {cycObj > 0 && <Slider label="Level of the sound object" value={cycObjDb} min={-30} max={6} step={1} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={setCycObjDb} />}
+                    {cycObj > 0 && <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{capCount ? 'taken from the generated sounds: the liked ones if there are any, otherwise all of them' : 'there are no generated sounds yet: press Generate in "Capture for the sound map" first'}</span>}
+                  </>
+                )}
                 <Slider label="Pitch bend while moving" value={cycDop} min={0} max={100} step={1} format={(v) => (v === 0 ? 'off' : `${v} cents`)} onChange={setCycDop} />
               </>
             )}
