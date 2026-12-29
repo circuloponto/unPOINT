@@ -48,6 +48,7 @@ import { makeZip } from '../../lib/zip';
 import { encodeWav } from '../../lib/wav';
 import { useApp } from '../../state/store';
 import { captureId, isSilent, useCaptures } from '../../state/captures';
+import { PathsPanel } from './ClatterPaths';
 import { analyseMono, ensureAnalysed } from '../../lib/soundmap/analyse';
 import { restoreCaptures } from '../../lib/soundmap/persist';
 
@@ -811,7 +812,23 @@ function buildNoise(ctx: BaseAudioContext, sp: NoiseSpec, when: number, dur: num
 /** everything that was drawn at random for one triggered sound */
 /** how an event relates to the earlier ones: first appearance, or (Memory mode, later stages) a return of an earlier identity */
 type Relation = 'first' | 'echo' | 'mutation' | 'relative';
+/** one Transform processor as it was applied: enough to apply it again */
+export interface ModSpec { id: string; name: string; params: Values }
+/** a processing chain kept because it was liked: processors, effects and noise, without the sound */
+export interface LikedChain { key: string; name: string; mods: ModSpec[]; fx: FxSpec[]; noise: Plan['noise'] | null }
+export function chainOfPlan(plan: Plan): LikedChain | null {
+  const mods = plan.modSpecs ?? [];
+  const noise = plan.noise ?? null;
+  if (!mods.length && !plan.fx.length && !noise) return null;
+  const name = [...mods.map((m) => m.name), ...plan.fx.map((f) => f.text), ...(noise ? [`noise: ${noise.kind}`] : [])].join(' → ');
+  return { key: JSON.stringify([mods.map((m) => [m.id, m.params]), plan.fx.map((f) => [f.kind, f.p]), noise]), name, mods, fx: plan.fx.map((f) => ({ ...f, p: [...f.p] })), noise };
+}
+
 export interface Plan {
+  /** the Transform processors baked into this sound, with their settings */
+  modSpecs?: ModSpec[];
+  /** set when the chain came from the liked chains */
+  liked?: string;
   /** 0..1: how far back in the space the sound is placed (quieter, duller, more reverb, a little narrower) */
   depth?: number;
   /** distance along the path, 0 near .. 1 far, with the Doppler depth (semitones) and how strongly distance acts on level, brightness and reverb */
@@ -1913,11 +1930,27 @@ export function ClatterView() {
 
   const draw = (y: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }) => drawWith(y, opt);
 
+  /* ---------- liked chains: processing kept from the paths graph, which new sounds can lean towards ---------- */
+  const [liked, setLikedState] = useState<LikedChain[]>(() => {
+    try { const v = JSON.parse(localStorage.getItem('unpoint.clatter.liked') ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+  });
+  const [lean, setLeanState] = useState(() => { const v = Number(localStorage.getItem('unpoint.clatter.lean')); return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0; });
+  const setLiked = (next: LikedChain[]) => { setLikedState(next); try { localStorage.setItem('unpoint.clatter.liked', JSON.stringify(next)); } catch { /* not stored */ } };
+  const setLean = (v: number) => { setLeanState(v); try { localStorage.setItem('unpoint.clatter.lean', String(v)); } catch { /* not stored */ } };
+  const leanRef = useRef({ liked, lean });
+  leanRef.current = { liked, lean };
+  /** a liked chain for this sound, by the chance set with "Lean towards liked chains" */
+  const pickLiked = (): LikedChain | null => {
+    const { liked: all, lean: pct } = leanRef.current;
+    return all.length && Math.random() * 100 < pct ? all[Math.floor(Math.random() * all.length)] : null;
+  };
+  const withChain = (plan: Plan, fav: LikedChain): Plan => ({ ...plan, noise: fav.noise ?? undefined, tail: plan.tail + (fav.noise ? 0.25 : 0) - (plan.noise ? 0.25 : 0), liked: fav.name });
+
   /** bakes a random chain of Transform processors, with random settings, into this plan's slice of sound */
-  const bake = async (plan: Plan, lo?: typeof L.current): Promise<Plan> => {
+  const bake = async (plan: Plan, lo?: typeof L.current, fixed?: ModSpec[]): Promise<Plan> => {
     const l = lo ?? L.current;
     const pool = UNIQUE.filter((m) => l.modTabs[m.tab] && !l.modOff[m.id] && !bad.current.has(m.id));
-    if (!pool.length || busy.current >= 2) return plan;
+    if ((!fixed && !pool.length) || busy.current >= 2) return plan;
     busy.current++;
     try {
       const b = plan.item.buf;
@@ -1938,10 +1971,13 @@ export function ClatterView() {
         return id;
       };
       const names: string[] = [];
-      const count = 1 + Math.floor(R() * l.modMax);
+      const specs: ModSpec[] = [];
+      const count = fixed ? fixed.length : 1 + Math.floor(R() * l.modMax);
       for (let k = 0; k < count; k++) {
-        const def = pool[Math.floor(R() * pool.length)];
-        const vals = randomValues(def, l.modWild / 100, pickSound);
+        const def = fixed ? UNIQUE.find((m) => m.id === fixed[k].id && !bad.current.has(m.id)) : pool[Math.floor(R() * pool.length)];
+        if (!def) continue;
+        // a liked chain keeps its settings; a second sound it needs is drawn again from the banks
+        const vals: Values = fixed ? Object.fromEntries(Object.entries(fixed[k].params).map(([n, v]) => [n, typeof v === 'string' && v.startsWith('clatter:') ? pickSound() : v])) : randomValues(def, l.modWild / 100, pickSound);
         try {
           // rendered in a worker, so a slow processor never freezes the app; past 6 s the worker is stopped
           const ac = new AbortController();
@@ -1954,6 +1990,7 @@ export function ClatterView() {
           if (!out.ch.length || !out.ch[0].length) throw new Error('empty');
           audio = out;
           names.push(def.name.replace(/^BEAST · /, ''));
+          specs.push({ id: def.id, name: def.name.replace(/^BEAST · /, ''), params: vals });
         } catch {
           bad.current.add(def.id); // a processor that fails or is too slow here is left out from now on
         }
@@ -1976,7 +2013,7 @@ export function ClatterView() {
       const item: Item = { name: `${plan.item.name} [${names.join(' > ')}]`, buf: out, sourceId: plan.item.sourceId, familyId: plan.item.familyId, vocal: plan.item.vocal, gain: plan.item.gain, ...m };
       const fix = l.norm === 'peak' ? 0.9 / m.peak : l.norm === 'loud' ? Math.min(Math.pow(10, l.target / 20) / Math.max(1e-6, m.rms), 0.95 / m.peak) : 1;
       const span = out.duration;
-      return { ...plan, item, off: 0, span, dur: span / plan.rate, sliced: true, level: (0.45 + 0.55 * (1 - plan.y)) * fix * Math.pow(10, -plan.tamed / 20) * l.formLvl * itemGain(item), mods: names, ...(l.depthOn ? { depth: l.depth / 100, depthDb: l.depthDb, depthRev: l.depthRev / 100 } : {}) };
+      return { ...plan, item, off: 0, span, dur: span / plan.rate, sliced: true, level: (0.45 + 0.55 * (1 - plan.y)) * fix * Math.pow(10, -plan.tamed / 20) * l.formLvl * itemGain(item), mods: names, modSpecs: specs, ...(l.depthOn ? { depth: l.depth / 100, depthDb: l.depthDb, depthRev: l.depthRev / 100 } : {}) };
     } finally {
       busy.current--;
     }
@@ -2021,10 +2058,12 @@ export function ClatterView() {
       const seed = 1 + Math.floor(Math.random() * 2 ** 30);
       // with weather on, a batch travels through changing weather
       if (L.current.weather !== 'off') { wx.current.t += 0.35; settle(); }
-      let plan = withSeed(seed, () => draw(R()));
-      if (!plan) break;
       const l = L.current;
-      if (l.modChance > 0 && Math.random() * 100 < l.modChance && (plan.kind !== 'journey' || Math.random() * 100 < l.journeyFx)) plan = await bake(plan);
+      const fav = l.plain ? null : pickLiked();
+      let plan = withSeed(seed, () => draw(R(), fav ? { fx: fav.fx.map((f) => ({ ...f, p: [...f.p] })) } : undefined));
+      if (!plan) break;
+      if (fav) { plan = withChain(plan, fav); if (fav.mods.length) plan = await bake(plan, undefined, fav.mods); }
+      else if (l.modChance > 0 && Math.random() * 100 < l.modChance && (plan.kind !== 'journey' || Math.random() * 100 < l.journeyFx)) plan = await bake(plan);
       if (!plan.depth && l.depthOn && l.depthFx && plan.fx.length) plan = { ...plan, depth: l.depth / 200, depthDb: l.depthDb / 2, depthRev: l.depthRev / 200 };
       if (l.balance && (plan.fx.length || plan.noise)) plan = await balanceChain(plan);
       try { if (await capture(plan, seed, 'generate')) made++; else silent++; } catch { /* a sound that fails to render is skipped */ }
@@ -2057,6 +2096,7 @@ export function ClatterView() {
     const draw = (yy: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }) => drawWith(yy, opt, lo);
     let plan: Plan | null = null;
     let recurOf: { plan: Plan; n: number; done: boolean } | null = null;
+    let fav: LikedChain | null = null;
     if (l.mode === 'memory' && !sc && !forced && !lo) {
       const m = mem.current;
       const idx = ++m.n;
@@ -2101,7 +2141,11 @@ export function ClatterView() {
       }
     }
     if (forced) plan = forced;
-    else if (!plan) plan = draw(y, sc && sc.steer && l.pitchOn ? { semis: (sc.z / 1.5) * l.pitch } : undefined);
+    else if (!plan) {
+      fav = !sc && !l.plain ? pickLiked() : null;
+      plan = draw(y, fav ? { fx: fav.fx.map((f) => ({ ...f, p: [...f.p] })) } : sc && sc.steer && l.pitchOn ? { semis: (sc.z / 1.5) * l.pitch } : undefined);
+      if (plan && fav) plan = withChain(plan, fav);
+    }
     if (!plan) return;
     // transposition off: no sound is transposed, also not an echo, a mutation or a journey's relative
     if (!l.pitchOn && plan.semis !== 0) plan = { ...plan, semis: 0, rate: 1, dur: plan.span };
@@ -2109,7 +2153,8 @@ export function ClatterView() {
     if (l.plain && (plan.fx.length || plan.noise)) plan = { ...plan, fx: [], noise: undefined, squash: undefined };
     if (tip) plan = { ...plan, tip };
     // a returning sound keeps its identity: it is not re-processed at random
-    if (!forced && plan.relation === 'first' && l.modChance > 0 && R() * 100 < l.modChance && (plan.kind !== 'journey' || R() * 100 < l.journeyFx)) plan = await bake(plan, lo);
+    if (fav) { if (fav.mods.length) plan = await bake(plan, lo, fav.mods); }
+    else if (!forced && plan.relation === 'first' && l.modChance > 0 && R() * 100 < l.modChance && (plan.kind !== 'journey' || R() * 100 < l.journeyFx)) plan = await bake(plan, lo);
     // sounds with an effect chain can be set back too, by half as much
     if (!plan.depth && l.depthOn && l.depthFx && plan.fx.length) plan = { ...plan, depth: l.depth / 200, depthDb: l.depthDb / 2, depthRev: l.depthRev / 200 };
     if (sc) plan = fitToScore(plan, sc);
@@ -3191,6 +3236,7 @@ export function ClatterView() {
               <Button small onClick={() => setView('soundmap')}>Sound map →</Button>
             </div>
           </Panel>
+          <PathsPanel liked={liked} setLiked={setLiked} lean={lean} setLean={setLean} msg={setMsg} />
           <Panel title="Export for a DAW" aside={<span className="label">{evCount} sounds captured</span>}>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Press "● Record performance" and clatter: every sound triggered while recording is kept with all its random choices (portion, pitch, trajectory, reverb, dynamics, effects). Then export them as separate files, rendered one by one, to compose with them in a DAW.</span>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
