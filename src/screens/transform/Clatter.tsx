@@ -946,7 +946,16 @@ function fitToScore(p: Plan, sc: Score): Plan {
 }
 
 /** the exact same voice graph for live playing and for offline stems: `dry` gets the sound, `wetIn` the reverb send */
-function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNode, wetIn: AudioNode) {
+/** the live depth of one sounding voice: 0 = at the front (nothing changed) .. 1 = far back (quieter, duller, more in the reverb) */
+export interface Ring { lp: BiquadFilterNode; dry: GainNode; send: GainNode }
+export function setRing(r: Ring, d: number, at: number, glide: number) {
+  const tc = Math.max(0.01, glide / 3);
+  const sr = r.lp.context.sampleRate;
+  r.lp.frequency.setTargetAtTime(Math.min(sr * 0.45, 20000 * Math.pow(0.12, d)), at, tc);
+  r.dry.gain.setTargetAtTime(Math.pow(10, (-20 * d) / 20), at, tc);
+  r.send.gain.setTargetAtTime(0.45 * d, at, tc);
+}
+function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNode, wetIn: AudioNode, live = false) {
   const src = ctx.createBufferSource();
   src.buffer = plan.item.buf;
   src.playbackRate.value = plan.rate;
@@ -1073,14 +1082,32 @@ function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNod
   // a sound can be cut or ducked later by a noise sound: everything it sends on goes through this gain
   const duck = ctx.createGain();
   node.connect(duck);
-  duck.connect(pan);
-  pan.connect(dg).connect(dry);
+  let ring: Ring | null = null;
+  if (live) {
+    // depth cycle: a filter and a level that can move while the sound plays, and a second send that puts it further into the reverb
+    const rlp = ctx.createBiquadFilter();
+    rlp.type = 'lowpass';
+    rlp.Q.value = 0.5;
+    rlp.frequency.value = Math.min(ctx.sampleRate * 0.45, 20000);
+    const rdry = ctx.createGain();
+    const rsend = ctx.createGain();
+    rsend.gain.value = 0;
+    duck.connect(rlp);
+    rlp.connect(pan);
+    pan.connect(dg).connect(rdry).connect(dry);
+    pan.connect(rsend).connect(wetIn);
+    ring = { lp: rlp, dry: rdry, send: rsend };
+    far.push(rlp, rdry, rsend);
+  } else {
+    duck.connect(pan);
+    pan.connect(dg).connect(dry);
+  }
   pan.connect(send).connect(wetIn);
   const oscs = [...chain.flatMap((f) => f.osc), ...extraOsc];
   oscs.forEach((o) => o.stop(when + plan.dur + plan.tail + 0.1));
   if (plan.sliced) src.start(when, plan.off, plan.span);
   else src.start(when);
-  return { src, oscs, duck, nodes: [src, g, duck, pan, dg, send, guard, ...far, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
+  return { src, oscs, duck, ring, nodes: [src, g, duck, pan, dg, send, guard, ...far, ...(shapeG ? [shapeG] : []), ...chain.flatMap((f) => f.nodes)] as AudioNode[] };
 }
 
 /* ---------- variations of a plan, for the sound map: "more like this" and "bridge" ---------- */
@@ -1521,7 +1548,31 @@ export function ClatterView() {
   const [intrPct, setIntrPct] = useState(0);
   const [intrCut, setIntrCut] = useState(100);
   const [intrBack, setIntrBack] = useState(true);
-  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number }[]>([]);
+  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number; ring?: Ring | null; place?: number }[]>([]);
+  /* depth cycle: the sounding voices take turns from front to back */
+  const [cycOn, setCycOn] = useState(false);
+  const [cycHow, setCycHow] = useState<'clock' | 'sound'>('clock');
+  const [cycSecs, setCycSecs] = useState(2);
+  const [cycGlide, setCycGlide] = useState(0.6);
+  const [cycFar, setCycFar] = useState(70);
+  const [cycBack, setCycBack] = useState(false);
+  const cyc = useRef({ on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack });
+  cyc.current = { on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack };
+  /** gives every sounding voice its place again. turn: the farthest comes to the front and the others go one step back (or the other way round);
+   *  without it the places are only spread again, which is what a new sound at the front needs to push the others back */
+  const cycle = (now: number, turn: boolean) => {
+    const c = cyc.current;
+    const vs = act.current.filter((a) => a.ring && a.end > now + 0.15).sort((a, b) => (a.place ?? 0) - (b.place ?? 0));
+    const n = vs.length;
+    if (n < 2) return;
+    vs.forEach((v, i) => {
+      const step = !turn ? i : c.back ? (i === 0 ? n - 1 : i - 1) : (i === n - 1 ? 0 : i + 1);
+      v.place = step / (n - 1);
+      if (v.ring) setRing(v.ring, v.place * (c.far / 100), now, c.glide);
+    });
+  };
+  const cycleRef = useRef(cycle);
+  cycleRef.current = cycle;
   const [noiseAmt, setNoiseAmt] = useState(70);
   const [noiseDb, setNoiseDb] = useState(-6);
   const [noiseMix, setNoiseMix] = useState(80);
@@ -2205,9 +2256,11 @@ export function ClatterView() {
       setLast(`slow reading ×${l.readSpeed.toFixed(2)} · ${rp.item.name} · reverb ${Math.round(rp.wet * 100)}%${rp.fx.length ? ` · chain: ${rp.fx.map((f) => f.text).join(' → ')}` : ''}`);
       return;
     }
-    const v = playPlan(ctx, plan, t0, dest, conv);
+    const v = playPlan(ctx, plan, t0, dest, conv, cyc.current.on);
     if (l.mode === 'metastable' && !lo) hearAt(ctx, t0);
-    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur }];
+    // a new sound enters at the front (just in front of the others); with "each new sound" it pushes them one step back
+    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, ring: v.ring, place: -1 }];
+    if (cyc.current.on && cyc.current.how === 'sound') cycle(t0, false);
     if (recStart.current !== null) events.current.push({ t: Math.max(0, t0 - recStart.current), plan, sec: formSec.current });
     voices.current++;
     live.current.add(v.src);
@@ -2312,6 +2365,13 @@ export function ClatterView() {
     tick();
     return () => { alive = false; window.clearTimeout(timer); };
   }, [running, rate, loose, mode, weatherOn]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // depth cycle on a clock
+  useEffect(() => {
+    if (!running || !cycOn || cycHow !== 'clock') return;
+    const id = window.setInterval(() => { void engine.ensure().then((ctx) => cycleRef.current(ctx.currentTime + 0.01, true)); }, Math.max(100, cycSecs * 1000));
+    return () => window.clearInterval(id);
+  }, [running, cycOn, cycHow, cycSecs]);
 
   // pausing holds the slow readings where they are; starting again goes on from there
   useEffect(() => { if (running) reader.current?.resume(); else reader.current?.pause(); }, [running]);
@@ -2591,6 +2651,7 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
+    cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack],
     form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
   };
   const keepPresets = (next: typeof presets) => { setPresets(next); try { localStorage.setItem('unpoint.clatter.presets', JSON.stringify(next)); } catch { setMsg({ text: 'the browser would not store the presets: use "export presets" to keep them', error: true }); } };
@@ -3098,6 +3159,21 @@ export function ClatterView() {
                 <Slider label="Depth: how many returns in a chain (1 = only first appearances return)" value={recDepth} min={1} max={4} step={1} onChange={setRecDepth} />
                 <Slider label="Most sounds remembered at once" value={recPending} min={1} max={40} step={1} onChange={setRecPending} />
                 </details>
+              </>
+            )}
+          </Panel>
+          <Panel title="Depth cycle" aside={<Button small active={cycOn} onClick={() => setCycOn(!cycOn)}>{cycOn ? 'on' : 'off'}</Button>}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>When two or more sounds are sounding they share the depth in steps, from the front to far back (quieter, duller, more in the reverb), and take turns. It is heard on sounds long enough to overlap; it starts with the next sounds triggered.</span>
+            {cycOn && (
+              <>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button small active={cycHow === 'clock'} onClick={() => setCycHow('clock')} title="every so many seconds the farthest sound comes to the front and the others go one step back">on a clock</Button>
+                  <Button small active={cycHow === 'sound'} onClick={() => setCycHow('sound')} title="each new sound enters at the front and pushes the others one step back">on each new sound</Button>
+                  {cycHow === 'clock' && <Button small active={cycBack} onClick={() => setCycBack(!cycBack)} title="the direction of the turn">{cycBack ? 'the front one goes to the back' : 'the farthest comes to the front'}</Button>}
+                </div>
+                {cycHow === 'clock' && <Slider label="A turn every" value={cycSecs} min={0.2} max={20} step={0.1} format={(v) => `${v.toFixed(1)} s`} onChange={setCycSecs} />}
+                <Slider label="Glide to the new place" value={cycGlide} min={0.05} max={6} step={0.05} format={(v) => `${v.toFixed(2)} s`} onChange={setCycGlide} />
+                <Slider label="How far back the last place is" value={cycFar} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setCycFar} />
               </>
             )}
           </Panel>
