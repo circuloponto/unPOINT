@@ -1934,11 +1934,11 @@ export function ClatterView() {
   const [liked, setLikedState] = useState<LikedChain[]>(() => {
     try { const v = JSON.parse(localStorage.getItem('unpoint.clatter.liked') ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
   });
-  const [lean, setLeanState] = useState(() => { const v = Number(localStorage.getItem('unpoint.clatter.lean')); return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0; });
+  const [leanPct, setLeanState] = useState(() => { const v = Number(localStorage.getItem('unpoint.clatter.lean')); return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0; });
   const setLiked = (next: LikedChain[]) => { setLikedState(next); try { localStorage.setItem('unpoint.clatter.liked', JSON.stringify(next)); } catch { /* not stored */ } };
   const setLean = (v: number) => { setLeanState(v); try { localStorage.setItem('unpoint.clatter.lean', String(v)); } catch { /* not stored */ } };
-  const leanRef = useRef({ liked, lean });
-  leanRef.current = { liked, lean };
+  const leanRef = useRef({ liked, lean: leanPct });
+  leanRef.current = { liked, lean: leanPct };
   /** a liked chain for this sound, by the chance set with "Lean towards liked chains" */
   const pickLiked = (): LikedChain | null => {
     const { liked: all, lean: pct } = leanRef.current;
@@ -3236,7 +3236,7 @@ export function ClatterView() {
               <Button small onClick={() => setView('soundmap')}>Sound map →</Button>
             </div>
           </Panel>
-          <PathsPanel liked={liked} setLiked={setLiked} lean={lean} setLean={setLean} msg={setMsg} />
+          <PathsPanel liked={liked} setLiked={setLiked} lean={leanPct} setLean={setLean} msg={setMsg} />
           <Panel title="Export for a DAW" aside={<span className="label">{evCount} sounds captured</span>}>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Press "● Record performance" and clatter: every sound triggered while recording is kept with all its random choices (portion, pitch, trajectory, reverb, dynamics, effects). Then export them as separate files, rendered one by one, to compose with them in a DAW.</span>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
