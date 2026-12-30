@@ -1589,6 +1589,41 @@ export function ClatterView() {
   /* binaural, for headphones: sounds are placed around the head; "around" lets some of them be behind and above or below */
   const [binOn, setBinOn] = useState(false);
   const [binAround, setBinAround] = useState(60);
+  /* grid: a Euclidean rhythm (hits spread evenly over steps) that a share of the sounds lands on, that makes sounds on it louder, and that can gate the output */
+  const [gridOn, setGridOn] = useState(false);
+  const [gridHits, setGridHits] = useState(3);
+  const [gridSteps, setGridSteps] = useState(8);
+  const [gridRot, setGridRot] = useState(0);
+  const [gridMs, setGridMs] = useState(125);
+  const [grid2, setGrid2] = useState(false);
+  const [gridHits2, setGridHits2] = useState(5);
+  const [gridSteps2, setGridSteps2] = useState(12);
+  const [gridRot2, setGridRot2] = useState(0);
+  const [gridSnap, setGridSnap] = useState(30);
+  const [gridAccent, setGridAccent] = useState(0);
+  const [gridGate, setGridGate] = useState(0);
+  const [gridSmooth, setGridSmooth] = useState(20);
+  const grid = useRef({ on: gridOn, k: gridHits, n: gridSteps, rot: gridRot, ms: gridMs, two: grid2, k2: gridHits2, n2: gridSteps2, rot2: gridRot2, snap: gridSnap, accent: gridAccent, gate: gridGate, smooth: gridSmooth });
+  grid.current = { on: gridOn, k: gridHits, n: gridSteps, rot: gridRot, ms: gridMs, two: grid2, k2: gridHits2, n2: gridSteps2, rot2: gridRot2, snap: gridSnap, accent: gridAccent, gate: gridGate, smooth: gridSmooth };
+  /** when step 0 was, in the audio clock; null until the grid is first used after a stop */
+  const gridT0 = useRef<number | null>(null);
+  const gateG = useRef<GainNode | null>(null);
+  const gridHit = (i: number) => {
+    const g = grid.current;
+    const one = (k: number, n: number, rot: number) => { const kk = Math.min(k, n); return kk > 0 && ((((i + rot) * kk) % n) + n) % n < kk; };
+    return one(g.k, g.n, g.rot) || (g.two && one(g.k2, g.n2, g.rot2));
+  };
+  const gridStart = (now: number) => { if (gridT0.current === null) gridT0.current = now; return gridT0.current; };
+  /** the first hit at or after t, and whether t itself is on a hit (within 20 ms) */
+  const gridNext = (t: number): { at: number | null; on: boolean } => {
+    const s = grid.current.ms / 1000;
+    const o = gridStart(t);
+    const near = Math.round((t - o) / s);
+    const on = Math.abs(o + near * s - t) < 0.02 && gridHit(near);
+    const first = Math.ceil((t - o) / s - 1e-6);
+    for (let j = 0; j < 600; j++) if (gridHit(first + j)) return { at: o + (first + j) * s, on };
+    return { at: null, on };
+  };
   /* furnace: everything goes together through one distortion and feedback chain; Amount says how much of it is heard */
   const [furOn, setFurOn] = useState(false);
   const [furAmt, setFurAmt] = useState(40);
@@ -1880,6 +1915,35 @@ export function ClatterView() {
   const [norm, setNorm] = useState<Norm>('loud');
   const [target, setTarget] = useState(-18);
   const [running, setRunning] = useState(false);
+  // the gate: every hit opens the output for a little over half a step, between hits it is turned down by the gate amount
+  useEffect(() => {
+    if (!running || !gridOn || gridGate <= 0) return;
+    let step: number | null = null;
+    const id = window.setInterval(() => {
+      const gg = gateG.current;
+      const ctx = engine.context;
+      if (!gg || !ctx) return;
+      const g = grid.current;
+      const s = g.ms / 1000;
+      const o = gridStart(ctx.currentTime);
+      if (step === null) step = Math.ceil((ctx.currentTime - o) / s);
+      const floor = 1 - g.gate / 100;
+      const tau = 0.002 + (g.smooth / 100) * s * 0.3;
+      while (o + step * s < ctx.currentTime + 0.3) {
+        const ts = Math.max(ctx.currentTime, o + step * s);
+        if (gridHit(step)) { gg.gain.setTargetAtTime(1, ts, tau); gg.gain.setTargetAtTime(floor, ts + s * 0.6, tau); }
+        else gg.gain.setTargetAtTime(floor, ts, tau);
+        step++;
+      }
+    }, 50);
+    return () => {
+      window.clearInterval(id);
+      const gg = gateG.current;
+      if (gg) { const t = gg.context.currentTime; gg.gain.cancelScheduledValues(t); gg.gain.setTargetAtTime(1, t, 0.02); }
+    };
+  }, [running, gridOn, gridGate > 0, gridMs]); // eslint-disable-line react-hooks/exhaustive-deps
+  // a new step length starts the pattern again from its first step
+  useEffect(() => { gridT0.current = null; }, [gridMs]);
   const [recording, setRecording] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
   const [trimDb, setTrimDb] = useState(-50);
@@ -2064,7 +2128,10 @@ export function ClatterView() {
       // everything Clatter plays passes one output gain, so the whole thing can be turned down
       const og = ctx.createGain();
       og.gain.value = Math.pow(10, l.outDb / 20);
-      og.connect(fxIn('clatter', ctx));
+      // the grid's gate comes last
+      const gg = ctx.createGain();
+      og.connect(gg).connect(fxIn('clatter', ctx));
+      gateG.current = gg;
       outG.current = og;
       cq.current = makeBalancer(ctx, og, () => ({ on: L.current.cqOn, amt: L.current.cqAmt, max: L.current.cqMax, tilt: L.current.cqTilt }));
       band.current = makeBand(ctx, makeFurnace(ctx, cq.current.input), p);
@@ -2424,7 +2491,15 @@ export function ClatterView() {
       while (m.hist.length > Math.max(1, Math.round(l.recPending * (l.recur / 50)))) m.hist.shift();
     }
     const ctx = await engine.ensure();
-    const t0 = ctx.currentTime + 0.004;
+    let t0 = ctx.currentTime + 0.004;
+    // grid: a share of the sounds waits for the next hit of the rhythm; sounds on a hit can be louder, the others quieter
+    if (grid.current.on && !sc) {
+      const g = grid.current;
+      const nx = gridNext(t0);
+      let onHit = nx.on;
+      if (g.snap > 0 && nx.at !== null && nx.at - t0 < 4 && Math.random() * 100 < g.snap) { t0 = Math.max(t0, nx.at); onHit = true; }
+      if (g.accent > 0) plan = { ...plan, level: plan.level * Math.pow(10, ((onHit ? 4 : -10) * (g.accent / 100)) / 20) };
+    }
     const dest = getBand(ctx).input;
     const conv = getReverb(ctx);
     // a noise sound can interrupt whatever else is sounding: by a chance, and by an amount (100% = cut off, less = pushed down)
@@ -2605,6 +2680,8 @@ export function ClatterView() {
     if (furnace.current) { const fz = furnace.current; furnace.current = null; fz.node?.port.postMessage({ on: false, reset: true, dead: true }); for (const n of [fz.fin, fz.dry, fz.wet, fz.node]) n?.disconnect(); }
     if (cq.current) { window.clearInterval(cq.current.timer); cq.current.input.disconnect(); cq.current.filters.forEach((f) => f.disconnect()); cq.current = null; }
     if (outG.current) { outG.current.disconnect(); outG.current = null; }
+    if (gateG.current) { gateG.current.disconnect(); gateG.current = null; }
+    gridT0.current = null;
     deck.release();
     deck.pause();
   };
@@ -2859,6 +2936,7 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
+    gridOn: [gridOn, setGridOn], gridHits: [gridHits, setGridHits], gridSteps: [gridSteps, setGridSteps], gridRot: [gridRot, setGridRot], gridMs: [gridMs, setGridMs], grid2: [grid2, setGrid2], gridHits2: [gridHits2, setGridHits2], gridSteps2: [gridSteps2, setGridSteps2], gridRot2: [gridRot2, setGridRot2], gridSnap: [gridSnap, setGridSnap], gridAccent: [gridAccent, setGridAccent], gridGate: [gridGate, setGridGate], gridSmooth: [gridSmooth, setGridSmooth],
     furOn: [furOn, setFurOn], furAmt: [furAmt, setFurAmt], furDrive: [furDrive, setFurDrive], furFb: [furFb, setFurFb], furMotion: [furMotion, setFurMotion], furCuts: [furCuts, setFurCuts], furDb: [furDb, setFurDb], furDyn: [furDyn, setFurDyn], furKinds: [furKinds, setFurKinds],
     binOn: [binOn, setBinOn], binAround: [binAround, setBinAround], cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop], cycRev: [cycRev, setCycRev], cycObj: [cycObj, setCycObj], cycObjDb: [cycObjDb, setCycObjDb],
     form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
@@ -3415,6 +3493,33 @@ export function ClatterView() {
                 <Slider label="Depth: how many returns in a chain (1 = only first appearances return)" value={recDepth} min={1} max={4} step={1} onChange={setRecDepth} />
                 <Slider label="Most sounds remembered at once" value={recPending} min={1} max={40} step={1} onChange={setRecPending} />
                 </details>
+              </>
+            )}
+          </Panel>
+          <Panel title="Grid (Euclidean rhythm)" aside={<Button small active={gridOn} onClick={() => setGridOn(!gridOn)}>{gridOn ? 'on' : 'off'}</Button>}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A little regularity: a rhythm of hits spread as evenly as possible over a number of steps. Snap makes a share of the sounds wait for the next hit, Accent makes the sounds on a hit louder and the others quieter, Gate lets the rhythm cut into everything that sounds. Each amount works alone; together they reinforce each other.</span>
+            {gridOn && (
+              <>
+                <code style={{ fontSize: 13, letterSpacing: 2, wordBreak: 'break-all' }}>{Array.from({ length: gridSteps }, (_, i) => (((i + gridRot) * Math.min(gridHits, gridSteps)) % gridSteps < Math.min(gridHits, gridSteps) ? '●' : '·')).join('')}</code>
+                <Slider label="Hits" value={Math.min(gridHits, gridSteps)} min={1} max={gridSteps} step={1} format={(v) => `${v} in ${gridSteps}`} onChange={setGridHits} />
+                <Slider label="Steps" value={gridSteps} min={2} max={32} step={1} format={(v) => `${v}`} onChange={setGridSteps} />
+                <Slider label="Step length" value={gridMs} min={30} max={1000} step={5} format={(v) => `${v} ms · the pattern lasts ${((v * gridSteps) / 1000).toFixed(2)} s`} onChange={setGridMs} />
+                <Slider label="Rotation (where the pattern starts)" value={Math.min(gridRot, gridSteps - 1)} min={0} max={gridSteps - 1} step={1} format={(v) => `${v}`} onChange={setGridRot} />
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button small active={grid2} onClick={() => setGrid2(!grid2)} title="a second rhythm on the same steps, with its own length: the two drift against each other">second pattern</Button>
+                </div>
+                {grid2 && (
+                  <>
+                    <code style={{ fontSize: 13, letterSpacing: 2, wordBreak: 'break-all' }}>{Array.from({ length: gridSteps2 }, (_, i) => (((i + gridRot2) * Math.min(gridHits2, gridSteps2)) % gridSteps2 < Math.min(gridHits2, gridSteps2) ? '●' : '·')).join('')}</code>
+                    <Slider label="Second pattern: hits" value={Math.min(gridHits2, gridSteps2)} min={1} max={gridSteps2} step={1} format={(v) => `${v} in ${gridSteps2}`} onChange={setGridHits2} />
+                    <Slider label="Second pattern: steps" value={gridSteps2} min={2} max={32} step={1} format={(v) => `${v}`} onChange={setGridSteps2} />
+                    <Slider label="Second pattern: rotation" value={Math.min(gridRot2, gridSteps2 - 1)} min={0} max={gridSteps2 - 1} step={1} format={(v) => `${v}`} onChange={setGridRot2} />
+                  </>
+                )}
+                <Slider label="Snap (the share of sounds that land on a hit)" value={gridSnap} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none' : `${v}%`)} onChange={setGridSnap} />
+                <Slider label="Accent (sounds on a hit louder, the others quieter)" value={gridAccent} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none' : `${v}%`)} onChange={setGridAccent} />
+                <Slider label="Gate (the rhythm cuts into everything that sounds)" value={gridGate} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none' : v === 100 ? 'silence between hits' : `${v}%`)} onChange={setGridGate} />
+                {gridGate > 0 && <Slider label="Gate smoothness" value={gridSmooth} min={0} max={100} step={1} format={(v) => (v === 0 ? 'hard edges' : `${v}%`)} onChange={setGridSmooth} />}
               </>
             )}
           </Panel>
