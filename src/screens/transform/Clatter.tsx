@@ -22,7 +22,7 @@ import { addRendered } from '../../lib/ingest';
 import type { Sound } from '../../lib/types';
 import { CATEGORIES, PUNCT, exportable, isVocal } from '../../lib/vocal';
 import { analyse, roleFrom } from '../../lib/roles';
-import { HOP, mono, rmsEnv } from '../../lib/voice';
+import { HOP, fft, mono, rmsEnv } from '../../lib/voice';
 import { FormPanel } from '../../components/FormPanel';
 import { NEUTRAL, cleanSpec, defaultSpec, densityFactor, shape } from '../../lib/form';
 import { NODES, newMeta, push, step } from '../../lib/metastable';
@@ -980,13 +980,49 @@ export function setRing(r: Ring, d: number, at: number, glide: number, k = 0, do
 }
 /** resonant body: the materials, as frequency ratios of the partials over the base pitch */
 const BODY_MAX = 16;
-const BODIES: [string, string, (i: number) => number][] = [
-  ['string', 'string (harmonic)', (i) => i + 1],
-  ['tube', 'tube (odd harmonics)', (i) => 2 * i + 1],
-  ['bar', 'metal bar', (i) => Math.pow((i + 1.5) / 1.5, 2)],
-  ['plate', 'plate / skin', (i) => [1, 1.594, 2.136, 2.296, 2.653, 2.918, 3.156, 3.501, 3.6, 3.652, 4.06, 4.154, 4.48, 4.83, 5.13, 5.41][i]],
-  ['bell', 'bell', (i) => [0.5, 1, 1.2, 1.5, 2, 2.5, 2.67, 3, 4, 5.33, 6.67, 8, 9.5, 11, 12.7, 14.5][i]],
+const rowOf = (f: (i: number) => number) => Array.from({ length: BODY_MAX }, (_, i) => f(i));
+const BODIES: [string, string, () => number[]][] = [
+  ['golden', 'golden: partials that never line up', () => rowOf((i) => Math.pow(1.618034, i / 2))],
+  ['primes', 'primes: 2, 3, 5, 7, 11…', () => [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53].map((p) => p / 2)],
+  ['swarm', 'swarm: partials so close they beat', () => rowOf((i) => 1 + i * 0.013 + i * i * 0.0009)],
+  ['split', 'split: every partial doubled, slowly beating', () => rowOf((i) => Math.pow(Math.floor(i / 2) + 1, 1.19) * (i % 2 ? 1.004 : 1))],
+  ['stretched', 'stretched: wider than harmonic', () => rowOf((i) => Math.pow(i + 1, 1.35))],
+  ['squeezed', 'squeezed: narrower than harmonic', () => rowOf((i) => Math.pow(i + 1, 0.62))],
+  ['shards', 'shards: drawn at random, new on each waking', () => { let r = 1; return rowOf((i) => (i === 0 ? 1 : (r *= 1.03 + Math.pow(Math.random(), 2) * 0.9))); }],
+  ['sounds', 'from your sounds: the spectrum of a bank sound, another on each waking', () => []],
 ];
+/** the strongest peaks in the loudest stretch of a sound, as ratios over the lowest of them (null when it has no clear peaks) */
+function peaksOf(buf: AudioBuffer): number[] | null {
+  const N = 8192;
+  const d = buf.getChannelData(0);
+  if (d.length < 1024) return null;
+  let best = 0, bestE = -1;
+  for (let s0 = 0; s0 + 1024 <= d.length; s0 += N / 2) {
+    let e = 0;
+    const end = Math.min(d.length, s0 + N);
+    for (let i = s0; i < end; i += 4) e += d[i] * d[i];
+    if (e > bestE) { bestE = e; best = s0; }
+  }
+  const re = new Float64Array(N);
+  const im = new Float64Array(N);
+  const len = Math.min(N, d.length - best);
+  for (let i = 0; i < len; i++) re[i] = d[best + i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (len - 1)));
+  fft(re, im);
+  const hzPer = buf.sampleRate / N;
+  const lo = Math.ceil(40 / hzPer), hi = Math.min(N / 2 - 2, Math.floor(12000 / hzPer));
+  const mag = (k: number) => re[k] * re[k] + im[k] * im[k];
+  const pk: { f: number; m: number }[] = [];
+  for (let k = lo; k <= hi; k++) { const m = mag(k); if (m > mag(k - 1) && m >= mag(k + 1)) pk.push({ f: k * hzPer, m }); }
+  pk.sort((a, b) => b.m - a.m);
+  const out: number[] = [];
+  for (const q of pk) {
+    if (out.length >= BODY_MAX) break;
+    if (out.every((f) => Math.abs(Math.log2(f / q.f)) > 0.04)) out.push(q.f);
+  }
+  if (out.length < 3) return null;
+  out.sort((a, b) => a - b);
+  return out.map((f) => f / out[0]);
+}
 interface BodyBank { filters: BiquadFilterNode[]; gains: GainNode[]; sum: GainNode }
 function makeBodyBank(ctx: AudioContext, from: AudioNode): BodyBank {
   const sum = ctx.createGain();
@@ -1004,11 +1040,10 @@ function makeBodyBank(ctx: AudioContext, from: AudioNode): BodyBank {
   return { filters, gains, sum };
 }
 /** tunes one bank: each partial is a narrow band-pass that rings for about `ring` seconds (higher partials die sooner) */
-function tuneBody(bank: BodyBank, kind: string, hz: number, n: number, ring: number, t: number) {
-  const ratio = (BODIES.find((b) => b[0] === kind) ?? BODIES[0])[2];
+function tuneBody(bank: BodyBank, ratios: number[], hz: number, n: number, ring: number, t: number) {
   const sr = bank.sum.context.sampleRate;
   for (let i = 0; i < BODY_MAX; i++) {
-    const f = hz * ratio(i);
+    const f = hz * (ratios[i] ?? 0);
     const on = i < n && f > 20 && f < Math.min(16000, sr * 0.45);
     if (!on) { bank.gains[i].gain.setTargetAtTime(0, t, 0.05); continue; }
     const q = Math.max(2, Math.min(3000, (Math.PI * f * (ring / (1 + 0.3 * i))) / 6.91));
@@ -2470,25 +2505,65 @@ export function ClatterView() {
   const [bodyOn, setBodyOn] = useState(false);
   const [bodyPct, setBodyPct] = useState(40);
   const [bodyDry, setBodyDry] = useState(30);
-  const [bodyKind, setBodyKind] = useState('bar');
+  const [bodyKind, setBodyKind] = useState('golden');
+  /** the body is not always there: it wakes and sleeps in episodes (presence = the share of the time it is awake), and can be another object each time it wakes */
+  const [bodyPres, setBodyPres] = useState(50);
+  const [bodyEp, setBodyEp] = useState(8);
+  const [bodyVary, setBodyVary] = useState(true);
+  const wake = useRef<{ until: number; awake: boolean; hz: number; kind: string; ratios: number[] | null; key: string }>({ until: 0, awake: false, hz: 110, kind: '', ratios: null, key: '' });
   const [bodyHz, setBodyHz] = useState(110);
   const [bodyN, setBodyN] = useState(10);
   const [bodyRing, setBodyRing] = useState(2);
   const [bodyDrift, setBodyDrift] = useState(10);
   const [bodyTwo, setBodyTwo] = useState(0);
   const [bodyDb, setBodyDb] = useState(0);
-  const bd = useRef({ on: bodyOn, pct: bodyPct, dry: bodyDry, kind: bodyKind, hz: bodyHz, n: bodyN, ring: bodyRing, drift: bodyDrift, two: bodyTwo, db: bodyDb });
-  bd.current = { on: bodyOn, pct: bodyPct, dry: bodyDry, kind: bodyKind, hz: bodyHz, n: bodyN, ring: bodyRing, drift: bodyDrift, two: bodyTwo, db: bodyDb };
+  const bd = useRef({ on: bodyOn, pct: bodyPct, dry: bodyDry, kind: bodyKind, hz: bodyHz, n: bodyN, ring: bodyRing, drift: bodyDrift, two: bodyTwo, db: bodyDb, pres: bodyPres, ep: bodyEp, vary: bodyVary });
+  bd.current = { on: bodyOn, pct: bodyPct, dry: bodyDry, kind: bodyKind, hz: bodyHz, n: bodyN, ring: bodyRing, drift: bodyDrift, two: bodyTwo, db: bodyDb, pres: bodyPres, ep: bodyEp, vary: bodyVary };
+  /** draws what the body is for this waking: with "another object each time" a random material up to an octave above or below the set pitch, otherwise the one chosen */
+  const bodyDraw = () => {
+    const b = bd.current;
+    const w = wake.current;
+    w.key = `${b.kind}|${b.hz}|${b.vary}`;
+    w.kind = b.vary ? BODIES[Math.floor(Math.random() * BODIES.length)][0] : b.kind;
+    w.hz = b.vary ? b.hz * Math.pow(2, Math.random() * 2 - 1) : b.hz;
+    let r: number[] | null = null;
+    if (w.kind === 'sounds') {
+      const pool = [...L.current.banks.P, ...L.current.banks.Q];
+      if (pool.length) r = peaksOf(pool[Math.floor(Math.random() * pool.length)].buf);
+      if (!r) w.kind = 'shards';
+    }
+    w.ratios = r ?? (BODIES.find((x) => x[0] === w.kind) ?? BODIES[0])[2]();
+  };
+  /** is the body awake now? a new episode is drawn when the last one is over */
+  const bodyAwake = () => {
+    const b = bd.current;
+    const w = wake.current;
+    const now = performance.now();
+    if (now >= w.until) {
+      w.awake = Math.random() * 100 < b.pres;
+      w.until = now + b.ep * 1000 * (0.4 + Math.random() * 1.2);
+      if (w.awake) {
+        bodyDraw();
+        applyBody();
+        setMsg({ text: `the body wakes: ${w.kind}, ${Math.round(w.hz)} Hz` });
+      }
+    }
+    return w.awake;
+  };
   const body = useRef<{ input: GainNode; dry: GainNode; a: BodyBank; b: BodyBank; couple: GainNode; out: GainNode; nodes: AudioNode[]; timer: number } | null>(null);
   const applyBody = () => {
     const y = body.current;
     if (!y) return;
     const b = bd.current;
     const t = y.input.context.currentTime;
-    tuneBody(y.a, b.kind, b.hz, b.n, b.ring, t);
-    // the second body is another material, a little under a fifth below, so the two never line up
-    const k2 = BODIES[(Math.max(0, BODIES.findIndex((x) => x[0] === b.kind)) + 2) % BODIES.length][0];
-    tuneBody(y.b, k2, b.hz * 0.681, b.n, b.ring * 1.4, t);
+    const w = wake.current;
+    // the material or pitch was changed by hand: the body follows at once
+    if (!w.ratios || w.key !== `${b.kind}|${b.hz}|${b.vary}`) bodyDraw();
+    const ratios = w.ratios ?? [];
+    tuneBody(y.a, ratios, w.hz, b.n, b.ring, t);
+    // the second body: the same partials upside down around the middle one, a little under a fifth below, so the two never line up
+    const mid = ratios[Math.floor(ratios.length / 2)] ?? 1;
+    tuneBody(y.b, ratios.map((x) => (mid * mid) / Math.max(1e-6, x)).sort((p, q) => p - q), w.hz * 0.681, b.n, b.ring * 1.4, t);
     y.dry.gain.setTargetAtTime(b.dry / 100, t, 0.03);
     y.couple.gain.setTargetAtTime((b.two / 100) * 0.5, t, 0.05);
     y.out.gain.setTargetAtTime(Math.pow(10, b.db / 20), t, 0.03);
@@ -2522,7 +2597,7 @@ export function ClatterView() {
     applyBody();
     return body.current;
   };
-  useEffect(applyBody, [bodyOn, bodyDry, bodyKind, bodyHz, bodyN, bodyRing, bodyTwo, bodyDb]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(applyBody, [bodyOn, bodyDry, bodyKind, bodyHz, bodyN, bodyRing, bodyTwo, bodyDb, bodyVary]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** continuity: a sounding voice fades out over `fade` seconds from `at` and stops; it leaves the list at once, so nothing brings it back */
   const letGo = (a: (typeof act.current)[number], at: number, fade: number) => {
@@ -2648,7 +2723,7 @@ export function ClatterView() {
     }
     const dest0 = getBand(ctx).input;
     // resonant body: a share of the sounds strikes the body instead of going straight out (their reverb follows how much of them is still heard directly)
-    const struck = bd.current.on && !sc && Math.random() * 100 < bd.current.pct;
+    const struck = bd.current.on && !sc && bodyAwake() && Math.random() * 100 < bd.current.pct;
     const dest = struck ? getBody(ctx, dest0).input : dest0;
     if (struck) plan = { ...plan, wet: plan.wet * (bd.current.dry / 100) };
     const conv = getReverb(ctx);
@@ -3106,7 +3181,7 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
-    bodyOn: [bodyOn, setBodyOn], bodyPct: [bodyPct, setBodyPct], bodyDry: [bodyDry, setBodyDry], bodyKind: [bodyKind, setBodyKind], bodyHz: [bodyHz, setBodyHz], bodyN: [bodyN, setBodyN], bodyRing: [bodyRing, setBodyRing], bodyDrift: [bodyDrift, setBodyDrift], bodyTwo: [bodyTwo, setBodyTwo], bodyDb: [bodyDb, setBodyDb],
+    bodyOn: [bodyOn, setBodyOn], bodyPct: [bodyPct, setBodyPct], bodyDry: [bodyDry, setBodyDry], bodyKind: [bodyKind, setBodyKind], bodyHz: [bodyHz, setBodyHz], bodyN: [bodyN, setBodyN], bodyRing: [bodyRing, setBodyRing], bodyDrift: [bodyDrift, setBodyDrift], bodyTwo: [bodyTwo, setBodyTwo], bodyDb: [bodyDb, setBodyDb], bodyPres: [bodyPres, setBodyPres], bodyEp: [bodyEp, setBodyEp], bodyVary: [bodyVary, setBodyVary],
     durOn: [durOn, setDurOn], durFrag: [durFrag, setDurFrag], durGest: [durGest, setDurGest], durDev: [durDev, setDurDev], durSpread: [durSpread, setDurSpread], durBias: [durBias, setDurBias], contOn: [contOn, setContOn], cont: [cont, setCont],
     gridOn: [gridOn, setGridOn], gridHits: [gridHits, setGridHits], gridSteps: [gridSteps, setGridSteps], gridRot: [gridRot, setGridRot], gridMs: [gridMs, setGridMs], grid2: [grid2, setGrid2], gridHits2: [gridHits2, setGridHits2], gridSteps2: [gridSteps2, setGridSteps2], gridRot2: [gridRot2, setGridRot2], gridSnap: [gridSnap, setGridSnap], gridAccent: [gridAccent, setGridAccent], gridGate: [gridGate, setGridGate], gridSmooth: [gridSmooth, setGridSmooth],
     furOn: [furOn, setFurOn], furAmt: [furAmt, setFurAmt], furDrive: [furDrive, setFurDrive], furFb: [furFb, setFurFb], furMotion: [furMotion, setFurMotion], furCuts: [furCuts, setFurCuts], furDb: [furDb, setFurDb], furDyn: [furDyn, setFurDyn], furKinds: [furKinds, setFurKinds],
@@ -3770,10 +3845,16 @@ export function ClatterView() {
             )}
           </Panel>
           <Panel title="Resonant body (sounds strike it)" aside={<Button small active={bodyOn} onClick={() => setBodyOn(!bodyOn)}>{bodyOn ? 'on' : 'off'}</Button>}>
-            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A share of the sounds is not played straight: each one strikes a body of tuned resonators, which rings by itself and is silent when nothing hits it. Short, sharp sounds make it ring like a struck object; long sounds make it sing. The result passes the band filter, Furnace and FX channel like everything else.</span>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The body comes and goes: while it is awake, a share of the sounds is not played straight but strikes a body of tuned resonators, which rings by itself and is silent when nothing hits it. While it sleeps, every sound plays as usual. Short, sharp sounds make it ring like a struck object; long sounds make it sing. The result passes the band filter, Furnace and FX channel like everything else.</span>
             {bodyOn && (
               <>
-                <Slider label="Share of the sounds that strike the body" value={bodyPct} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setBodyPct} />
+                <Slider label="Presence: how much of the time the body is there" value={bodyPres} min={0} max={100} step={1} format={(v) => (v === 100 ? 'always' : v === 0 ? 'never' : `${v}% of the time`)} onChange={setBodyPres} />
+                <Slider label="Length of an episode (awake or asleep)" value={bodyEp} min={0.5} max={60} step={0.5} format={(v) => `about ${v} s`} onChange={setBodyEp} />
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <Button small active={bodyVary} onClick={() => setBodyVary(!bodyVary)}>{bodyVary ? 'another object on each waking' : 'the same object every time'}</Button>
+                  <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{bodyVary ? 'a random material, up to an octave above or below the pitch set here' : 'the material and pitch set here'}</span>
+                </div>
+                <Slider label="While awake: share of the sounds that strike the body" value={bodyPct} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setBodyPct} />
                 <Slider label="How much of the striking sound is still heard" value={bodyDry} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none: only the body' : `${v}%`)} onChange={setBodyDry} />
                 <label className="label" style={{ textTransform: 'none', letterSpacing: 0, display: 'flex', gap: 8, alignItems: 'center' }}>
                   Material{' '}
