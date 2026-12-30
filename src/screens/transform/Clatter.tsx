@@ -4,7 +4,8 @@
  * random (automatically, or by moving over the field), and every trigger gets its own random transposition, its own
  * panoramic trajectory across the stereo field, and its own random amount of reverb.
  */
-import { fxIn } from '../../audio/fxChannel';
+import { copyChain, fxChannel, fxIn, uid as fxUid } from '../../audio/fxChannel';
+import type { ModuleInstance } from '../../dsp/types';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { decodeBlob, getBuffer } from '../../audio/buffers';
 import { deck } from '../../audio/deck';
@@ -2968,6 +2969,10 @@ export function ClatterView() {
   };
   /** every setting drawn at random within its slider's range (output level, voices, loudness target and the form are left alone); undo brings the settings before it back */
   const beforeRandom = useRef<Record<string, unknown> | null>(null);
+  /** the random draw can also put a new chain in the FX channel below (1 to 3 processors from the families allowed in "Random processors") */
+  const [randFx, setRandFx] = useState(() => { try { return localStorage.getItem('unpoint.clatter.randfx') === '1'; } catch { return false; } });
+  useEffect(() => { try { localStorage.setItem('unpoint.clatter.randfx', randFx ? '1' : '0'); } catch { /* not kept */ } }, [randFx]);
+  const fxBefore = useRef<ModuleInstance[] | null>(null);
   const randomizeAll = () => {
     beforeRandom.current = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v]));
     const M = Math.random;
@@ -3017,14 +3022,33 @@ export function ClatterView() {
     if (fOn) { setFurDrive(lin(10, 100, 1)); setFurFb(lin(0, 65, 1)); setFurMotion(lin(0, 100, 1)); setFurCuts(Math.round(60 * M() * M())); setFurDyn(lin(0, 100, 1)); setFurKinds((k) => some(k, 0.6)); }
     if (cOn) { setCycHow(coin() ? 'clock' : 'sound'); setCycSecs(log(0.5, 8, 0.1)); setCycGlide(log(0.1, 3, 0.05)); setCycFar(lin(30, 100, 1)); setCycBack(coin(0.3)); setCycStr(lin(0, 100, 1)); setCycDop(lin(0, 100, 1)); setCycRev(lin(0, 100, 1)); }
     if (bOn) setBinAround(lin(0, 100, 1));
+    fxBefore.current = null;
+    let fxNote = '';
+    if (randFx) {
+      // processors that need a second sound are left out: the channel has none to give them
+      const pool = UNIQUE.filter((m) => modTabs[m.tab] && !modOff[m.id] && !m.params.some((q) => q.kind === 'sound'));
+      if (pool.length) {
+        const ch = fxChannel('clatter');
+        fxBefore.current = copyChain(ch.st.chain);
+        const count = Math.min(pool.length, 1 + Math.floor(M() * 3));
+        const chain: ModuleInstance[] = [];
+        for (let i = 0; i < count; i++) {
+          const def = pool.splice(Math.floor(M() * pool.length), 1)[0];
+          chain.push({ uid: fxUid(), moduleId: def.id, params: randomValues(def, modWild / 100, () => ''), enabled: true });
+        }
+        ch.set({ chain });
+        fxNote = ` · FX channel: ${chain.map((m) => UNIQUE.find((d) => d.id === m.moduleId)?.name ?? m.moduleId).join(' → ')}`;
+      }
+    }
     patchScene({ preset: '' });
-    setMsg({ text: 'every setting drawn at random (output level, voices and loudness target kept) · "↶ undo random" brings the last ones back' });
+    setMsg({ text: 'every setting drawn at random (output level, voices and loudness target kept)' + fxNote + ' · "↶ undo random" brings the last ones back' });
   };
   const undoRandom = () => {
     const b = beforeRandom.current;
     if (!b) return;
     for (const [k, v] of Object.entries(b)) if (k in settings && v !== undefined) settings[k][1](v as never);
     beforeRandom.current = null;
+    if (fxBefore.current) { fxChannel('clatter').set({ chain: fxBefore.current }); fxBefore.current = null; }
     setMsg({ text: 'settings before the random draw are back' });
   };
   const exportPresets = () => save(new Blob([JSON.stringify({ unpointClatterPresets: 1, presets }, null, 1)], { type: 'application/json' }), 'clatter-presets.json');
@@ -3308,6 +3332,7 @@ export function ClatterView() {
               {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
             </select>
             <Button onClick={randomizeAll} title="draws every setting at random within its range (output level, voices and loudness target stay). Grid, Furnace, Depth cycle and Binaural are switched on or off at random too; the Furnace keeps its Amount and Level">⚄ Random settings</Button>
+            <Button small active={randFx} onClick={() => setRandFx(!randFx)} title="the random draw also replaces the chain in the FX channel at the bottom: 1 to 3 processors from the families allowed in Random processors, with random settings. Everything Clatter plays passes that chain, so the change is large">FX channel too</Button>
             <Button small disabled={!beforeRandom.current} onClick={undoRandom} title="the settings from before the last random draw">↶ undo random</Button>
             {mode === 'metastable' && <Button onClick={() => void keepThat()} title="saves the last 20 s heard to the library, with the tips in it; playing goes on">✚ Keep that</Button>}
             <Button active={recording} onClick={toggleRec}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>
