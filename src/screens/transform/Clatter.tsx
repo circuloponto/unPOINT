@@ -978,6 +978,47 @@ export function setRing(r: Ring, d: number, at: number, glide: number, k = 0, do
   }
   r.d = d;
 }
+/** resonant body: the materials, as frequency ratios of the partials over the base pitch */
+const BODY_MAX = 16;
+const BODIES: [string, string, (i: number) => number][] = [
+  ['string', 'string (harmonic)', (i) => i + 1],
+  ['tube', 'tube (odd harmonics)', (i) => 2 * i + 1],
+  ['bar', 'metal bar', (i) => Math.pow((i + 1.5) / 1.5, 2)],
+  ['plate', 'plate / skin', (i) => [1, 1.594, 2.136, 2.296, 2.653, 2.918, 3.156, 3.501, 3.6, 3.652, 4.06, 4.154, 4.48, 4.83, 5.13, 5.41][i]],
+  ['bell', 'bell', (i) => [0.5, 1, 1.2, 1.5, 2, 2.5, 2.67, 3, 4, 5.33, 6.67, 8, 9.5, 11, 12.7, 14.5][i]],
+];
+interface BodyBank { filters: BiquadFilterNode[]; gains: GainNode[]; sum: GainNode }
+function makeBodyBank(ctx: AudioContext, from: AudioNode): BodyBank {
+  const sum = ctx.createGain();
+  const filters: BiquadFilterNode[] = [];
+  const gains: GainNode[] = [];
+  for (let i = 0; i < BODY_MAX; i++) {
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    const g = ctx.createGain();
+    g.gain.value = 0;
+    from.connect(f).connect(g).connect(sum);
+    filters.push(f);
+    gains.push(g);
+  }
+  return { filters, gains, sum };
+}
+/** tunes one bank: each partial is a narrow band-pass that rings for about `ring` seconds (higher partials die sooner) */
+function tuneBody(bank: BodyBank, kind: string, hz: number, n: number, ring: number, t: number) {
+  const ratio = (BODIES.find((b) => b[0] === kind) ?? BODIES[0])[2];
+  const sr = bank.sum.context.sampleRate;
+  for (let i = 0; i < BODY_MAX; i++) {
+    const f = hz * ratio(i);
+    const on = i < n && f > 20 && f < Math.min(16000, sr * 0.45);
+    if (!on) { bank.gains[i].gain.setTargetAtTime(0, t, 0.05); continue; }
+    const q = Math.max(2, Math.min(3000, (Math.PI * f * (ring / (1 + 0.3 * i))) / 6.91));
+    bank.filters[i].frequency.setTargetAtTime(f, t, 0.03);
+    bank.filters[i].Q.setTargetAtTime(q, t, 0.03);
+    // a narrow band lets very little of a sound through: make up for it (a limiter follows, for a sound that sits right on a partial)
+    bank.gains[i].gain.setTargetAtTime(Math.min(60, 0.35 * Math.sqrt(((sr / 2) * q) / f)) / Math.sqrt(n) / (1 + 0.2 * i), t, 0.05);
+  }
+}
+
 /** three starting points for duration, rate and continuity (they only set these fields; the user edits from there) */
 const STARTS: Record<string, { tip: string; s: Record<string, unknown> }> = {
   Continuum: { tip: 'long passages, few entrances, a field that holds', s: { rate: 0.4, loose: 40, maxVoices: 6, slice: true, sliceMin: 20, sliceMax: 20000, durOn: true, durFrag: 0, durGest: 20, durDev: 80, durSpread: 100, durBias: 20, fadeOn: true, fadeMin: 800, fadeMax: 3000, contOn: true, cont: 80 } },
@@ -2424,6 +2465,65 @@ export function ClatterView() {
     hearTimers.current.add(id);
   };
 
+  /* resonant body: a share of the sounds is not played straight but strikes a set of tuned resonators, which ring on their own;
+     the body is silent until something excites it, and a second body can be driven by the first */
+  const [bodyOn, setBodyOn] = useState(false);
+  const [bodyPct, setBodyPct] = useState(40);
+  const [bodyDry, setBodyDry] = useState(30);
+  const [bodyKind, setBodyKind] = useState('bar');
+  const [bodyHz, setBodyHz] = useState(110);
+  const [bodyN, setBodyN] = useState(10);
+  const [bodyRing, setBodyRing] = useState(2);
+  const [bodyDrift, setBodyDrift] = useState(10);
+  const [bodyTwo, setBodyTwo] = useState(0);
+  const [bodyDb, setBodyDb] = useState(0);
+  const bd = useRef({ on: bodyOn, pct: bodyPct, dry: bodyDry, kind: bodyKind, hz: bodyHz, n: bodyN, ring: bodyRing, drift: bodyDrift, two: bodyTwo, db: bodyDb });
+  bd.current = { on: bodyOn, pct: bodyPct, dry: bodyDry, kind: bodyKind, hz: bodyHz, n: bodyN, ring: bodyRing, drift: bodyDrift, two: bodyTwo, db: bodyDb };
+  const body = useRef<{ input: GainNode; dry: GainNode; a: BodyBank; b: BodyBank; couple: GainNode; out: GainNode; nodes: AudioNode[]; timer: number } | null>(null);
+  const applyBody = () => {
+    const y = body.current;
+    if (!y) return;
+    const b = bd.current;
+    const t = y.input.context.currentTime;
+    tuneBody(y.a, b.kind, b.hz, b.n, b.ring, t);
+    // the second body is another material, a little under a fifth below, so the two never line up
+    const k2 = BODIES[(Math.max(0, BODIES.findIndex((x) => x[0] === b.kind)) + 2) % BODIES.length][0];
+    tuneBody(y.b, k2, b.hz * 0.681, b.n, b.ring * 1.4, t);
+    y.dry.gain.setTargetAtTime(b.dry / 100, t, 0.03);
+    y.couple.gain.setTargetAtTime((b.two / 100) * 0.5, t, 0.05);
+    y.out.gain.setTargetAtTime(Math.pow(10, b.db / 20), t, 0.03);
+  };
+  const getBody = (ctx: AudioContext, to: AudioNode) => {
+    if (body.current) return body.current;
+    const input = ctx.createGain();
+    const dry = ctx.createGain();
+    input.connect(dry).connect(to);
+    const a = makeBodyBank(ctx, input);
+    const couple = ctx.createGain();
+    couple.gain.value = 0;
+    a.sum.connect(couple);
+    const b = makeBodyBank(ctx, couple);
+    const lim = ctx.createDynamicsCompressor();
+    lim.threshold.value = -16; lim.knee.value = 6; lim.ratio.value = 14; lim.attack.value = 0.002; lim.release.value = 0.2;
+    const out = ctx.createGain();
+    a.sum.connect(lim);
+    b.sum.connect(lim);
+    lim.connect(out).connect(to);
+    // drift: the pitch of the two bodies wanders slowly, in opposite directions
+    let cents = 0;
+    const timer = window.setInterval(() => {
+      const max = bd.current.drift * 0.5;
+      cents = Math.max(-max, Math.min(max, cents + (Math.random() * 2 - 1) * max * 0.2));
+      const t = ctx.currentTime;
+      for (const f of a.filters) f.detune.setTargetAtTime(cents, t, 0.3);
+      for (const f of b.filters) f.detune.setTargetAtTime(-cents, t, 0.3);
+    }, 250);
+    body.current = { input, dry, a, b, couple, out, timer, nodes: [input, dry, couple, lim, out, a.sum, b.sum, ...a.filters, ...a.gains, ...b.filters, ...b.gains] };
+    applyBody();
+    return body.current;
+  };
+  useEffect(applyBody, [bodyOn, bodyDry, bodyKind, bodyHz, bodyN, bodyRing, bodyTwo, bodyDb]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /** continuity: a sounding voice fades out over `fade` seconds from `at` and stops; it leaves the list at once, so nothing brings it back */
   const letGo = (a: (typeof act.current)[number], at: number, fade: number) => {
     act.current = act.current.filter((x) => x !== a);
@@ -2546,7 +2646,11 @@ export function ClatterView() {
         plan = { ...plan, fadeIn: Math.max(plan.fadeIn, plan.dur * 0.15 * k), fadeOut: Math.max(plan.fadeOut, plan.dur * 0.4 * k) };
       }
     }
-    const dest = getBand(ctx).input;
+    const dest0 = getBand(ctx).input;
+    // resonant body: a share of the sounds strikes the body instead of going straight out (their reverb follows how much of them is still heard directly)
+    const struck = bd.current.on && !sc && Math.random() * 100 < bd.current.pct;
+    const dest = struck ? getBody(ctx, dest0).input : dest0;
+    if (struck) plan = { ...plan, wet: plan.wet * (bd.current.dry / 100) };
     const conv = getReverb(ctx);
     // a noise sound can interrupt whatever else is sounding: by a chance, and by an amount (100% = cut off, less = pushed down)
     const now0 = act.current.filter((a) => a.end > t0);
@@ -2746,6 +2850,7 @@ export function ClatterView() {
     if (cq.current) { window.clearInterval(cq.current.timer); cq.current.input.disconnect(); cq.current.filters.forEach((f) => f.disconnect()); cq.current = null; }
     if (outG.current) { outG.current.disconnect(); outG.current = null; }
     if (gateG.current) { gateG.current.disconnect(); gateG.current = null; }
+    if (body.current) { window.clearInterval(body.current.timer); body.current.nodes.forEach((n) => n.disconnect()); body.current = null; }
     gridT0.current = null;
     deck.release();
     deck.pause();
@@ -3001,6 +3106,7 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
+    bodyOn: [bodyOn, setBodyOn], bodyPct: [bodyPct, setBodyPct], bodyDry: [bodyDry, setBodyDry], bodyKind: [bodyKind, setBodyKind], bodyHz: [bodyHz, setBodyHz], bodyN: [bodyN, setBodyN], bodyRing: [bodyRing, setBodyRing], bodyDrift: [bodyDrift, setBodyDrift], bodyTwo: [bodyTwo, setBodyTwo], bodyDb: [bodyDb, setBodyDb],
     durOn: [durOn, setDurOn], durFrag: [durFrag, setDurFrag], durGest: [durGest, setDurGest], durDev: [durDev, setDurDev], durSpread: [durSpread, setDurSpread], durBias: [durBias, setDurBias], contOn: [contOn, setContOn], cont: [cont, setCont],
     gridOn: [gridOn, setGridOn], gridHits: [gridHits, setGridHits], gridSteps: [gridSteps, setGridSteps], gridRot: [gridRot, setGridRot], gridMs: [gridMs, setGridMs], grid2: [grid2, setGrid2], gridHits2: [gridHits2, setGridHits2], gridSteps2: [gridSteps2, setGridSteps2], gridRot2: [gridRot2, setGridRot2], gridSnap: [gridSnap, setGridSnap], gridAccent: [gridAccent, setGridAccent], gridGate: [gridGate, setGridGate], gridSmooth: [gridSmooth, setGridSmooth],
     furOn: [furOn, setFurOn], furAmt: [furAmt, setFurAmt], furDrive: [furDrive, setFurDrive], furFb: [furFb, setFurFb], furMotion: [furMotion, setFurMotion], furCuts: [furCuts, setFurCuts], furDb: [furDb, setFurDb], furDyn: [furDyn, setFurDyn], furKinds: [furKinds, setFurKinds],
@@ -3023,6 +3129,7 @@ export function ClatterView() {
     // saved before Duration character and Continuity existed: both stay off, so it sounds as it did
     if (!('durOn' in s)) setDurOn(false);
     if (!('contOn' in s)) setContOn(false);
+    if (!('bodyOn' in s)) setBodyOn(false);
     const tj = s.trajOn as Record<string, boolean> | undefined;
     if (tj && typeof tj === 'object' && !('current' in tj)) setTrajOn((c) => ({ ...c, current: false }));
   };
@@ -3659,6 +3766,27 @@ export function ClatterView() {
                 <Slider label="Accent (sounds on a hit louder, the others quieter)" value={gridAccent} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none' : `${v}%`)} onChange={setGridAccent} />
                 <Slider label="Gate (the rhythm cuts into everything that sounds)" value={gridGate} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none' : v === 100 ? 'silence between hits' : `${v}%`)} onChange={setGridGate} />
                 {gridGate > 0 && <Slider label="Gate smoothness" value={gridSmooth} min={0} max={100} step={1} format={(v) => (v === 0 ? 'hard edges' : `${v}%`)} onChange={setGridSmooth} />}
+              </>
+            )}
+          </Panel>
+          <Panel title="Resonant body (sounds strike it)" aside={<Button small active={bodyOn} onClick={() => setBodyOn(!bodyOn)}>{bodyOn ? 'on' : 'off'}</Button>}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A share of the sounds is not played straight: each one strikes a body of tuned resonators, which rings by itself and is silent when nothing hits it. Short, sharp sounds make it ring like a struck object; long sounds make it sing. The result passes the band filter, Furnace and FX channel like everything else.</span>
+            {bodyOn && (
+              <>
+                <Slider label="Share of the sounds that strike the body" value={bodyPct} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setBodyPct} />
+                <Slider label="How much of the striking sound is still heard" value={bodyDry} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none: only the body' : `${v}%`)} onChange={setBodyDry} />
+                <label className="label" style={{ textTransform: 'none', letterSpacing: 0, display: 'flex', gap: 8, alignItems: 'center' }}>
+                  Material{' '}
+                  <select value={bodyKind} onChange={(e) => setBodyKind(e.target.value)} style={{ background: '#000', color: 'var(--text)', border: '1px solid var(--line-strong)', padding: '4px 8px' }}>
+                    {BODIES.map(([k, name]) => <option key={k} value={k}>{name}</option>)}
+                  </select>
+                </label>
+                <Slider label="Pitch of the body" value={Math.round(Math.log2(bodyHz / 30) * 100)} min={0} max={606} step={1} format={() => `${Math.round(bodyHz)} Hz`} onChange={(v) => setBodyHz(30 * Math.pow(2, v / 100))} />
+                <Slider label="Partials" value={bodyN} min={1} max={BODY_MAX} step={1} onChange={setBodyN} />
+                <Slider label="Ring time" value={bodyRing} min={0.05} max={12} step={0.05} format={(v) => `${v.toFixed(2)} s`} onChange={setBodyRing} />
+                <Slider label="Pitch drift" value={bodyDrift} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none' : `±${Math.round(v * 0.5)} cents`)} onChange={setBodyDrift} />
+                <Slider label="Second body, struck by the first" value={bodyTwo} min={0} max={100} step={1} format={(v) => (v === 0 ? 'off' : `${v}%`)} onChange={setBodyTwo} />
+                <Slider label="Level of the body" value={bodyDb} min={-24} max={12} step={0.5} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={setBodyDb} />
               </>
             )}
           </Panel>
