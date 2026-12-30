@@ -58,6 +58,9 @@ import { restoreCaptures } from '../../lib/soundmap/persist';
 
 const AUTOSAVE = '(autosave)';
 import { ScreenFrame } from '../ScreenFrame';
+import { ENG0, Rack, SYN_KINDS, cleanEng, renderSynth } from './clatterEngines';
+import type { EngSpec } from './clatterEngines';
+import { EnginePanels } from './ClatterEngines';
 import { DUR_REGIONS, continuityName, continuityText, drawSpanMs, fadeOfRelease, meanSpanMs } from './clatterTime';
 
 /** every random choice in Clatter goes through R. Live it is Math.random; a capture swaps in a seeded generator for the
@@ -2500,6 +2503,132 @@ export function ClatterView() {
     hearTimers.current.add(id);
   };
 
+  /* sources and engines beside the banks: synthetic sounds, a feedback network, a drone, reaction and build-up, live input */
+  const [eng, setEng] = useState<EngSpec>(ENG0);
+  const engS = useRef(eng);
+  engS.current = eng;
+  const runS = useRef(running);
+  runS.current = running;
+  const rack = useRef<Rack | null>(null);
+  const getRack = (ctx: AudioContext) => {
+    if (!rack.current) { rack.current = new Rack(ctx, getBand(ctx).input, () => voices.current > 0); rack.current.apply(engS.current, runS.current); }
+    return rack.current;
+  };
+  useEffect(() => {
+    if (rack.current) { rack.current.apply(eng, running); return; }
+    if (running && (eng.drone.on || eng.fb.on)) void engine.ensure().then((ctx) => { if (runS.current) getRack(ctx); });
+  }, [eng, running]); // eslint-disable-line react-hooks/exhaustive-deps
+  const synSeq = useRef(0);
+  const synAt = useRef(0);
+  /** a synthetic sound as a plan: rendered into a buffer, then drawn like a recording played whole (secs0: a given length, for a layer over a recording) */
+  const synthPlan = (ctx: AudioContext, l: typeof L.current, y: number, secs0?: number): Plan | 'rest' | null => {
+    const e = engS.current.syn;
+    const pool = [...l.banks.P, ...l.banks.Q];
+    const kinds = SYN_KINDS.map((k) => k[0]).filter((k) => e.kinds[k] && (pool.length > 0 || (k !== 'cloud' && k !== 'resynth')));
+    if (!kinds.length) return null;
+    const span = Math.max(1, e.hi / Math.max(1, e.lo));
+    let kind = kinds[Math.floor(Math.random() * kinds.length)];
+    let hz = e.lo * Math.pow(span, Math.random());
+    let long = 1;
+    if (e.textOn && e.text.length) {
+      // data as sound: the next character gives the pitch and the kind; a space or punctuation is a rest
+      const ch = e.text[synAt.current++ % e.text.length];
+      if (ch.toLowerCase() === ch.toUpperCase() && !/[0-9]/.test(ch)) return 'rest';
+      const code = ch.toLowerCase().codePointAt(0) ?? 0;
+      hz = e.lo * Math.pow(span, ((code * 7) % 25) / 24);
+      kind = kinds[code % kinds.length];
+      if (ch !== ch.toLowerCase()) long = 2;
+    }
+    let ms = secs0 !== undefined ? secs0 * 1000 : 500 + Math.random() * 3500;
+    if (secs0 === undefined && l.slice) {
+      const dc = l.durOn ? drawSpanMs({ frag: l.durFrag, gest: l.durGest, dev: l.durDev, spread: l.durSpread, bias: l.durBias }, l.sliceMin, l.sliceMax, Math.random) : null;
+      ms = dc ?? l.sliceMin + Math.random() * Math.max(0, l.sliceMax - l.sliceMin);
+    }
+    const from = kind === 'cloud' || kind === 'resynth' ? pool[Math.floor(Math.random() * pool.length)] : null;
+    const data = renderSynth(kind, (ms / 1000) * long, ctx.sampleRate, hz, e.bright / 100, from ? { d: from.buf.getChannelData(0), sr: from.buf.sampleRate } : undefined);
+    if (!data) return null;
+    const buf = ctx.createBuffer(1, data.length, ctx.sampleRate);
+    buf.copyToChannel(data, 0);
+    const item: Item = { name: `synthetic ${kind}${from ? ` of ${from.name}` : ` ${Math.round(hz)} Hz`}`, buf, sourceId: `syn:${++synSeq.current}`, ...measure(buf), gain: e.db };
+    return drawWith(y, { item, semis: 0 }, { ...l, slice: false });
+  };
+  /** build-up: sounds add up to a burst; a burst's own sounds and the answers of a reaction do not count */
+  const charge = useRef(0);
+  const inBurst = useRef(false);
+  const extra = (ms: number) => { jTimers.current.push(window.setTimeout(() => { inBurst.current = true; void trigRef.current(); inBurst.current = false; }, ms)); };
+  // reaction: a loud moment (measured where the sounds and the reverb meet, before the output level) is answered by a new sound
+  useEffect(() => {
+    if (!running || !eng.react.on) return;
+    const buf = new Float32Array(2048);
+    let above = false, last = 0;
+    const id = window.setInterval(() => {
+      const an = analyser.current;
+      if (!an || an.fftSize !== buf.length) return;
+      an.getFloatTimeDomainData(buf);
+      let p = 0;
+      for (let i = 0; i < buf.length; i++) { const a = Math.abs(buf[i]); if (a > p) p = a; }
+      const r = engS.current.react;
+      const hot = 20 * Math.log10(Math.max(1e-6, p)) > r.thr;
+      const now = performance.now();
+      if (hot && !above && now - last > r.cool && Math.random() * 100 < r.chance) { last = now; extra(r.delay); }
+      above = hot;
+    }, 30);
+    return () => window.clearInterval(id);
+  }, [running, eng.react.on]); // eslint-disable-line react-hooks/exhaustive-deps
+  /* live input: the microphone, opened only by its own switch (never by a preset) */
+  const [micOn, setMicOn] = useState(false);
+  const micStream = useRef<MediaStream | null>(null);
+  const micStop = () => {
+    rack.current?.closeMic();
+    micStream.current?.getTracks().forEach((t) => t.stop());
+    micStream.current = null;
+    setMicOn(false);
+  };
+  const micToggle = async () => {
+    if (micStream.current) { micStop(); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      const ctx = await engine.ensure();
+      micStream.current = stream;
+      getRack(ctx).openMic(stream, getBody(ctx, getBand(ctx).input).input);
+      setMicOn(true);
+    } catch { setMsg({ text: 'the microphone could not be opened (permission refused, or none connected)', error: true }); }
+  };
+  const micCapture = (secs: number) => {
+    const stream = micStream.current;
+    if (!stream) return;
+    try {
+      const rec = new MediaRecorder(stream);
+      const chunks: Blob[] = [];
+      rec.ondataavailable = (ev) => { if (ev.data.size) chunks.push(ev.data); };
+      rec.onstop = () => {
+        void (async () => {
+          try {
+            const buf = await decodeBlob(new Blob(chunks, { type: rec.mimeType }));
+            const name = `live ${new Date().toLocaleTimeString()}`;
+            setBanks((b) => ({ ...b, P: [...b.P, { name, buf, sourceId: `live:${Date.now()}`, ...measure(buf) }] }));
+            setMsg({ text: `${name}: ${buf.duration.toFixed(1)} s added to bank P` });
+          } catch { setMsg({ text: 'the recording of the input could not be read', error: true }); }
+        })();
+      };
+      rec.start();
+      setMsg({ text: `recording ${secs} s of the input…` });
+      window.setTimeout(() => { try { rec.stop(); } catch { /* already stopped */ } }, secs * 1000);
+    } catch { setMsg({ text: 'this browser could not record the input', error: true }); }
+  };
+  // a loud input sets off a sound
+  useEffect(() => {
+    if (!micOn || !eng.live.trig) return;
+    let above = false, last = 0;
+    const id = window.setInterval(() => {
+      const hot = (rack.current?.micDb() ?? -120) > engS.current.live.thr;
+      const now = performance.now();
+      if (hot && !above && now - last > 120) { last = now; void trigRef.current(); }
+      above = hot;
+    }, 25);
+    return () => window.clearInterval(id);
+  }, [micOn, eng.live.trig]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /* resonant body: a share of the sounds is not played straight but strikes a set of tuned resonators, which ring on their own;
      the body is silent until something excites it, and a second body can be driven by the first */
   const [bodyOn, setBodyOn] = useState(false);
@@ -2584,6 +2713,8 @@ export function ClatterView() {
     a.sum.connect(lim);
     b.sum.connect(lim);
     lim.connect(out).connect(to);
+    // coupling: the body can feed the feedback network
+    lim.connect(getRack(ctx).coupleIn);
     // drift: the pitch of the two bodies wanders slowly, in opposite directions
     let cents = 0;
     const timer = window.setInterval(() => {
@@ -2614,6 +2745,13 @@ export function ClatterView() {
       const old = l.contOn && !sc ? act.current.find((a) => a.end > at + 0.05) : undefined;
       if (!old) return;
       letGo(old, at, 0.04);
+    }
+    if (!forced && !sc && !lo && !inBurst.current) {
+      const a = engS.current.accum;
+      if (a.on && ++charge.current >= a.need) {
+        charge.current = 0;
+        for (let k = 1; k <= a.burst; k++) extra(k * a.gap);
+      }
     }
     const draw = (yy: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }) => drawWith(yy, opt, lo);
     let plan: Plan | null = null;
@@ -2661,6 +2799,13 @@ export function ClatterView() {
           recurOf.done = true;
         }
       }
+    }
+    // a share of the triggers plays a synthetic sound instead of a recording
+    let isSyn = false;
+    if (!forced && !plan && !sc && engS.current.syn.on && Math.random() * 100 < engS.current.syn.pct) {
+      const sp = synthPlan(await engine.ensure(), l, y);
+      if (sp === 'rest') return;
+      if (sp) { plan = sp; isSyn = true; }
     }
     if (forced) plan = forced;
     else if (!plan) {
@@ -2724,7 +2869,11 @@ export function ClatterView() {
     const dest0 = getBand(ctx).input;
     // resonant body: a share of the sounds strikes the body instead of going straight out (their reverb follows how much of them is still heard directly)
     const struck = bd.current.on && !sc && bodyAwake() && Math.random() * 100 < bd.current.pct;
-    const dest = struck ? getBody(ctx, dest0).input : dest0;
+    // feedback network: a share of the other sounds is heard as it is and also enters the network; it can reorganise it
+    const fbS = engS.current.fb;
+    const toFb = !struck && fbS.on && !sc && Math.random() * 100 < fbS.send;
+    const dest = struck ? getBody(ctx, dest0).input : toFb ? getRack(ctx).send : dest0;
+    if (toFb && Math.random() * 100 < fbS.jump) getRack(ctx).jump();
     if (struck) plan = { ...plan, wet: plan.wet * (bd.current.dry / 100) };
     const conv = getReverb(ctx);
     // a noise sound can interrupt whatever else is sounding: by a chance, and by an amount (100% = cut off, less = pushed down)
@@ -2741,7 +2890,7 @@ export function ClatterView() {
       if (now0.length) setMsg({ text: `noise interrupts ${now0.length} sound${now0.length > 1 ? 's' : ''} (${l.intrCut}%)` });
     }
     // Slow reading: this sound is read slowly with grains instead of played once
-    if (l.mode === 'metastable' && !lo && l.slowOn && !sc && R() * 100 < l.slowChance) {
+    if (l.mode === 'metastable' && !lo && l.slowOn && !sc && !isSyn && R() * 100 < l.slowChance) {
       voices.current++;
       const rp = plan;
       pointsOf(keyOf(rp.item), rp.item.buf);
@@ -2774,6 +2923,11 @@ export function ClatterView() {
       }, plan.tail * 1000 + 150);
     };
     if (recStart.current !== null) setEvCount(events.current.length);
+    // composite: a recording can get a synthetic layer of the same length
+    if (!forced && !isSyn && !sc && engS.current.syn.on && Math.random() * 100 < engS.current.syn.layer) {
+      const sp = synthPlan(ctx, l, y, plan.dur);
+      if (sp && sp !== 'rest') void trigger(y, undefined, sp, undefined, lo);
+    }
     setLast(`${plan.relation === 'first' ? '' : `↺ ${plan.relation} of ${plan.parent} (gen ${plan.gen}) · `}${plan.item.name}${plan.item.familyId ? ` [${plan.item.familyId}]` : ''} · ${plan.semis >= 0 ? '+' : ''}${plan.semis.toFixed(1)} st · ${TRAJ.find((t) => t[0] === plan.kind)?.[1]} · reverb ${Math.round(plan.wet * 100)}%${plan.mods.length ? ` · processed: ${plan.mods.join(' > ')}` : ''}${plan.tamed ? ` · tamed −${plan.tamed.toFixed(1)} dB` : ''}${plan.fx.length ? ` · chain: ${plan.fx.map((f) => f.text).join(' → ')}` : ''}`);
     // a journey reaches the far field at about the end of the sound: a related sound is triggered there
     if (plan.kind === 'journey' && l.journeyLink) {
@@ -2925,6 +3079,9 @@ export function ClatterView() {
     if (cq.current) { window.clearInterval(cq.current.timer); cq.current.input.disconnect(); cq.current.filters.forEach((f) => f.disconnect()); cq.current = null; }
     if (outG.current) { outG.current.disconnect(); outG.current = null; }
     if (gateG.current) { gateG.current.disconnect(); gateG.current = null; }
+    if (rack.current) { rack.current.stop(); rack.current = null; }
+    if (micStream.current) { micStream.current.getTracks().forEach((t) => t.stop()); micStream.current = null; setMicOn(false); }
+    charge.current = 0;
     if (body.current) { window.clearInterval(body.current.timer); body.current.nodes.forEach((n) => n.disconnect()); body.current = null; }
     gridT0.current = null;
     deck.release();
@@ -3181,6 +3338,7 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
+    eng: [eng, (v: EngSpec) => setEng(cleanEng(v))],
     bodyOn: [bodyOn, setBodyOn], bodyPct: [bodyPct, setBodyPct], bodyDry: [bodyDry, setBodyDry], bodyKind: [bodyKind, setBodyKind], bodyHz: [bodyHz, setBodyHz], bodyN: [bodyN, setBodyN], bodyRing: [bodyRing, setBodyRing], bodyDrift: [bodyDrift, setBodyDrift], bodyTwo: [bodyTwo, setBodyTwo], bodyDb: [bodyDb, setBodyDb], bodyPres: [bodyPres, setBodyPres], bodyEp: [bodyEp, setBodyEp], bodyVary: [bodyVary, setBodyVary],
     durOn: [durOn, setDurOn], durFrag: [durFrag, setDurFrag], durGest: [durGest, setDurGest], durDev: [durDev, setDurDev], durSpread: [durSpread, setDurSpread], durBias: [durBias, setDurBias], contOn: [contOn, setContOn], cont: [cont, setCont],
     gridOn: [gridOn, setGridOn], gridHits: [gridHits, setGridHits], gridSteps: [gridSteps, setGridSteps], gridRot: [gridRot, setGridRot], gridMs: [gridMs, setGridMs], grid2: [grid2, setGrid2], gridHits2: [gridHits2, setGridHits2], gridSteps2: [gridSteps2, setGridSteps2], gridRot2: [gridRot2, setGridRot2], gridSnap: [gridSnap, setGridSnap], gridAccent: [gridAccent, setGridAccent], gridGate: [gridGate, setGridGate], gridSmooth: [gridSmooth, setGridSmooth],
@@ -3205,6 +3363,7 @@ export function ClatterView() {
     if (!('durOn' in s)) setDurOn(false);
     if (!('contOn' in s)) setContOn(false);
     if (!('bodyOn' in s)) setBodyOn(false);
+    if (!('eng' in s)) setEng(ENG0);
     const tj = s.trajOn as Record<string, boolean> | undefined;
     if (tj && typeof tj === 'object' && !('current' in tj)) setTrajOn((c) => ({ ...c, current: false }));
   };
@@ -3844,6 +4003,7 @@ export function ClatterView() {
               </>
             )}
           </Panel>
+          <EnginePanels eng={eng} setEng={setEng} micOn={micOn} onMic={() => void micToggle()} onCapture={micCapture} hasSounds={playBanks.P.length + playBanks.Q.length > 0} />
           <Panel title="Resonant body (sounds strike it)" aside={<Button small active={bodyOn} onClick={() => setBodyOn(!bodyOn)}>{bodyOn ? 'on' : 'off'}</Button>}>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The body comes and goes: while it is awake, a share of the sounds is not played straight but strikes a body of tuned resonators, which rings by itself and is silent when nothing hits it. While it sleeps, every sound plays as usual. Short, sharp sounds make it ring like a struck object; long sounds make it sing. The result passes the band filter, Furnace and FX channel like everything else.</span>
             {bodyOn && (
