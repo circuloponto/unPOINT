@@ -58,6 +58,7 @@ import { restoreCaptures } from '../../lib/soundmap/persist';
 
 const AUTOSAVE = '(autosave)';
 import { ScreenFrame } from '../ScreenFrame';
+import { DUR_REGIONS, continuityName, continuityText, drawSpanMs, fadeOfRelease, meanSpanMs } from './clatterTime';
 
 /** every random choice in Clatter goes through R. Live it is Math.random; a capture swaps in a seeded generator for the
  * synchronous stretch in which it draws a plan or builds a graph, so the same seed gives the same sound */
@@ -977,6 +978,13 @@ export function setRing(r: Ring, d: number, at: number, glide: number, k = 0, do
   }
   r.d = d;
 }
+/** three starting points for duration, rate and continuity (they only set these fields; the user edits from there) */
+const STARTS: Record<string, { tip: string; s: Record<string, unknown> }> = {
+  Continuum: { tip: 'long passages, few entrances, a field that holds', s: { rate: 0.4, loose: 40, maxVoices: 6, slice: true, sliceMin: 20, sliceMax: 20000, durOn: true, durFrag: 0, durGest: 20, durDev: 80, durSpread: 100, durBias: 20, fadeOn: true, fadeMin: 800, fadeMax: 3000, contOn: true, cont: 80 } },
+  Interference: { tip: 'gestures and long passages pile up and cover one another', s: { rate: 2.5, loose: 60, maxVoices: 12, slice: true, sliceMin: 20, sliceMax: 20000, durOn: true, durFrag: 0, durGest: 55, durDev: 45, durSpread: 100, durBias: 0, fadeOn: true, fadeMin: 150, fadeMax: 1200, contOn: true, cont: 85, mix: 50 } },
+  Articulation: { tip: 'short fragments punctuate longer sounds that stay', s: { rate: 2, loose: 70, maxVoices: 10, slice: true, sliceMin: 20, sliceMax: 20000, durOn: true, durFrag: 65, durGest: 0, durDev: 35, durSpread: 100, durBias: -20, fadeOn: true, fadeMin: 5, fadeMax: 400, contOn: true, cont: 50 } },
+};
+
 function playPlan(ctx: BaseAudioContext, plan: Plan, when: number, dry: AudioNode, wetIn: AudioNode, live = false, liveDop = 0) {
   const src = ctx.createBufferSource();
   src.buffer = plan.item.buf;
@@ -1705,7 +1713,7 @@ export function ClatterView() {
   const [intrPct, setIntrPct] = useState(0);
   const [intrCut, setIntrCut] = useState(100);
   const [intrBack, setIntrBack] = useState(true);
-  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number; ring?: Ring | null; place?: number; panAt?: (t: number) => number }[]>([]);
+  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number; born?: number; ring?: Ring | null; place?: number; panAt?: (t: number) => number }[]>([]);
   /* depth cycle: the sounding voices take turns from front to back */
   const [cycOn, setCycOn] = useState(false);
   const [cycHow, setCycHow] = useState<'clock' | 'sound'>('clock');
@@ -1830,6 +1838,18 @@ export function ClatterView() {
   const [slice, setSlice] = useState(true);
   const [sliceMin, setSliceMin] = useState(60);
   const [sliceMax, setSliceMax] = useState(600);
+  /** duration character: the portion is drawn from three regions (fragment, gesture, development) in chosen shares; off = the old even draw between the two limits */
+  const [durOn, setDurOn] = useState(false);
+  const [durFrag, setDurFrag] = useState(40);
+  const [durGest, setDurGest] = useState(40);
+  const [durDev, setDurDev] = useState(20);
+  const [durSpread, setDurSpread] = useState(100);
+  const [durBias, setDurBias] = useState(0);
+  /** continuity: what happens to the sounds already playing when a new one enters; off = as before (sounds play out, a new one is dropped at the voice limit) */
+  const [contOn, setContOn] = useState(false);
+  const [cont, setCont] = useState(50);
+  /** when the sounding field ends, in performance.now() time (for continuity above 50) */
+  const fieldEnd = useRef(0);
   const [fadeOn, setFadeOn] = useState(false);
   const [mode, setMode] = useState<'independent' | 'memory' | 'metastable'>('independent');
   // Metastable: how close the network is to tipping, how much one change sets off others, how hard each heard sound pushes (0..100)
@@ -1967,7 +1987,7 @@ export function ClatterView() {
   const recStart = useRef<number | null>(null);
   const lastPt = useRef<{ x: number; y: number } | null>(null);
   const acc = useRef(0);
-  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, binOn, binAround, banks: playBanks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain });
+  const L = useRef({ modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, binOn, binAround, banks: playBanks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain, durOn, durFrag, durGest, durDev, durSpread, durBias, contOn, cont });
   const fa = useRef<Axes | null>(null);
   /** Metastable: the network, what it hears with, the analyser on the mix, and the readings waiting to be taken */
   const meta = useRef<MetaState | null>(null);
@@ -2052,7 +2072,7 @@ export function ClatterView() {
   const [form, setForm] = useState<FormSpec>(defaultSpec);
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, binOn, binAround, banks: playBanks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain };
+  const baseNow = { modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, binOn, binAround, banks: playBanks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain, durOn, durFrag, durGest, durDev, durSpread, durBias, contOn, cont };
   /** the axes in force: the form's, plus in Metastable mode the network's four values on density, register, grain and processing */
   const axesNow = (): Axes | null => {
     const m = meta.current;
@@ -2182,7 +2202,8 @@ export function ClatterView() {
     const l0 = lo ?? L.current;
     const vs = l0.vary / 50;
     const spread = (a: number, b: number, lo: number, hi: number): [number, number] => { const m = (a + b) / 2; const h = ((b - a) / 2) * vs; return [Math.max(lo, m - h), Math.min(hi, m + h)]; };
-    const [sMin, sMax] = spread(l0.sliceMin, l0.sliceMax, 10, 5000);
+    // with a duration character the two limits are hard edges (Variation leaves them alone: Duration spread does that job)
+    const [sMin, sMax] = l0.durOn ? [l0.sliceMin, l0.sliceMax] : spread(l0.sliceMin, l0.sliceMax, 10, Math.max(5000, l0.sliceMax));
     const [rMin, rMax] = spread(l0.revMin, l0.revMax, 0, 100);
     const [fMin, fMax] = spread(l0.fadeMin, l0.fadeMax, 1, 4000);
     const l = { ...l0, pitch: Math.min(48, l0.pitch * vs), sliceMin: sMin, sliceMax: sMax, revMin: rMin, revMax: rMax, fadeMin: fMin, fadeMax: fMax, tameChance: Math.min(100, l0.tameChance * vs), fxChance: Math.min(100, l0.fxChance * vs) };
@@ -2206,7 +2227,8 @@ export function ClatterView() {
     let off = 0;
     let span = total;
     if (l.slice) {
-      const want = ((l.sliceMin + R() * Math.max(0, l.sliceMax - l.sliceMin)) / 1000) * rateX;
+      const dc = l.durOn ? drawSpanMs({ frag: l.durFrag, gest: l.durGest, dev: l.durDev, spread: l.durSpread, bias: l.durBias }, l.sliceMin, l.sliceMax, R) : null;
+      const want = ((dc ?? l.sliceMin + R() * Math.max(0, l.sliceMax - l.sliceMin)) / 1000) * rateX;
       span = Math.min(total, Math.max(0.01, want));
       off = lean(R(), 2, kin) * Math.max(0, total - span);
     }
@@ -2402,10 +2424,22 @@ export function ClatterView() {
     hearTimers.current.add(id);
   };
 
+  /** continuity: a sounding voice fades out over `fade` seconds from `at` and stops; it leaves the list at once, so nothing brings it back */
+  const letGo = (a: (typeof act.current)[number], at: number, fade: number) => {
+    act.current = act.current.filter((x) => x !== a);
+    if (a.end <= at) return;
+    try { a.duck.gain.cancelScheduledValues(at); a.duck.gain.setTargetAtTime(0, at, Math.max(0.005, fade / 4)); a.src.stop(at + fade + 0.03); } catch { /* already stopped */ }
+  };
   /** lo: the settings of a scene that sounds apart from the one shown (no memory, no slow reading, no network there) */
   const trigger = async (y = R(), sc?: Score, forced?: Plan, tip?: string, lo?: typeof L.current) => {
     const l = lo ?? L.current;
-    if (voices.current >= l.maxVoices) return;
+    if (voices.current >= l.maxVoices) {
+      // continuity: at the voice limit the oldest sound gives way (40 ms fade) instead of the new one being dropped
+      const at = act.current.length ? act.current[0].duck.context.currentTime + 0.004 : 0;
+      const old = l.contOn && !sc ? act.current.find((a) => a.end > at + 0.05) : undefined;
+      if (!old) return;
+      letGo(old, at, 0.04);
+    }
     const draw = (yy: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }) => drawWith(yy, opt, lo);
     let plan: Plan | null = null;
     let recurOf: { plan: Plan; n: number; done: boolean } | null = null;
@@ -2501,6 +2535,17 @@ export function ClatterView() {
       if (g.snap > 0 && nx.at !== null && nx.at - t0 < 4 && Math.random() * 100 < g.snap) { t0 = Math.max(t0, nx.at); onHit = true; }
       if (g.accent > 0) plan = { ...plan, level: plan.level * Math.pow(10, ((onHit ? 4 : -10) * (g.accent / 100)) / 20) };
     }
+    if (l.contOn && !sc) {
+      if (l.cont < 50) {
+        // below 50 each new sound fades the ones before it out: 30 ms at 0 (replace), longer towards 50
+        const f = fadeOfRelease(l.cont);
+        for (const a of [...act.current]) letGo(a, t0, f);
+      } else if (l.cont > 50) {
+        // above 50 sounds enter and leave more slowly, so they lie over one another for longer (their length stays)
+        const k = (l.cont - 50) / 50;
+        plan = { ...plan, fadeIn: Math.max(plan.fadeIn, plan.dur * 0.15 * k), fadeOut: Math.max(plan.fadeOut, plan.dur * 0.4 * k) };
+      }
+    }
     const dest = getBand(ctx).input;
     const conv = getReverb(ctx);
     // a noise sound can interrupt whatever else is sounding: by a chance, and by an amount (100% = cut off, less = pushed down)
@@ -2529,7 +2574,8 @@ export function ClatterView() {
     const v = playPlan(ctx, plan, t0, dest, conv, cyc.current.on, cyc.current.dop);
     if (l.mode === 'metastable' && !lo) hearAt(ctx, t0);
     // a new sound enters at the front (just in front of the others); with "each new sound" it pushes them one step back
-    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, ring: v.ring, place: -1, panAt: v.panAt }];
+    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, born: t0, ring: v.ring, place: -1, panAt: v.panAt }];
+    fieldEnd.current = Math.max(fieldEnd.current, performance.now() + (t0 - ctx.currentTime + plan.dur) * 1000);
     if (cyc.current.on && cyc.current.how === 'sound') {
       cycle(t0, false);
       // here the new sound is the one that takes the front, so the object travels with it
@@ -2648,6 +2694,23 @@ export function ClatterView() {
     return () => window.clearInterval(id);
   }, [running, cycOn, cycHow, cycSecs]);
 
+  // continuity above 50: when the sounding field is about to fall silent a new sound enters (at 100 at once, lower amounts wait longer between two such entries)
+  useEffect(() => {
+    if (!running || !contOn || cont <= 50) return;
+    let lastFill = 0;
+    const id = window.setInterval(() => {
+      const q = L.current;
+      if (!q.contOn || q.cont <= 50) return;
+      const k = (q.cont - 50) / 50;
+      const now = performance.now();
+      if (fieldEnd.current - now > 60 + 500 * k) return;
+      if (now - lastFill < Math.max(150, (1 - k) * 2000)) return;
+      lastFill = now;
+      void trigRef.current();
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [running, contOn, cont]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // pausing holds the slow readings where they are; starting again goes on from there
   useEffect(() => { if (running) reader.current?.resume(); else reader.current?.pause(); }, [running]);
 
@@ -2660,6 +2723,7 @@ export function ClatterView() {
 
   /** silences everything at once: the auto-trigger, every sounding voice, the reverb tail and the scrub deck */
   const stopAll = () => {
+    fieldEnd.current = 0;
     setRunning(false);
     for (const n of [...live.current]) { try { n.stop(); } catch { /* already stopped */ } }
     live.current.clear();
@@ -2937,6 +3001,7 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
+    durOn: [durOn, setDurOn], durFrag: [durFrag, setDurFrag], durGest: [durGest, setDurGest], durDev: [durDev, setDurDev], durSpread: [durSpread, setDurSpread], durBias: [durBias, setDurBias], contOn: [contOn, setContOn], cont: [cont, setCont],
     gridOn: [gridOn, setGridOn], gridHits: [gridHits, setGridHits], gridSteps: [gridSteps, setGridSteps], gridRot: [gridRot, setGridRot], gridMs: [gridMs, setGridMs], grid2: [grid2, setGrid2], gridHits2: [gridHits2, setGridHits2], gridSteps2: [gridSteps2, setGridSteps2], gridRot2: [gridRot2, setGridRot2], gridSnap: [gridSnap, setGridSnap], gridAccent: [gridAccent, setGridAccent], gridGate: [gridGate, setGridGate], gridSmooth: [gridSmooth, setGridSmooth],
     furOn: [furOn, setFurOn], furAmt: [furAmt, setFurAmt], furDrive: [furDrive, setFurDrive], furFb: [furFb, setFurFb], furMotion: [furMotion, setFurMotion], furCuts: [furCuts, setFurCuts], furDb: [furDb, setFurDb], furDyn: [furDyn, setFurDyn], furKinds: [furKinds, setFurKinds],
     binOn: [binOn, setBinOn], binAround: [binAround, setBinAround], cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop], cycRev: [cycRev, setCycRev], cycObj: [cycObj, setCycObj], cycObjDb: [cycObjDb, setCycObjDb],
@@ -2955,6 +3020,9 @@ export function ClatterView() {
   /** settings saved before a feature existed leave it off: Weather, and the 'current' path */
   const fromBefore = (s: Record<string, unknown>) => {
     if (!('weather' in s)) setWeather('off');
+    // saved before Duration character and Continuity existed: both stay off, so it sounds as it did
+    if (!('durOn' in s)) setDurOn(false);
+    if (!('contOn' in s)) setContOn(false);
     const tj = s.trajOn as Record<string, boolean> | undefined;
     if (tj && typeof tj === 'object' && !('current' in tj)) setTrajOn((c) => ({ ...c, current: false }));
   };
@@ -3051,6 +3119,27 @@ export function ClatterView() {
     if (fxBefore.current) { fxChannel('clatter').set({ chain: fxBefore.current }); fxBefore.current = null; }
     setMsg({ text: 'settings before the random draw are back' });
   };
+  /** a starting point sets rate, voices, duration, fades and continuity, and leaves the rest; "undo random" brings the settings before it back */
+  const startFrom = (name: string) => {
+    const st = STARTS[name];
+    if (!st) return;
+    beforeRandom.current = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v]));
+    fxBefore.current = null;
+    for (const [k, v] of Object.entries(st.s)) if (k in settings) settings[k][1](v as never);
+    patchScene({ preset: '' });
+    setMsg({ text: `starting point "${name}": ${st.tip} · "↶ undo random" brings the settings before it back` });
+  };
+  /** roughly how many sounds lie over one another: triggers per second × the average playing length (a file shorter than its portion plays whole, and its length changes with the pitch range) */
+  const overlapNote = (() => {
+    const items = [...playBanks.P, ...playBanks.Q];
+    if (!items.length) return 'Overlap (approximate): load sounds to see it.';
+    const want = slice ? meanSpanMs(durOn ? { frag: durFrag, gest: durGest, dev: durDev, spread: durSpread, bias: durBias } : null, sliceMin, sliceMax) / 1000 : Infinity;
+    const len = items.reduce((m, i) => m + Math.min(want, i.buf.duration), 0) / items.length;
+    const n = rate * len;
+    const secs = len >= 1 ? `${len.toFixed(1)} s` : `${Math.round(len * 1000)} ms`;
+    const word = n < 0.8 ? 'Sparse: a sound usually ends before the next begins' : n < maxVoices * 0.7 ? `Overlapping: about ${n < 10 ? n.toFixed(1) : Math.round(n)} sounds at once` : `Dense: about ${Math.round(n)} wanted, the limit of ${maxVoices} will often be reached`;
+    return `Overlap (approximate): ${word} · ${rate}/s × about ${secs} each${pitchOn && pitch > 0 ? ` (pitch ±${pitch} st makes short files longer or shorter)` : ''}. Form, weather and continuity below 50 change it.`;
+  })();
   const exportPresets = () => save(new Blob([JSON.stringify({ unpointClatterPresets: 1, presets }, null, 1)], { type: 'application/json' }), 'clatter-presets.json');
   const importPresets = async (f: File | undefined) => {
     if (!f) return;
@@ -3108,6 +3197,8 @@ export function ClatterView() {
       const own: Record<string, unknown> = {};
       for (const k of Object.keys(b)) if (k in ps && ps[k] !== undefined) own[k] = ps[k];
       let l = { ...b, ...(own as Partial<typeof L.current>), banks: sc.banks };
+      // a preset saved before Duration character and Continuity existed keeps both off
+      if (sc.preset && presets.some((x) => x.name === sc.preset)) l = { ...l, durOn: 'durOn' in ps ? l.durOn : false, contOn: 'contOn' in ps ? l.contOn : false };
       if (l.plain) l = { ...l, pitchOn: false, dopSt: 0, fxChance: 0, modChance: 0, noisePct: 0, intrPct: 0, tremDepth: 0, journeyFx: 0, speedWander: 0, dropPct: 0 };
       const num = (v: unknown, d: number) => (typeof v === 'number' && isFinite(v) ? v : d);
       out.push({ l, rate: Math.max(0.01, num(ps.rate, rate)), loose: num(ps.loose, loose) });
@@ -3440,6 +3531,8 @@ export function ClatterView() {
             <Slider label="Timing looseness" value={loose} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setLoose} />
             <Slider label="Share drawn from bank Q (when both are loaded)" value={mix} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setMix} />
             <Slider label="Maximum overlapping sounds" value={maxVoices} min={1} max={64} step={1} onChange={setMaxVoices} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Triggers per second sets how often sounds begin. Duration (the panel "Duration · portion of each sound") sets how long each one lasts. Maximum overlapping sounds limits how many can sound at once. None of the three moves the others.</span>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5, color: 'var(--fg)' }}>{overlapNote}</span>
           </Panel>
           <Panel title="Form · arcs and meta structure" aside={<span className="label">moves the settings over time</span>}>
             <FormPanel spec={form} setSpec={setForm} running={running} setRunning={setRunning} onShape={onShape} stopRef={formStop} />
@@ -3457,6 +3550,11 @@ export function ClatterView() {
               </label>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{presets.map((p) => <Button key={p.name} small active={p.name === presetName.trim()} onClick={() => loadPreset(p.name)}>{p.name}</Button>)}</div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="label">Starting points</span>
+              {Object.keys(STARTS).map((n) => <Button key={n} small onClick={() => startFrom(n)} title={STARTS[n].tip}>{n}</Button>)}
+              <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>set only rate, voices, duration, fades and continuity; everything stays editable</span>
+            </div>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A preset holds the rates, pitch, portions, fades, trajectories, reverb and its EQ, effects, dynamics, Transform processing, depth, band-pass, memory settings and the three master controls. They are kept in this browser; export them to back them up or to move them to another computer.</span>
           </Panel>
           <Panel title="Weather" aside={<span style={{ display: 'flex', gap: 6 }}>
@@ -3636,10 +3734,31 @@ export function ClatterView() {
             <Slider label="Longest fade (in and out)" value={fadeMax} min={1} max={4000} step={1} format={(v) => `${v} ms`} onChange={(v) => { setFadeMax(v); if (v < fadeMin) setFadeMin(v); }} />
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Each sound gets its own random fade-in and fade-out between these two lengths (never longer than half the sound). Set both equal for one fixed fade.</span>
           </Panel>
-          <Panel title="Portion of each sound" aside={<Button small active={slice} onClick={() => setSlice(!slice)}>{slice ? 'on' : 'off: whole sounds'}</Button>}>
-            <Slider label="Shortest portion" value={sliceMin} min={10} max={3000} step={5} format={(v) => `${v} ms`} onChange={(v) => { setSliceMin(v); if (v > sliceMax) setSliceMax(v); }} />
-            <Slider label="Longest portion" value={sliceMax} min={10} max={5000} step={5} format={(v) => `${v} ms`} onChange={(v) => { setSliceMax(v); if (v < sliceMin) setSliceMin(v); }} />
+          <Panel title="Duration · portion of each sound" aside={<Button small active={slice} onClick={() => setSlice(!slice)}>{slice ? 'on' : 'off: whole sounds'}</Button>}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className="label">Duration character</span>
+              <Button small active={durOn} onClick={() => setDurOn(!durOn)}>{durOn ? 'on' : 'off: even draw between the limits'}</Button>
+              {durOn && (sliceMin > 20 || sliceMax < 20000) && <Button small onClick={() => { setSliceMin(20); setSliceMax(20000); }} title="sets the two limits below to 20 ms and 20 s, so all three regions can be drawn">open the limits (20 ms – 20 s)</Button>}
+            </div>
+            {durOn && (<>
+              {DUR_REGIONS.map(([key, name, lo, hi]) => {
+                const val = key === 'frag' ? durFrag : key === 'gest' ? durGest : durDev;
+                const set = key === 'frag' ? setDurFrag : key === 'gest' ? setDurGest : setDurDev;
+                const shut = Math.min(hi, sliceMax) < Math.max(lo, sliceMin);
+                const sum = durFrag + durGest + durDev;
+                return <Slider key={key} label={`${name} (${lo >= 1000 ? lo / 1000 + ' s' : lo + ' ms'} – ${hi >= 1000 ? hi / 1000 + ' s' : hi + ' ms'})${shut ? ' · outside the limits below' : ''}`} value={val} min={0} max={100} step={1} format={(v) => `${sum > 0 ? Math.round((v / sum) * 100) : 0}% of the sounds`} onChange={set} />;
+              })}
+              <Slider label="Duration spread" value={durSpread} min={0} max={100} step={1} format={(v) => (v === 100 ? 'the whole region' : v === 0 ? 'one length per region' : `${v}%`)} onChange={setDurSpread} />
+              <Slider label="Duration bias" value={durBias} min={-100} max={100} step={1} format={(v) => (v === 0 ? 'none' : v < 0 ? `${-v}% shorter` : `${v}% longer`)} onChange={setDurBias} />
+              <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Each sound takes its length from one of the three regions, in the shares you set (they always add up to 100%). The two limits below stay hard edges: a region outside them is never drawn. Short files play whole. While this is on, Variation does not widen the lengths: Duration spread does.</span>
+            </>)}
+            <Slider label={durOn ? 'Limit: shortest portion' : 'Shortest portion'} value={sliceMin} min={10} max={3000} step={5} format={(v) => `${v} ms`} onChange={(v) => { setSliceMin(v); if (v > sliceMax) setSliceMax(v); }} />
+            <Slider label={durOn ? 'Limit: longest portion' : 'Longest portion'} value={sliceMax} min={10} max={20000} step={5} format={(v) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${v} ms`)} onChange={(v) => { setSliceMax(v); if (v < sliceMin) setSliceMin(v); }} />
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Each trigger plays a random piece of that length from a random place in the sound (short sounds play whole), with a tiny fade in and out.</span>
+          </Panel>
+          <Panel title="Continuity" aside={<Button small active={contOn} onClick={() => setContOn(!contOn)}>{contOn ? 'on' : 'off: as before'}</Button>}>
+            <Slider label="Continuity" value={cont} min={0} max={100} step={1} format={(v) => `${v} · ${continuityName(v)}`} onChange={setCont} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>{contOn ? `Now: ${continuityText(cont)}. At the limit of overlapping sounds the oldest one gives way with a 40 ms fade, so a new sound is never dropped.` : 'Off: every sound plays its own length, and at the limit of overlapping sounds a new one is dropped.'} This acts on how long sounds live and how they give way, not on the reverb. 0 replace · 25 separate · 50 interlock · 75 sustain · 100 continuous.</span>
           </Panel>
           <Panel title="Random processors (every Transform effect)" aside={<span className="label">{UNIQUE.filter((m) => modTabs[m.tab] && !modOff[m.id]).length} of {UNIQUE.length} available</span>}>
             <Slider label="Chance that a sound is processed" value={modChance} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setModChance} />

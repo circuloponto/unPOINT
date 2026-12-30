@@ -141,8 +141,9 @@ export function shape<T extends Shapable>(l: T, a: Axes): T {
     revMin: pct(l.revMin, a.space, 80),
     revMax: pct(l.revMax, a.space, 90),
     distAmt: pct(l.distAmt, a.space, 90),
-    sliceMin: clamp(l.sliceMin * g, 10, 5000),
-    sliceMax: clamp(l.sliceMax * g, 10, 5000),
+    // limits above 5 s (set for long durations) are not cut back to 5 s
+    sliceMin: clamp(l.sliceMin * g, 10, Math.max(5000, l.sliceMin)),
+    sliceMax: clamp(l.sliceMax * g, 10, Math.max(5000, l.sliceMax)),
     fxChance: pct(l.fxChance, a.processing, 70),
     modChance: pct(l.modChance, a.processing, 60),
     recur: pct(l.recur, a.recurrence),
