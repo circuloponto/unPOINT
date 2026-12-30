@@ -70,6 +70,7 @@ export function withSeed<T>(seed: number, fn: () => T): T {
 
 type Traj = 'LR' | 'RL' | 'swing' | 'circle' | 'walk' | 'fixed' | 'approach' | 'recede' | 'diagIn1' | 'diagIn2' | 'diagOut1' | 'diagOut2' | 'passClose' | 'spiralIn' | 'spiralOut' | 'zigIn' | 'weave' | 'orbitDepth' | 'journey' | 'current';
 const furLoaded = new WeakSet<AudioContext>();
+const BURNERS: [string, string][] = [['screech', 'the highs drive a narrow resonance whose pitch rises with the level'], ['rumble', 'the lows are folded and kept under about 150 Hz'], ['crackle', 'only the sharpest edges pass, as single clicks'], ['shred', 'the sound is held in coarse steps and ring-modulated'], ['fold', 'a wavefolder: quiet sounds stay nearly clean, loud ones break up']];
 const TRAJ: [Traj, string][] = [
   ['LR', 'left → right'], ['RL', 'right → left'], ['swing', 'swing back and forth'], ['circle', 'circling (2 turns)'], ['walk', 'random walk'], ['fixed', 'fixed random position'],
   ['approach', 'far → near, straight on'], ['recede', 'near → far, straight away'],
@@ -1596,8 +1597,11 @@ export function ClatterView() {
   const [furMotion, setFurMotion] = useState(40);
   const [furCuts, setFurCuts] = useState(10);
   const [furDb, setFurDb] = useState(0);
-  const fur = useRef({ on: furOn, amt: furAmt, drive: furDrive, fb: furFb, motion: furMotion, cuts: furCuts, db: furDb });
-  fur.current = { on: furOn, amt: furAmt, drive: furDrive, fb: furFb, motion: furMotion, cuts: furCuts, db: furDb };
+  const [furDyn, setFurDyn] = useState(60);
+  const [furKinds, setFurKinds] = useState<Record<string, boolean>>(() => Object.fromEntries(BURNERS.map((b) => [b[0], true])));
+  const fur = useRef({ on: furOn, amt: furAmt, drive: furDrive, fb: furFb, motion: furMotion, cuts: furCuts, db: furDb, dyn: furDyn, kinds: furKinds });
+  fur.current = { on: furOn, amt: furAmt, drive: furDrive, fb: furFb, motion: furMotion, cuts: furCuts, db: furDb, dyn: furDyn, kinds: furKinds };
+  const furSent = useRef('');
   const furnace = useRef<{ fin: GainNode; dry: GainNode; wet: GainNode; node: AudioWorkletNode | null } | null>(null);
   /** sets how much of the furnace is heard, and its settings */
   const applyFur = () => {
@@ -1609,7 +1613,11 @@ export function ClatterView() {
     // equal power, so the level does not dip half way
     fz.dry.gain.setTargetAtTime(Math.cos((a * Math.PI) / 2), t, 0.03);
     fz.wet.gain.setTargetAtTime(Math.sin((a * Math.PI) / 2) * Math.pow(10, f.db / 20), t, 0.03);
-    fz.node?.port.postMessage({ on: a > 0, drive: f.drive / 100, fb: f.fb / 100, speed: f.motion / 100, cuts: f.cuts / 100 });
+    if (!fz.node) return;
+    fz.node.port.postMessage({ on: a > 0, drive: f.drive / 100, fb: f.fb / 100, speed: f.motion / 100, cuts: f.cuts / 100, dyn: f.dyn / 100 });
+    // the choice of burners is only sent when it changes: sending it makes the furnace choose again
+    const allow = BURNERS.map((b) => f.kinds[b[0]] !== false);
+    if (furSent.current !== allow.join()) { furSent.current = allow.join(); fz.node.port.postMessage({ allow }); }
   };
   /** the furnace sits after the band filter (so the reverb passes it too) and before the balancer and the output level */
   const makeFurnace = (ctx: AudioContext, to: AudioNode) => {
@@ -1623,18 +1631,19 @@ export function ClatterView() {
     furnace.current = fz;
     void (async () => {
       try {
-        if (!furLoaded.has(ctx)) { await ctx.audioWorklet.addModule('/furnace-worklet.js?v=1'); furLoaded.add(ctx); }
+        if (!furLoaded.has(ctx)) { await ctx.audioWorklet.addModule('/furnace-worklet.js?v=2'); furLoaded.add(ctx); }
         if (furnace.current !== fz) return; // stopped in the meantime
-        const node = new AudioWorkletNode(ctx, 'furnace', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit' });
+        const node = new AudioWorkletNode(ctx, 'furnace2', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit' });
         fin.connect(node).connect(wet);
         fz.node = node;
+        furSent.current = '';
         applyFur();
       } catch { setMsg({ text: 'the furnace could not be loaded: Clatter plays without it', error: true }); }
     })();
     applyFur();
     return fin;
   };
-  useEffect(applyFur, [furOn, furAmt, furDrive, furFb, furMotion, furCuts, furDb]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(applyFur, [furOn, furAmt, furDrive, furFb, furMotion, furCuts, furDb, furDyn, furKinds]); // eslint-disable-line react-hooks/exhaustive-deps
   const [scenes, setScenes] = useState<Scene[]>([{ name: 'scene 1', banks: { P: [], Q: [] }, preset: '' }]);
   const [sceneIdx, setSceneIdx] = useState(0);
   /** other scenes that sound together with the one shown: their banks join its banks */
@@ -2850,7 +2859,7 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
-    furOn: [furOn, setFurOn], furAmt: [furAmt, setFurAmt], furDrive: [furDrive, setFurDrive], furFb: [furFb, setFurFb], furMotion: [furMotion, setFurMotion], furCuts: [furCuts, setFurCuts], furDb: [furDb, setFurDb],
+    furOn: [furOn, setFurOn], furAmt: [furAmt, setFurAmt], furDrive: [furDrive, setFurDrive], furFb: [furFb, setFurFb], furMotion: [furMotion, setFurMotion], furCuts: [furCuts, setFurCuts], furDb: [furDb, setFurDb], furDyn: [furDyn, setFurDyn], furKinds: [furKinds, setFurKinds],
     binOn: [binOn, setBinOn], binAround: [binAround, setBinAround], cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop], cycRev: [cycRev, setCycRev], cycObj: [cycObj, setCycObj], cycObjDb: [cycObjDb, setCycObjDb],
     form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
   };
@@ -3410,14 +3419,18 @@ export function ClatterView() {
             )}
           </Panel>
           <Panel title="Furnace (noise wall)" aside={<Button small active={furOn} onClick={() => setFurOn(!furOn)}>{furOn ? 'on' : 'off'}</Button>}>
-            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Everything Clatter plays, the reverb included, goes together through one chain: distortion, a sweeping resonant filter, a second distortion, and feedback. The sounds change each other and the wall keeps moving. Amount is how much of it you hear next to the clean sound. Watch your ears: it gets loud.</span>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Everything Clatter plays, the reverb included, goes together through the burners below. One to three of them sound at a time and they take over from each other, so the texture keeps changing. Nothing is rounded off, and what they do depends on how loud the sound is. Amount is how much of it you hear next to the clean sound. Watch your ears: it gets loud.</span>
             {furOn && (
               <>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {BURNERS.map(([id, tip]) => <Button key={id} small active={furKinds[id] !== false} title={tip} onClick={() => setFurKinds({ ...furKinds, [id]: furKinds[id] === false })}>{id}</Button>)}
+                </div>
                 <Slider label="Amount" value={furAmt} min={0} max={100} step={1} format={(v) => (v === 0 ? 'clean only' : v === 100 ? 'furnace only' : `${v}%`)} onChange={setFurAmt} />
                 <Slider label="Drive" value={furDrive} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setFurDrive} />
                 <Slider label="Feedback" value={furFb} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none' : v >= 60 ? `${v}% · howls by itself` : `${v}%`)} onChange={setFurFb} />
-                <Slider label="Motion (how fast the filters and the feedback wander)" value={furMotion} min={0} max={100} step={1} format={(v) => (v === 0 ? 'still' : `${v}%`)} onChange={setFurMotion} />
+                <Slider label="Motion (how fast the burners change and take over from each other)" value={furMotion} min={0} max={100} step={1} format={(v) => (v === 0 ? 'still' : `${v}%`)} onChange={setFurMotion} />
                 <Slider label="Cuts (sudden silences and jumps)" value={furCuts} min={0} max={100} step={1} format={(v) => (v === 0 ? 'none' : `${v}%`)} onChange={setFurCuts} />
+                <Slider label="Follows the sounds" value={furDyn} min={0} max={100} step={1} format={(v) => (v === 0 ? 'a constant wall' : v === 100 ? 'silent when they are' : `${v}%`)} onChange={setFurDyn} />
                 <Slider label="Level of the furnace" value={furDb} min={-24} max={6} step={1} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={setFurDb} />
               </>
             )}
