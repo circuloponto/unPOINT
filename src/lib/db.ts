@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { SessionData, Sound } from './types';
+import { diskClear, diskDel, diskPut, restoreFromDisk } from './disk';
 
 interface UnpointDB extends DBSchema {
   session: { key: string; value: SessionData };
@@ -31,7 +32,34 @@ type LibWrite = (kind: 'meta' | 'audio' | 'orig' | 'delete', id: string) => void
 let libWrite: LibWrite = () => {};
 export function onLibraryWrite(fn: LibWrite) { libWrite = fn; }
 
-function db() {
+/** every write is followed by the disk copy (lib/disk.ts): the same database, with put, delete and clear reporting what they did */
+let mirrored: { of: IDBPDatabase<UnpointDB>; as: IDBPDatabase<UnpointDB> } | null = null;
+function follow(d: IDBPDatabase<UnpointDB>): IDBPDatabase<UnpointDB> {
+  if (mirrored?.of === d) return mirrored.as;
+  type Loose = { put(s: string, v: unknown, k?: string): Promise<IDBValidKey>; delete(s: string, k: string): Promise<void>; clear(s: string): Promise<void> };
+  const t = d as unknown as Loose;
+  const as = new Proxy(d, {
+    get(target, p) {
+      if (p === 'put') return async (s: string, v: unknown, k?: string) => { const r = await t.put(s, v, k); diskPut(s, String(k ?? r)); return r; };
+      if (p === 'delete') return async (s: string, k: string) => { await t.delete(s, k); diskDel(s, String(k)); };
+      if (p === 'clear') return async (s: string) => { await t.clear(s); diskClear(s); };
+      const x = Reflect.get(target, p) as unknown;
+      return typeof x === 'function' ? (x as (...a: unknown[]) => unknown).bind(target) : x;
+    },
+  });
+  mirrored = { of: d, as };
+  return as;
+}
+
+/** nothing is read or written before the disk copy has brought back what the browser lacks */
+let gate: Promise<void> | null = null;
+async function db() {
+  if (!gate) gate = restoreFromDisk(() => openRaw() as unknown as Promise<IDBPDatabase<unknown>>).catch(() => { /* the app works without the disk copy */ });
+  await gate;
+  return follow(await openRaw());
+}
+
+function openRaw() {
   if (!dbp) {
     dbp = openDB<UnpointDB>('unpoint', 4, {
       upgrade(d, old) {

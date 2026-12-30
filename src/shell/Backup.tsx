@@ -3,14 +3,22 @@ import { useState } from 'react';
 import { Button } from '../components/ui';
 import { chooseFolder, reconnect, restoreMissing, sync, useBackup } from '../lib/backup';
 import { useApp } from '../state/store';
+import { useDisk } from '../lib/disk';
 
 export function BackupSection() {
   const b = useBackup();
+  const disk = useDisk();
   const n = useApp((s) => s.sounds.length);
   const [note, setNote] = useState('');
   const restore = async () => { const k = await restoreMissing(); setNote(`${k} sound${k === 1 ? '' : 's'} brought back`); };
   return (
     <>
+      <span className="label">Disk copy</span>
+      <span style={{ fontSize: 12, color: disk.error ? 'var(--danger, #ff6b6b)' : 'var(--fg-dim)', lineHeight: 1.5 }}>
+        {disk.on
+          ? `On: everything (sounds, Clatter scenes and sessions, presets, the sound map) is also kept in ${disk.root} and comes back from there by itself if the browser clears its storage.${disk.waiting ? ` ${disk.waiting} still to write.` : ''}${disk.note ? ` ${disk.note}.` : ''}${disk.error ? ` ${disk.error}.` : ''}`
+          : 'Off: the app was not started with its own server (npm run dev), so there is no copy on the disk.'}
+      </span>
       <span className="label">Backup folder</span>
       {b.status === 'unsupported' ? (
         <span style={{ fontSize: 12, color: 'var(--fg-dim)' }}>This browser cannot write to a folder. Use Chrome or Edge for the backup folder, or save a session file below.</span>
