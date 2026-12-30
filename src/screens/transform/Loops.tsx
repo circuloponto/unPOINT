@@ -575,6 +575,7 @@ export function LoopsView() {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
       if (e.key === 'Escape') stopRef.current();
+      if (e.code === 'Space' && !e.repeat && t?.tagName !== 'BUTTON') { e.preventDefault(); stopRef.current(); return; }
       // the caught sample, played from the keyboard: A W S E D F T G Y H U J K, Z and X change the octave
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.code === 'KeyZ') { octave.current = Math.max(-2, octave.current - 1); return; }

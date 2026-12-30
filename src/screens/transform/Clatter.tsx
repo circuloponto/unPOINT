@@ -2554,7 +2554,15 @@ export function ClatterView() {
   stopRef.current = stopAll;
   useEffect(() => () => { stopRef.current(); }, []);
   useEffect(() => {
-    const kd = (e: KeyboardEvent) => { if (e.key === 'Escape') stopRef.current(); };
+    const kd = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { stopRef.current(); return; }
+      // the spacebar stops too, also in a silent moment between sounds (while something sounds, the app's own handler has already stopped it)
+      const t = e.target as HTMLElement | null;
+      if (e.code !== 'Space' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (t && t.tagName && (/^(TEXTAREA|SELECT|BUTTON)$/.test(t.tagName) || (t.tagName === 'INPUT' && (t as HTMLInputElement).type !== 'range'))) return;
+      e.preventDefault();
+      stopRef.current();
+    };
     window.addEventListener('keydown', kd);
     return () => window.removeEventListener('keydown', kd);
   }, []);

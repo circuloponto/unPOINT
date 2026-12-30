@@ -65,6 +65,36 @@ export function App() {
     return startAutosave();
   }, [hydrate]);
 
+  // the spacebar always stops whatever is sounding, on every screen and whatever has the focus (except while typing in a text field).
+  // When nothing sounds the key goes on to the screen, where it may start something.
+  useEffect(() => {
+    let swallowUp = false;
+    const typing = (t: HTMLElement | null) => {
+      if (!t || !t.tagName) return false;
+      if (t.tagName === 'TEXTAREA' || t.isContentEditable) return true;
+      return t.tagName === 'INPUT' && !/^(range|checkbox|radio|button|submit|color|file)$/.test((t as HTMLInputElement).type);
+    };
+    const kd = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || !e.isTrusted || e.metaKey || e.ctrlKey || e.altKey || typing(e.target as HTMLElement | null)) return;
+      if (!(engine.isPlaying() || engine.peakDb() > -70)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      swallowUp = true; // or a focused button would be pressed when the key comes up
+      if (e.repeat) return;
+      engine.pause();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape' })); // every instrument stops on Escape
+    };
+    const ku = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || !swallowUp) return;
+      swallowUp = false;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener('keydown', kd, true);
+    window.addEventListener('keyup', ku, true);
+    return () => { window.removeEventListener('keydown', kd, true); window.removeEventListener('keyup', ku, true); };
+  }, []);
+
   // warmth is stored now; audio modules read it from the engine from phase 3 on
   useEffect(() => {
     void warmth;
