@@ -60,7 +60,7 @@ const AUTOSAVE = '(autosave)';
 import { ScreenFrame } from '../ScreenFrame';
 import { ENG0, Rack, SYN_KINDS, cleanEng, renderSynth } from './clatterEngines';
 import type { EngSpec } from './clatterEngines';
-import { EnginePanels } from './ClatterEngines';
+import { EnginePanels } from './EnginePanels';
 import { DUR_REGIONS, continuityName, continuityText, drawSpanMs, fadeOfRelease, meanSpanMs } from './clatterTime';
 
 /** every random choice in Clatter goes through R. Live it is Math.random; a capture swaps in a seeded generator for the
