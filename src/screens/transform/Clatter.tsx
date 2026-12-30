@@ -1624,13 +1624,13 @@ export function ClatterView() {
   const [cycDop, setCycDop] = useState(30);
   const [cycRev, setCycRev] = useState(30);
   const [cycObj, setCycObj] = useState(0);
-  const [cycObjDb, setCycObjDb] = useState(-6);
+  const [cycObjDb, setCycObjDb] = useState(0);
   const cyc = useRef({ on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack, str: cycStr, dop: cycDop, rev: cycRev, obj: cycObj, objDb: cycObjDb });
   cyc.current = { on: cycOn, how: cycHow, glide: cycGlide, far: cycFar, back: cycBack, str: cycStr, dop: cycDop, rev: cycRev, obj: cycObj, objDb: cycObjDb };
   /** a generated sound that travels from the back to the front along with the voice that steps forward, and arrives with it */
   const transit = (ctx: AudioContext, now: number, panAt: number) => {
     const c = cyc.current;
-    if (voices.current >= L.current.maxVoices) return;
+    if (voices.current >= L.current.maxVoices + 2) return; // the object may go a little over the voice limit, or a full texture would never get one
     const all = useCaptures.getState().captures;
     const pool = all.some((x) => x.kept) ? all.filter((x) => x.kept) : all;
     if (!pool.length) return;
@@ -1638,16 +1638,17 @@ export function ClatterView() {
     const k = c.str / 100;
     const far = c.far / 100;
     const G = Math.max(0.12, c.glide * (1 - 0.6 * k));
-    // a long object is faded to fit the move; a short one is placed so it ends on the arrival
-    const len = Math.min(buf.duration, G * 1.25);
-    const t0 = now + Math.max(0, G - len);
+    // the object comes forward during the move and goes on sounding at the front after the arrival;
+    // a short one is placed so that most of it sounds at the front
+    const len = Math.min(buf.duration, G + 1.5);
+    const t0 = now + Math.max(0, Math.min(G - 0.05, G - len * 0.35));
     const arrive = Math.max(t0 + 0.05, now + G);
     const src = ctx.createBufferSource();
     src.buffer = buf;
     const env = ctx.createGain();
     const lvl = Math.pow(10, c.objDb / 20);
     const fIn = Math.min(0.01, len / 4);
-    const fOut = Math.max(0.02, len * 0.3);
+    const fOut = Math.max(0.02, Math.min(0.5, len * 0.3));
     env.gain.value = 0;
     env.gain.setValueAtTime(0, t0);
     env.gain.linearRampToValueAtTime(lvl, t0 + fIn);
@@ -1689,6 +1690,7 @@ export function ClatterView() {
       window.setTimeout(() => { for (const n of [src, env, lp, near, pan, send]) n.disconnect(); }, 200);
     };
     src.start(t0, 0, len);
+    setLast(`depth cycle · a sound object came forward (${len.toFixed(2)} s)`);
   };
   /** gives every sounding voice its place again. turn: the farthest comes to the front and the others go one step back (or the other way round);
    *  without it the places are only spread again, which is what a new sound at the front needs to push the others back */
@@ -2395,7 +2397,12 @@ export function ClatterView() {
     if (l.mode === 'metastable' && !lo) hearAt(ctx, t0);
     // a new sound enters at the front (just in front of the others); with "each new sound" it pushes them one step back
     act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, ring: v.ring, place: -1, panAt: v.panAt }];
-    if (cyc.current.on && cyc.current.how === 'sound') cycle(t0, false);
+    if (cyc.current.on && cyc.current.how === 'sound') {
+      cycle(t0, false);
+      // here the new sound is the one that takes the front, so the object travels with it
+      const c = cyc.current;
+      if (c.obj > 0 && act.current.length > 1 && Math.random() * 100 < c.obj) transit(ctx, t0, v.panAt ? v.panAt(t0) : 0);
+    }
     if (recStart.current !== null) events.current.push({ t: Math.max(0, t0 - recStart.current), plan, sec: formSec.current });
     voices.current++;
     live.current.add(v.src);
