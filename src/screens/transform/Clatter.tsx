@@ -3004,6 +3004,16 @@ export function ClatterView() {
     { const [a, b] = pair(() => lin(0, 100, 1)); setRevMin(a); setRevMax(b); }
     { const [lc, hc] = [log(20, 800, 5), log(1000, 20000, 100)];
       setRev({ time: log(0.3, 12, 0.1), pre: lin(0, 200, 1), damp: lin(0, 100, 1), bass: lin(0.3, 1.8, 0.05), early: lin(0, 100, 1), spread: lin(0, 100, 1), lowCut: lc, highCut: hc, lowShelf: lin(-12, 12, 0.5), midF: log(200, 6000, 10), midG: lin(-12, 12, 0.5), highShelf: lin(-18, 9, 0.5) }); }
+    // the modules that are switched on get new values too; none is switched on or off here, and their own levels stay
+    if (gridOn) {
+      const n = lin(4, 16, 1);
+      setGridSteps(n); setGridHits(lin(1, n, 1)); setGridRot(lin(0, n - 1, 1)); setGridMs(log(60, 400, 5));
+      if (grid2) { const n2 = lin(4, 16, 1); setGridSteps2(n2); setGridHits2(lin(1, n2, 1)); setGridRot2(lin(0, n2 - 1, 1)); }
+      setGridSnap(lin(0, 100, 1)); setGridAccent(lin(0, 60, 1)); setGridGate(Math.round(70 * M() * M())); setGridSmooth(lin(0, 100, 1));
+    }
+    if (furOn) { setFurDrive(lin(10, 100, 1)); setFurFb(lin(0, 65, 1)); setFurMotion(lin(0, 100, 1)); setFurCuts(Math.round(60 * M() * M())); setFurDyn(lin(0, 100, 1)); setFurKinds((k) => some(k, 0.6)); }
+    if (cycOn) { setCycHow(coin() ? 'clock' : 'sound'); setCycSecs(log(0.5, 8, 0.1)); setCycGlide(log(0.1, 3, 0.05)); setCycFar(lin(30, 100, 1)); setCycBack(coin(0.3)); setCycStr(lin(0, 100, 1)); setCycDop(lin(0, 100, 1)); setCycRev(lin(0, 100, 1)); }
+    if (binOn) setBinAround(lin(0, 100, 1));
     patchScene({ preset: '' });
     setMsg({ text: 'every setting drawn at random (output level, voices and loudness target kept) · "↶ undo random" brings the last ones back' });
   };
@@ -3292,7 +3302,7 @@ export function ClatterView() {
               <option value="">{presets.length ? 'Load a preset…' : 'no presets yet'}</option>
               {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
             </select>
-            <Button onClick={randomizeAll} title="draws every setting at random within its range (output level, voices and loudness target stay)">⚄ Random settings</Button>
+            <Button onClick={randomizeAll} title="draws every setting at random within its range (output level, voices and loudness target stay). Grid, Furnace, Depth cycle and Binaural are only drawn when they are on; nothing switches them on or off">⚄ Random settings</Button>
             <Button small disabled={!beforeRandom.current} onClick={undoRandom} title="the settings from before the last random draw">↶ undo random</Button>
             {mode === 'metastable' && <Button onClick={() => void keepThat()} title="saves the last 20 s heard to the library, with the tips in it; playing goes on">✚ Keep that</Button>}
             <Button active={recording} onClick={toggleRec}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>
