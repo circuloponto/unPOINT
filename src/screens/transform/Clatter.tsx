@@ -3287,6 +3287,8 @@ export function ClatterView() {
       subtitle="BEAST · random multi-sample gesture generator"
       main={
         <>
+          {/* from the play buttons to the session row: stays at the top while the settings below scroll */}
+          <div style={{ position: 'sticky', top: 0, zIndex: 5, background: 'var(--bg)', margin: '-8px -24px 0', padding: '8px 24px 10px', borderBottom: '1px solid var(--line-strong)', display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <Button onClick={() => setView('chain')}>← Chain</Button>
             <Button active={running} onClick={() => setRunning(!running)}>{running ? '❚❚ Pause triggering' : '▶ Start clattering'}</Button>
@@ -3357,6 +3359,7 @@ export function ClatterView() {
               <Button small disabled={!sessions.includes(sessName.trim())} onClick={() => void deleteSession(sessName.trim())}>delete</Button>
               <span style={{ color: 'var(--fg-dim)' }}>kept in this browser. Library sounds are kept by reference; sounds loaded from a folder are copied into the browser's storage.</span>
             </div>
+          </div>
           </div>
           {loading && <div style={{ fontSize: 13 }}>{loading}</div>}
           {msg && <div style={{ color: msg.error ? 'var(--danger)' : 'var(--accent)', fontSize: 13 }}>{msg.text}</div>}
