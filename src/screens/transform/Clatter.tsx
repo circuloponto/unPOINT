@@ -58,6 +58,8 @@ import { restoreCaptures } from '../../lib/soundmap/persist';
 
 const AUTOSAVE = '(autosave)';
 import { ScreenFrame } from '../ScreenFrame';
+import { ENDINGS, analysePhases, buildObject, pathFrom, placeText, withEdit } from './soundObjects';
+import type { Ending, Motion } from './soundObjects';
 import { ENG0, Rack, SYN_KINDS, cleanEng, renderSynth } from './clatterEngines';
 import type { EngSpec } from './clatterEngines';
 import { EnginePanels } from './EnginePanels';
@@ -884,6 +886,8 @@ export interface Plan {
   mods: string[];
   /** Metastable: the tip that fired this sound, as "grit up" */
   tip?: string;
+  /** a sound object: how it took over from the one before, and how long its ending phase is (seconds of playing time) */
+  obj?: { how: string; endSecs: number };
   /** Metastable: the playback speed wanders along the sound (cents, spread over its length) */
   wander?: Float32Array;
 }
@@ -1792,7 +1796,7 @@ export function ClatterView() {
   const [intrPct, setIntrPct] = useState(0);
   const [intrCut, setIntrCut] = useState(100);
   const [intrBack, setIntrBack] = useState(true);
-  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number; born?: number; ring?: Ring | null; place?: number; panAt?: (t: number) => number }[]>([]);
+  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number; born?: number; endingAt?: number; ring?: Ring | null; place?: number; panAt?: (t: number) => number }[]>([]);
   /* depth cycle: the sounding voices take turns from front to back */
   const [cycOn, setCycOn] = useState(false);
   const [cycHow, setCycHow] = useState<'clock' | 'sound'>('clock');
@@ -1924,6 +1928,22 @@ export function ClatterView() {
   const [durDev, setDurDev] = useState(20);
   const [durSpread, setDurSpread] = useState(100);
   const [durBias, setDurBias] = useState(0);
+  /* sound objects: a trigger is the entrance of a whole object (attack, continuation, ending) that takes over place, direction, register and energy
+     from the one before; runs of continuation are broken on purpose by a deviation, a return, a contrast or a reset. Off = isolated triggers, as before */
+  const [objOn, setObjOn] = useState(false);
+  const [objRate, setObjRate] = useState(12);
+  const [objPol, setObjPol] = useState<'overlap' | 'wait' | 'interrupt'>('overlap');
+  const [objLife, setObjLife] = useState(true);
+  const [objEnd, setObjEnd] = useState<Ending | 'any'>('natural');
+  const [objRun, setObjRun] = useState(4);
+  const [objW, setObjW] = useState({ deviate: 40, ret: 25, contrast: 25, reset: 10 });
+  const [objInh, setObjInh] = useState({ pos: true, dir: true, dist: true, reg: true, energy: true });
+  const [objMove, setObjMove] = useState(40);
+  const [objEdits, setObjEdits] = useState<Record<string, [number, number]>>({});
+  const [objLog, setObjLog] = useState<string[]>([]);
+  const [objPick, setObjPick] = useState('');
+  const objS = useRef({ on: objOn, pol: objPol, life: objLife, end: objEnd, run: objRun, w: objW, inh: objInh, move: objMove, edits: objEdits });
+  objS.current = { on: objOn, pol: objPol, life: objLife, end: objEnd, run: objRun, w: objW, inh: objInh, move: objMove, edits: objEdits };
   /** continuity: what happens to the sounds already playing when a new one enters; off = as before (sounds play out, a new one is dropped at the voice limit) */
   const [contOn, setContOn] = useState(false);
   const [cont, setCont] = useState(50);
@@ -2150,7 +2170,8 @@ export function ClatterView() {
   const formSec = useRef('');
   const [form, setForm] = useState<FormSpec>(defaultSpec);
   const rateRef = useRef(rate);
-  rateRef.current = rate;
+  // with sound objects on, the rate is the entrance rate, in objects per minute
+  rateRef.current = objOn ? objRate / 60 : rate;
   const baseNow = { modChance, modMax, modWild, modSecs, modTabs, modOff, tameOn, tameChance, tameMin, tameMax, fxOn, fxChance, fxMax, slice, sliceMin, sliceMax, mode, intrPct, intrCut, intrBack, noisePct, noiseAmt, noiseOn, noiseDb, noiseMix, noiseLo, noiseHi, noiseSpeed, balance, journeyFx, journeyLink, tremDepth, dopSt, distAmt, depthOn, depth, depthDb, depthRev, depthFx, vary, ident, recur, recProb, recMin, recMax, recDepth, recPending, wEcho, wMut, wRel, famOnly, bandOn, bandF, bandW, fadeOn, fadeMin, fadeMax, norm, target, binOn, binAround, banks: playBanks, mix, pitch, pitchOn, trajOn, width, revMin, revMax, rev, maxVoices, formLvl: 1, formJourney: 0, outDb, cqOn, cqAmt, cqMax, cqTilt, tension, coupling, germ, slowOn, slowChance, readSpeed, handPts, crossSpeed, maxWait, dropPct, speedWander, weather, together, weatherSeed, kinship, squashOn, squash, plain, durOn, durFrag, durGest, durDev, durSpread, durBias, contOn, cont };
   /** the axes in force: the form's, plus in Metastable mode the network's four values on density, register, grain and processing */
   const axesNow = (): Axes | null => {
@@ -2503,6 +2524,132 @@ export function ClatterView() {
     hearTimers.current.add(id);
   };
 
+  /* sound objects: the memory of the passage, the decision how the next object takes over, and the shaping of its plan */
+  type ObjSt = Motion & { semis: number; level: number; semDir: number; lvlDir: number; fam: string };
+  type ObjNext = { how: string; why: string; path?: Motion; arrive?: { x: number; u: number }; semis?: number; level?: number; item?: Item; semDir?: number; lvlDir?: number };
+  const om = useRef<{ n: number; run: number; runLen: number; st: ObjSt | null; home: { x: number; u: number; semis: number } | null; waiting: boolean }>({ n: 0, run: 0, runLen: 4, st: null, home: null, waiting: false });
+  /** decides how the next object relates to the last: a run of continuations, then a break drawn from the four other handoffs by their weights */
+  const objNext = (l: typeof L.current): ObjNext => {
+    const o = objS.current;
+    const m = om.current;
+    const st = m.st;
+    m.n++;
+    if (!st) return { how: 'reset', why: 'the first object sets the situation' };
+    let how = 'continue';
+    if (m.run >= m.runLen) {
+      const opts: [string, number][] = [['deviate', o.w.deviate], ['return', o.w.ret], ['contrast', o.w.contrast], ['reset', o.w.reset]];
+      const sum = opts.reduce((a, b) => a + Math.max(0, b[1]), 0);
+      if (sum > 0) {
+        let r = Math.random() * sum;
+        how = opts[opts.length - 1][0];
+        for (const [k, w] of opts) { if (r < Math.max(0, w)) { how = k; break; } r -= Math.max(0, w); }
+      }
+      m.run = 0;
+      m.runLen = Math.max(1, Math.round(o.run * (0.5 + Math.random())));
+    } else m.run++;
+    if (how === 'reset') return { how, why: 'a deliberate break: a new place and register' };
+    const speed = (o.move / 100) * 0.6;
+    const ang = Math.random() * Math.PI * 2;
+    const f: Motion = { x: Math.random() * 2 - 1, u: Math.random(), dx: Math.cos(ang) * speed, du: Math.sin(ang) * speed * 0.5 };
+    const path: Motion = { x: o.inh.pos ? st.x : f.x, u: o.inh.dist ? st.u : f.u, dx: o.inh.dir ? st.dx : f.dx, du: o.inh.dir && o.inh.dist ? st.du : f.du };
+    // an object that stood still hands over no movement: the next one sets off by itself
+    if (Math.hypot(path.dx, path.du) < speed * 0.2) { path.dx = f.dx; path.du = f.du; }
+    let semDir = st.semDir, lvlDir = st.lvlDir;
+    let semis = st.semis + semDir * (0.5 + Math.random() * 1.5);
+    if (Math.abs(semis) > l.pitch) { semis = Math.sign(semis) * l.pitch; semDir = -semDir; }
+    let level = st.level + lvlDir * 0.05;
+    if (level > 1.1 || level < 0.45) { level = Math.max(0.45, Math.min(1.1, level)); lvlDir = -lvlDir; }
+    let why = `carries on (${m.run} of ${m.runLen}): same place and direction, register ${semDir > 0 ? 'rising' : 'falling'}`;
+    let arrive: { x: number; u: number } | undefined;
+    let item: Item | undefined;
+    if (how === 'deviate') { path.dx = f.dx; path.du = f.du; why = 'deviates: same place, a new direction'; }
+    else if (how === 'return') {
+      const h = m.home ?? { x: 0, u: 0.3, semis: 0 };
+      arrive = { x: h.x, u: h.u };
+      semis = h.semis;
+      why = `returns to where this run began (${placeText({ x: h.x, u: h.u, dx: 0, du: 0 })})`;
+    } else if (how === 'contrast') {
+      const pool = [...l.banks.P, ...l.banks.Q].filter((i) => (!l.famOnly || i.familyId === l.famOnly) && (i.gain ?? 0) > -40);
+      const other = pool.filter((i) => (i.familyId ?? i.sourceId) !== st.fam);
+      if (other.length) item = other[Math.floor(Math.random() * other.length)];
+      semis = Math.abs(st.semis) < 2 ? (Math.random() < 0.5 ? -1 : 1) * l.pitch * 0.8 : -st.semis;
+      semDir = -semDir;
+      level = st.level < 0.78 ? 1.05 : 0.5;
+      lvlDir = -lvlDir;
+      why = 'contrasts: the path goes on, the sound, register and energy change';
+    }
+    return { how, why, path, arrive, item, semDir, lvlDir, ...(o.inh.reg && l.pitchOn ? { semis } : {}), ...(o.inh.energy ? { level } : {}) };
+  };
+  /** gives the plan the object's path and energy, builds its three phases into one sound (life), and remembers the state it leaves behind */
+  const objShape = (plan: Plan, nx: ObjNext, l: typeof L.current, life: boolean): Plan => {
+    const o = objS.current;
+    const m = om.current;
+    let p = plan;
+    const wd = l.width / 100;
+    let end: Motion;
+    let start: Motion;
+    if (nx.path) {
+      let mo = nx.path;
+      if (nx.arrive) mo = { ...mo, dx: (nx.arrive.x - mo.x) / Math.max(0.05, p.dur), du: (nx.arrive.u - mo.u) / Math.max(0.05, p.dur) };
+      const pt = pathFrom(mo, p.dur);
+      p = { ...p, kind: 'walk', curve: pt.x.map((v) => v * wd), dist: pt.u, trem: undefined };
+      end = pt.end;
+      start = mo;
+    } else {
+      // a reset keeps the path that was drawn for it; where and how it ends is read from that path
+      const c = p.curve, u = p.dist;
+      const n = c.length;
+      const k = Math.max(1, Math.floor(n / 8));
+      const secs = (Math.max(0.05, p.dur) * k) / (n - 1);
+      end = { x: wd > 0 ? c[n - 1] / wd : 0, u: u ? u[n - 1] : 0.3, dx: wd > 0 ? (c[n - 1] - c[n - 1 - k]) / wd / secs : 0, du: u ? (u[n - 1] - u[n - 1 - k]) / secs : 0 };
+      start = { x: wd > 0 ? c[0] / wd : 0, u: u ? u[0] : 0.3, dx: 0, du: 0 };
+    }
+    if (nx.level !== undefined) p = { ...p, level: p.level * nx.level };
+    let endSecs = p.dur * 0.25;
+    if (life && o.life && p.sliced && p.span < p.item.buf.duration - 0.02) {
+      // instead of a random slice: the sound's attack, a stretch of its continuation and its ending, as long as the slice would have been
+      const ending = o.end === 'any' ? ENDINGS[Math.floor(Math.random() * ENDINGS.length)][0] : o.end;
+      const b = buildObject(p.item.buf, withEdit(analysePhases(p.item.buf), o.edits[keyOf(p.item)]), p.span, ending);
+      const buf = new AudioBuffer({ length: b.chans[0].length, numberOfChannels: b.chans.length, sampleRate: p.item.buf.sampleRate });
+      b.chans.forEach((c, i) => buf.copyToChannel(c, i));
+      p = { ...p, item: { ...p.item, buf, sourceId: `${p.item.sourceId}#obj${m.n}`, cut: undefined, whole: undefined }, off: 0, span: buf.duration, dur: buf.duration / p.rate, sliced: false, fadeIn: 0.002, fadeOut: 0.004 };
+      endSecs = b.endSecs / p.rate;
+    }
+    p = { ...p, obj: { how: nx.how, endSecs } };
+    const fam = plan.item.familyId ?? plan.item.sourceId;
+    m.st = { ...end, semis: p.semis, level: nx.level ?? 0.85, semDir: nx.semDir ?? (Math.random() < 0.5 ? -1 : 1), lvlDir: nx.lvlDir ?? (Math.random() < 0.5 ? -1 : 1), fam };
+    if (nx.how !== 'continue' && nx.how !== 'return') m.home = { x: start.x, u: start.u, semis: p.semis };
+    const line = `#${m.n} ${nx.why} · ${placeText(start)} → ${placeText(end)} · ${p.semis >= 0 ? '+' : ''}${p.semis.toFixed(1)} st · ${plan.item.name}`;
+    setObjLog((old) => [line, ...old].slice(0, 6));
+    return p;
+  };
+  /** plays one phase of the chosen bank sound, or a whole object made from it, so the proposed boundaries can be heard */
+  const audition = async (part: 'attack' | 'continuation' | 'ending' | 'object') => {
+    const it = [...playBanks.P, ...playBanks.Q].find((i) => keyOf(i) === objPick);
+    if (!it) return;
+    const ctx = await engine.ensure();
+    const ph = withEdit(analysePhases(it.buf), objEdits[objPick]);
+    let buf = it.buf;
+    let off = ph.a0, d = ph.a1 - ph.a0;
+    if (part === 'continuation') { off = ph.a1; d = ph.e0 - ph.a1; }
+    else if (part === 'ending') { off = ph.e0; d = ph.e1 - ph.e0; }
+    else if (part === 'object') {
+      const b = buildObject(it.buf, ph, Math.min(it.buf.duration, Math.max(0.05, (sliceMin + sliceMax) / 2000)), objEnd === 'any' ? 'natural' : objEnd);
+      buf = new AudioBuffer({ length: b.chans[0].length, numberOfChannels: b.chans.length, sampleRate: it.buf.sampleRate });
+      b.chans.forEach((c, i) => buf.copyToChannel(c, i));
+      off = 0;
+      d = buf.duration;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const g = ctx.createGain();
+    g.gain.value = itemGain(it) * 0.9;
+    src.connect(g).connect(getBand(ctx).input);
+    live.current.add(src);
+    src.onended = () => { live.current.delete(src); g.disconnect(); };
+    src.start(ctx.currentTime + 0.01, off, Math.max(0.01, d));
+  };
+
   /* sources and engines beside the banks: synthetic sounds, a feedback network, a drone, reaction and build-up, live input */
   const [eng, setEng] = useState<EngSpec>(ENG0);
   const engS = useRef(eng);
@@ -2739,6 +2886,20 @@ export function ClatterView() {
   /** lo: the settings of a scene that sounds apart from the one shown (no memory, no slow reading, no network there) */
   const trigger = async (y = R(), sc?: Score, forced?: Plan, tip?: string, lo?: typeof L.current) => {
     const l = lo ?? L.current;
+    // sound objects, policy "wait": a new object does not enter before the ones sounding have reached their ending; it enters right then
+    const asObj = objS.current.on && !forced && !sc && !lo;
+    if (asObj && objS.current.pol === 'wait' && act.current.length) {
+      const now = act.current[0].duck.context.currentTime;
+      const till = Math.max(...act.current.map((a) => a.endingAt ?? 0));
+      if (till > now + 0.02) {
+        if (!om.current.waiting) {
+          om.current.waiting = true;
+          jTimers.current.push(window.setTimeout(() => { om.current.waiting = false; void trigRef.current(); }, (till - now) * 1000 + 15));
+        }
+        return;
+      }
+    }
+    let nx: ObjNext | null = null;
     if (voices.current >= l.maxVoices) {
       // continuity: at the voice limit the oldest sound gives way (40 ms fade) instead of the new one being dropped
       const at = act.current.length ? act.current[0].duck.context.currentTime + 0.004 : 0;
@@ -2805,13 +2966,16 @@ export function ClatterView() {
     if (!forced && !plan && !sc && engS.current.syn.on && Math.random() * 100 < engS.current.syn.pct) {
       const sp = synthPlan(await engine.ensure(), l, y);
       if (sp === 'rest') return;
-      if (sp) { plan = sp; isSyn = true; }
+      if (sp) { if (asObj) { nx = objNext(l); plan = objShape(sp, nx, l, false); } else plan = sp; isSyn = true; }
     }
     if (forced) plan = forced;
     else if (!plan) {
       fav = !sc && !l.plain ? pickLiked() : null;
-      plan = draw(y, fav ? { fx: fav.fx.map((f) => ({ ...f, p: [...f.p] })) } : sc && sc.steer && l.pitchOn ? { semis: (sc.z / 1.5) * l.pitch } : undefined);
+      if (asObj) nx = objNext(l);
+      const o0 = fav ? { fx: fav.fx.map((f) => ({ ...f, p: [...f.p] })) } : sc && sc.steer && l.pitchOn ? { semis: (sc.z / 1.5) * l.pitch } : undefined;
+      plan = draw(y, nx ? { ...(o0 ?? {}), ...(nx.semis !== undefined ? { semis: nx.semis } : {}), ...(nx.item ? { item: nx.item } : {}) } : o0);
       if (plan && fav) plan = withChain(plan, fav);
+      if (plan && nx) plan = objShape(plan, nx, l, true);
     }
     if (!plan) return;
     // transposition off: no sound is transposed, also not an echo, a mutation or a journey's relative
@@ -2855,6 +3019,8 @@ export function ClatterView() {
       if (g.snap > 0 && nx.at !== null && nx.at - t0 < 4 && Math.random() * 100 < g.snap) { t0 = Math.max(t0, nx.at); onHit = true; }
       if (g.accent > 0) plan = { ...plan, level: plan.level * Math.pow(10, ((onHit ? 4 : -10) * (g.accent / 100)) / 20) };
     }
+    // sound objects, policy "interrupt": the entering object takes the place of the ones sounding
+    if (plan.obj && objS.current.pol === 'interrupt') for (const a of [...act.current]) letGo(a, t0, 0.12);
     if (l.contOn && !sc) {
       if (l.cont < 50) {
         // below 50 each new sound fades the ones before it out: 30 ms at 0 (replace), longer towards 50
@@ -2902,7 +3068,7 @@ export function ClatterView() {
     const v = playPlan(ctx, plan, t0, dest, conv, cyc.current.on, cyc.current.dop);
     if (l.mode === 'metastable' && !lo) hearAt(ctx, t0);
     // a new sound enters at the front (just in front of the others); with "each new sound" it pushes them one step back
-    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, born: t0, ring: v.ring, place: -1, panAt: v.panAt }];
+    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, born: t0, endingAt: plan.obj ? t0 + plan.dur - plan.obj.endSecs : undefined, ring: v.ring, place: -1, panAt: v.panAt }];
     fieldEnd.current = Math.max(fieldEnd.current, performance.now() + (t0 - ctx.currentTime + plan.dur) * 1000);
     if (cyc.current.on && cyc.current.how === 'sound') {
       cycle(t0, false);
@@ -3018,7 +3184,7 @@ export function ClatterView() {
     };
     tick();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [running, rate, loose, mode, weatherOn]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [running, rate, loose, mode, weatherOn, objOn, objRate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // depth cycle on a clock
   useEffect(() => {
@@ -3082,6 +3248,7 @@ export function ClatterView() {
     if (rack.current) { rack.current.stop(); rack.current = null; }
     if (micStream.current) { micStream.current.getTracks().forEach((t) => t.stop()); micStream.current = null; setMicOn(false); }
     charge.current = 0;
+    om.current = { n: 0, run: 0, runLen: 4, st: null, home: null, waiting: false };
     if (body.current) { window.clearInterval(body.current.timer); body.current.nodes.forEach((n) => n.disconnect()); body.current = null; }
     gridT0.current = null;
     deck.release();
@@ -3338,6 +3505,8 @@ export function ClatterView() {
     fxOn: [fxOn, setFxOn], fxChance: [fxChance, setFxChance], fxMax: [fxMax, setFxMax], tameOn: [tameOn, setTameOn], tameChance: [tameChance, setTameChance], tameMin: [tameMin, setTameMin], tameMax: [tameMax, setTameMax],
     modChance: [modChance, setModChance], modMax: [modMax, setModMax], modWild: [modWild, setModWild], modSecs: [modSecs, setModSecs], modTabs: [modTabs, setModTabs], modOff: [modOff, setModOff],
     norm: [norm, setNorm], target: [target, setTarget],
+    objOn: [objOn, setObjOn], objRate: [objRate, setObjRate], objPol: [objPol, setObjPol], objLife: [objLife, setObjLife], objEnd: [objEnd, setObjEnd], objRun: [objRun, setObjRun], objMove: [objMove, setObjMove], objEdits: [objEdits, setObjEdits],
+    objW: [objW, (v: typeof objW) => setObjW((c) => ({ ...c, ...v }))], objInh: [objInh, (v: typeof objInh) => setObjInh((c) => ({ ...c, ...v }))],
     eng: [eng, (v: EngSpec) => setEng(cleanEng(v))],
     bodyOn: [bodyOn, setBodyOn], bodyPct: [bodyPct, setBodyPct], bodyDry: [bodyDry, setBodyDry], bodyKind: [bodyKind, setBodyKind], bodyHz: [bodyHz, setBodyHz], bodyN: [bodyN, setBodyN], bodyRing: [bodyRing, setBodyRing], bodyDrift: [bodyDrift, setBodyDrift], bodyTwo: [bodyTwo, setBodyTwo], bodyDb: [bodyDb, setBodyDb], bodyPres: [bodyPres, setBodyPres], bodyEp: [bodyEp, setBodyEp], bodyVary: [bodyVary, setBodyVary],
     durOn: [durOn, setDurOn], durFrag: [durFrag, setDurFrag], durGest: [durGest, setDurGest], durDev: [durDev, setDurDev], durSpread: [durSpread, setDurSpread], durBias: [durBias, setDurBias], contOn: [contOn, setContOn], cont: [cont, setCont],
@@ -3364,6 +3533,7 @@ export function ClatterView() {
     if (!('contOn' in s)) setContOn(false);
     if (!('bodyOn' in s)) setBodyOn(false);
     if (!('eng' in s)) setEng(ENG0);
+    if (!('objOn' in s)) setObjOn(false);
     const tj = s.trajOn as Record<string, boolean> | undefined;
     if (tj && typeof tj === 'object' && !('current' in tj)) setTrajOn((c) => ({ ...c, current: false }));
   };
@@ -3476,10 +3646,10 @@ export function ClatterView() {
     if (!items.length) return 'Overlap (approximate): load sounds to see it.';
     const want = slice ? meanSpanMs(durOn ? { frag: durFrag, gest: durGest, dev: durDev, spread: durSpread, bias: durBias } : null, sliceMin, sliceMax) / 1000 : Infinity;
     const len = items.reduce((m, i) => m + Math.min(want, i.buf.duration), 0) / items.length;
-    const n = rate * len;
+    const n = (objOn ? objRate / 60 : rate) * len;
     const secs = len >= 1 ? `${len.toFixed(1)} s` : `${Math.round(len * 1000)} ms`;
     const word = n < 0.8 ? 'Sparse: a sound usually ends before the next begins' : n < maxVoices * 0.7 ? `Overlapping: about ${n < 10 ? n.toFixed(1) : Math.round(n)} sounds at once` : `Dense: about ${Math.round(n)} wanted, the limit of ${maxVoices} will often be reached`;
-    return `Overlap (approximate): ${word} · ${rate}/s × about ${secs} each${pitchOn && pitch > 0 ? ` (pitch ±${pitch} st makes short files longer or shorter)` : ''}. Form, weather and continuity below 50 change it.`;
+    return `Overlap (approximate): ${word} · ${objOn ? `${objRate}/min` : `${rate}/s`} × about ${secs} each${pitchOn && pitch > 0 ? ` (pitch ±${pitch} st makes short files longer or shorter)` : ''}. Form, weather and continuity below 50 change it.`;
   })();
   const exportPresets = () => save(new Blob([JSON.stringify({ unpointClatterPresets: 1, presets }, null, 1)], { type: 'application/json' }), 'clatter-presets.json');
   const importPresets = async (f: File | undefined) => {
@@ -3874,6 +4044,61 @@ export function ClatterView() {
             <Slider label="Maximum overlapping sounds" value={maxVoices} min={1} max={64} step={1} onChange={setMaxVoices} />
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Triggers per second sets how often sounds begin. Duration (the panel "Duration · portion of each sound") sets how long each one lasts. Maximum overlapping sounds limits how many can sound at once. None of the three moves the others.</span>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5, color: 'var(--fg)' }}>{overlapNote}</span>
+          </Panel>
+          <Panel title="Sound objects · handoff and memory" aside={<Button small active={objOn} onClick={() => setObjOn(!objOn)}>{objOn ? 'on' : 'off: isolated triggers'}</Button>}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A trigger becomes the entrance of a whole object: its attack, a stretch of its continuation and its ending. Each object starts where the last one ended, in place, direction, register and energy, so several different sounds make one gesture. After a run of such continuations the passage is broken on purpose. While this is on, "Triggers per second" is not used.</span>
+            {objOn && (() => {
+              const all = [...playBanks.P, ...playBanks.Q];
+              const it = all.find((i) => keyOf(i) === objPick);
+              const ph = it ? withEdit(analysePhases(it.buf), objEdits[objPick]) : null;
+              const tick = <K extends keyof typeof objInh>(k: K, text: string) => <Button key={k} small active={objInh[k]} onClick={() => setObjInh({ ...objInh, [k]: !objInh[k] })}>{text}</Button>;
+              return (
+                <>
+                  <Slider label="Entrances per minute" value={objRate} min={1} max={240} step={1} format={(v) => (v < 60 ? `${v} per minute` : `${v} per minute (${(v / 60).toFixed(1)}/s)`)} onChange={setObjRate} />
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span className="label">A new object</span>
+                    {([['overlap', 'enters over the others'], ['wait', 'waits for the others to reach their ending'], ['interrupt', 'takes the place of the others']] as const).map(([k, text]) => <Button key={k} small active={objPol === k} onClick={() => setObjPol(k)}>{text}</Button>)}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <Button small active={objLife} onClick={() => setObjLife(!objLife)}>{objLife ? 'attack + continuation + ending' : 'random slices (no phases)'}</Button>
+                    {objLife && <span className="label">Ending</span>}
+                    {objLife && ENDINGS.map(([k, text]) => <Button key={k} small active={objEnd === k} onClick={() => setObjEnd(k)}>{text}</Button>)}
+                    {objLife && <Button small active={objEnd === 'any'} onClick={() => setObjEnd('any')}>any of them</Button>}
+                  </div>
+                  {objLife && <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The Duration panel still says how long an object is. A sound shorter than that plays whole, from its attack.</span>}
+                  <Slider label="Length of a run of continuations" value={objRun} min={0} max={12} step={1} format={(v) => (v === 0 ? 'none: every object breaks' : `about ${v} objects`)} onChange={setObjRun} />
+                  <span className="label">What breaks a run (shares)</span>
+                  <Slider label="Deviate: same place, new direction" value={objW.deviate} min={0} max={100} step={1} onChange={(v) => setObjW({ ...objW, deviate: v })} />
+                  <Slider label="Return: back to where the run began" value={objW.ret} min={0} max={100} step={1} onChange={(v) => setObjW({ ...objW, ret: v })} />
+                  <Slider label="Contrast: the path goes on, the sound changes" value={objW.contrast} min={0} max={100} step={1} onChange={(v) => setObjW({ ...objW, contrast: v })} />
+                  <Slider label="Reset: a new situation" value={objW.reset} min={0} max={100} step={1} onChange={(v) => setObjW({ ...objW, reset: v })} />
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span className="label">Handed over</span>
+                    {tick('pos', 'position')}{tick('dir', 'direction and speed')}{tick('dist', 'distance')}{tick('reg', 'register')}{tick('energy', 'energy')}
+                  </div>
+                  <Slider label="Speed of movement" value={objMove} min={0} max={100} step={1} format={(v) => (v === 0 ? 'still' : `${v}%`)} onChange={setObjMove} />
+                  {objLog.length > 0 && <div className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.6 }}>{objLog.map((t, i) => <div key={i} style={{ opacity: i === 0 ? 1 : 0.55 }}>{t}</div>)}</div>}
+                  <span className="label">Phases of a sound: hear and adjust the proposal</span>
+                  <select value={objPick} onChange={(e) => setObjPick(e.target.value)} style={{ background: '#000', color: 'var(--text)', border: '1px solid var(--line-strong)', padding: '4px 8px', maxWidth: '100%' }}>
+                    <option value="">choose a sound from the banks</option>
+                    {all.map((i) => <option key={keyOf(i)} value={keyOf(i)}>{i.name}{objEdits[keyOf(i)] ? ' · adjusted' : ''}</option>)}
+                  </select>
+                  {it && ph && (
+                    <>
+                      <Slider label="The attack ends at" value={ph.a1} min={0} max={it.buf.duration} step={0.005} format={(v) => `${v.toFixed(3)} s`} onChange={(v) => setObjEdits({ ...objEdits, [objPick]: [v, Math.max(v, ph.e0)] })} />
+                      <Slider label="The ending starts at" value={ph.e0} min={0} max={it.buf.duration} step={0.005} format={(v) => `${v.toFixed(3)} s of ${it.buf.duration.toFixed(2)} s`} onChange={(v) => setObjEdits({ ...objEdits, [objPick]: [Math.min(ph.a1, v), v] })} />
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <Button small onClick={() => void audition('attack')}>▶ attack</Button>
+                        <Button small onClick={() => void audition('continuation')}>▶ continuation</Button>
+                        <Button small onClick={() => void audition('ending')}>▶ ending</Button>
+                        <Button small onClick={() => void audition('object')}>▶ an object from it</Button>
+                        {objEdits[objPick] && <Button small onClick={() => { const e = { ...objEdits }; delete e[objPick]; setObjEdits(e); }}>back to the proposal</Button>}
+                      </div>
+                    </>
+                  )}
+                </>
+              );
+            })()}
           </Panel>
           <Panel title="Form · arcs and meta structure" aside={<span className="label">moves the settings over time</span>}>
             <FormPanel spec={form} setSpec={setForm} running={running} setRunning={setRunning} onShape={onShape} stopRef={formStop} />
