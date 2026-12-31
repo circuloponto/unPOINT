@@ -2671,8 +2671,8 @@ export function ClatterView() {
   const [linkGo, setLinkGo] = useState(0);
   const newS = useRef({ intrOnly, innOn, innPct, innOct, innMin, linkOn, linkHow, linkSecs });
   newS.current = { intrOnly, innOn, innPct, innOct, innMin, linkOn, linkHow, linkSecs };
-  /** what Clatter played lately (the last 400 sounds), so a performance kept for Learning carries its events */
-  const heardLog = useRef<{ at: number; name: string; secs: number; semis: number; path: string; layer: string; chain: string[]; processors: number; how: string }[]>([]);
+  /** what Clatter played lately (the last 200 sounds), so a performance kept for Learning carries its events */
+  const heardLog = useRef<{ at: number; name: string; secs: number; semis: number; path: string; layer: string; chain: string[]; processors: number; how: string; plan: Plan }[]>([]);
   const engS = useRef(eng);
   engS.current = eng;
   const runS = useRef(running);
@@ -3106,8 +3106,8 @@ export function ClatterView() {
       window.setTimeout(() => f.disconnect(), (end - ctx.currentTime + plan.tail) * 1000 + 600);
     }
     const layer: 'P' | 'Q' | 'apart' = lo ? 'apart' : l.banks.Q.some((i) => i === plan!.item) ? 'Q' : 'P';
-    heardLog.current.push({ at: performance.now() + (t0 - ctx.currentTime) * 1000, name: plan.item.name, secs: Number(plan.dur.toFixed(2)), semis: Number(plan.semis.toFixed(1)), path: plan.kind, layer, chain: plan.fx.map((x) => x.text), processors: plan.mods.length, how: plan.obj?.how ?? plan.relation });
-    if (heardLog.current.length > 400) heardLog.current.splice(0, heardLog.current.length - 400);
+    heardLog.current.push({ at: performance.now() + (t0 - ctx.currentTime) * 1000, name: plan.item.name, secs: Number(plan.dur.toFixed(2)), semis: Number(plan.semis.toFixed(1)), path: plan.kind, layer, chain: plan.fx.map((x) => x.text), processors: plan.mods.length, how: plan.obj?.how ?? plan.relation, plan });
+    if (heardLog.current.length > 200) heardLog.current.splice(0, heardLog.current.length - 200);
     const v = playPlan(ctx, plan, t0, out, conv, cyc.current.on, cyc.current.dop);
     if (l.mode === 'metastable' && !lo) hearAt(ctx, t0);
     // a new sound enters at the front (just in front of the others); with "each new sound" it pushes them one step back
@@ -3353,6 +3353,61 @@ export function ClatterView() {
     })();
     return () => { alive = false; if (ringL.current === r) ringL.current = null; r.stop(); };
   }, [running]);
+  /** a played sound as it is written down for Learning (without the sound itself) */
+  const evOf = (e: (typeof heardLog.current)[number], since: number) => ({ at: Number(((e.at - since) / 1000).toFixed(2)), name: e.name, secs: e.secs, semis: e.semis, path: e.path, layer: e.layer, chain: e.chain, processors: e.processors, how: e.how });
+  /** hands the sounds of the last 30 s to Learning one by one: each is rendered on its own (as the DAW export does) and becomes an excerpt that can be rated and compared */
+  const soundsToLearning = async () => {
+    const since = performance.now() - 30000;
+    let evs = heardLog.current.filter((e) => e.at >= since);
+    if (!evs.length) { setMsg({ text: 'no sound was played in the last 30 seconds', error: true }); return; }
+    const skipped = Math.max(0, evs.length - 40);
+    evs = evs.slice(-40);
+    try {
+      const ctx0 = await engine.ensure();
+      const sr = ctx0.sampleRate;
+      const revP = L.current.rev;
+      const revT = Math.min(14, revP.time * 1.15) + revP.pre / 1000;
+      const ir = reverb.current && reverb.current.sig === revSig(revP) ? reverb.current.ir : makeIr(ctx0, revP);
+      const parts: { ch: Float32Array[]; e: (typeof evs)[number] }[] = [];
+      let total = 0;
+      for (let i = 0; i < evs.length && total < 600; i++) {
+        setMsg({ text: `rendering sound ${i + 1} of ${evs.length} for Learning` });
+        const pl = evs[i].plan;
+        const wet = pl.wet > 0 || (pl.depthRev ?? 0) > 0;
+        const secs = pl.dur + pl.tail + (wet ? Math.min(revT, 4) : 0) + 0.1;
+        const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(secs * sr)), sr);
+        const bus = makeBand(oc, oc.destination, { on: L.current.bandOn, f: L.current.bandF, w: L.current.bandW }).input;
+        const cv = oc.createConvolver();
+        cv.buffer = ir;
+        cv.connect(makeRevEq(oc, revP, bus).input);
+        playPlan(oc, pl, 0, bus, cv);
+        const out = await oc.startRendering();
+        parts.push({ ch: [out.getChannelData(0), out.getChannelData(1)], e: evs[i] });
+        total += secs + 0.3;
+      }
+      // one file with the sounds one after another (0.3 s apart), and one excerpt per sound
+      const gap = Math.round(0.3 * sr);
+      const len = parts.reduce((n, x) => n + x.ch[0].length + gap, 0);
+      const all = [new Float32Array(len), new Float32Array(len)];
+      const spans: [number, number][] = [];
+      let o = 0;
+      for (const x of parts) { all[0].set(x.ch[0], o); all[1].set(x.ch[1], o); spans.push([o / sr, (o + x.ch[0].length) / sr]); o += x.ch[0].length + gap; }
+      const C = useCorpus.getState();
+      const Lr = useLearn.getState();
+      await C.load();
+      await Lr.load();
+      const w = await C.addWork(encodeWav(all, sr), { title: `Clatter sounds ${new Date().toLocaleString()}`, composer: 'Clatter (generated)', duration: len / sr, channelCount: 2, sampleRate: sr, licenceStatus: 'owned', sourceNotes: 'the sounds of a Clatter performance, each rendered on its own, kept for Learning', sourceFileName: '' });
+      const act = useLearn.getState().active;
+      const snap = JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])))) as Record<string, unknown>;
+      parts.forEach((x, i) => {
+        const seg = useCorpus.getState().addSegment(w.id, spans[i][0], spans[i][1]);
+        const what = [...(x.e.processors ? [`${x.e.processors} processor${x.e.processors > 1 ? 's' : ''}`] : []), ...x.e.chain].join(' → ');
+        useCorpus.getState().updateSegment(seg.id, { label: `${i + 1} · ${x.e.name}${what ? ` · ${what}` : ''}`.slice(0, 120) });
+        Lr.setItem(seg.id, { origin: 'generated', settings: snap, made: { generator: 'clatter-learning 3', at: Date.now(), seconds: Number((spans[i][1] - spans[i][0]).toFixed(1)), model: useLearn.getState().model?.version ?? null, seed: 'not seeded: Clatter draws from the browser\'s random numbers', events: [evOf(x.e, since)] }, ...(act ? { experimentOf: act.expId } : {}) });
+      });
+      setMsg({ text: `${parts.length} sound${parts.length === 1 ? '' : 's'} of the last 30 s are in Learning, each as its own excerpt${skipped ? ` (the ${skipped} oldest were left out: 40 at most)` : ''}` });
+    } catch (e) { setMsg({ text: `the sounds could not be rendered: ${e instanceof Error ? e.message : String(e)}`, error: true }); }
+  };
   /** hands the last 30 s heard to Learning: stored with the Corpus (never in the library), with the settings that made it */
   const toLearning = async () => {
     const take = ringL.current?.snapshot();
@@ -3366,7 +3421,7 @@ export function ClatterView() {
     const seg = useCorpus.getState().addSegment(w.id, 0, secs);
     const act = useLearn.getState().active;
     const since = performance.now() - secs * 1000;
-    const made = { generator: 'clatter-learning 3', at: Date.now(), seconds: Number(secs.toFixed(1)), model: useLearn.getState().model?.version ?? null, seed: 'not seeded: Clatter draws from the browser\'s random numbers', events: heardLog.current.filter((e) => e.at >= since).map((e) => ({ ...e, at: Number(((e.at - since) / 1000).toFixed(2)) })) };
+    const made = { generator: 'clatter-learning 3', at: Date.now(), seconds: Number(secs.toFixed(1)), model: useLearn.getState().model?.version ?? null, seed: 'not seeded: Clatter draws from the browser\'s random numbers', events: heardLog.current.filter((e) => e.at >= since).map((e) => evOf(e, since)) };
     Lr.setItem(seg.id, { origin: 'generated', made, settings: JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])))) as Record<string, unknown>, ...(act ? { experimentOf: act.expId } : {}) });
     setMsg({ text: `the last ${secs.toFixed(0)} s are in Learning${act ? ', as a result of the experiment' : ''}: rate and compare them there` });
   };
@@ -4079,6 +4134,7 @@ export function ClatterView() {
             <Button small active={randFx} onClick={() => setRandFx(!randFx)} title="the random draw also replaces the chain in the FX channel at the bottom: 1 to 3 processors from the families allowed in Random processors, with random settings. Everything Clatter plays passes that chain, so the change is large">FX channel too</Button>
             <Button small disabled={!beforeRandom.current} onClick={undoRandom} title="the settings from before the last random draw">↶ undo random</Button>
             <Button onClick={() => void toLearning()} title="hands the last 30 seconds heard to the Learning screen, with the settings that made them; they are not added to the library">✚ to Learning</Button>
+            <Button onClick={() => void soundsToLearning()} title="every sound played in the last 30 seconds (40 at most) is rendered on its own, as in the DAW export, and becomes its own excerpt in Learning, so you can say which ones you like">✚ each sound to Learning</Button>
             <Button onClick={() => setView('learn')} title="rate and compare excerpts, train the preference model, translate relationships into experiments">Learning →</Button>
             {learnPending && <Button primary onClick={applyExperiment} title="changes only the settings the experiment names">Apply experiment: {learnPending.name}</Button>}
             {mode === 'metastable' && <Button onClick={() => void keepThat()} title="saves the last 20 s heard to the library, with the tips in it; playing goes on">✚ Keep that</Button>}
