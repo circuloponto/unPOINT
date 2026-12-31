@@ -107,6 +107,28 @@ export function LearnView() {
     setMsg(`${todo.length - bad} excerpt${todo.length - bad === 1 ? '' : 's'} measured${bad ? `, ${bad} could not be read` : ''}`);
   };
 
+  /** removes excerpts from Learning and the Corpus. A work made by Clatter goes with its last excerpt; a reference work always stays. */
+  const removeExcerpts = (ids: string[]) => {
+    if (!ids.length) return;
+    stop();
+    const gone = new Set(ids);
+    if (sel && gone.has(sel)) setSel(null);
+    if (pair && (gone.has(pair[0]) || gone.has(pair[1]))) setPair(null);
+    const worksHit = new Set(segs.filter((s) => gone.has(s.id)).map((s) => s.workId));
+    for (const id of ids) C.removeSegment(id);
+    Lr.forget(ids);
+    for (const wid of worksHit) {
+      const w = C.works.find((x) => x.id === wid);
+      if (w?.composer === 'Clatter (generated)' && !segs.some((s) => s.workId === wid && !gone.has(s.id))) { C.removeWork(wid); bufs.current.delete(wid); }
+    }
+    setMsg(`${ids.length} excerpt${ids.length === 1 ? '' : 's'} removed`);
+  };
+  const clearExcerpts = (which: 'generated' | 'all') => {
+    const ids = segs.filter((s) => which === 'all' || item(s.id)?.origin === 'generated').map((s) => s.id);
+    if (!ids.length) { setMsg('nothing to clear'); return; }
+    if (window.confirm(which === 'all' ? `Remove all ${ids.length} excerpts, with their ratings and comparisons? Your reference works stay in the Corpus.` : `Remove the ${ids.length} excerpts made by Clatter, with their ratings and comparisons?`)) removeExcerpts(ids);
+  };
+
   /** a stretch found in a whole work joins the excerpts, measured, so it can be rated and compared */
   const markExcerpt = async (workId: string, start: number, end: number, label: string) => {
     const seg = C.addSegment(workId, start, end);
@@ -290,7 +312,7 @@ export function LearnView() {
           </div>
           <span className="label" style={note}>Everything here is computed and kept on this computer. The measurements describe what can be heard in an excerpt, never how it was made. The preference model learns your taste, not quality. Reference audio is never sent anywhere and never offered to Clatter as sound.</span>
 
-          <Panel title={`Excerpts · ${segs.length} (${analysed.length} measured)`}>
+          <Panel title={`Excerpts · ${segs.length} (${analysed.length} measured)`} aside={<span style={{ display: 'flex', gap: 6 }}><Button small disabled={!segs.some((s) => item(s.id)?.origin === 'generated')} onClick={() => clearExcerpts('generated')} title="removes every excerpt made by Clatter, with its audio; reference excerpts stay">clear Clatter's</Button><Button small disabled={!segs.length} onClick={() => clearExcerpts('all')} title="removes every excerpt; the reference works themselves stay in the Corpus">clear all</Button></span>}>
             {!segs.length && <span className="label" style={note}>No excerpts yet. In the Corpus, load a reference work and drag on its timeline to mark excerpts. In Clatter, "✚ to Learning" keeps the last 30 seconds of what it played.</span>}
             {segs.map((s) => {
               const it = item(s.id);
@@ -298,6 +320,7 @@ export function LearnView() {
               return (
                 <div key={s.id} style={{ ...row, borderTop: '1px solid var(--line)', padding: '6px 0', background: sel === s.id ? 'rgba(255,255,255,0.05)' : undefined }}>
                   <Button small onClick={() => { setSel(s.id); void play(s.id); }}>▶</Button>
+                  <Button small onClick={() => removeExcerpts([s.id])} title="remove this excerpt (its rating and comparisons go with it)" aria-label="remove this excerpt">×</Button>
                   <span style={{ minWidth: 200, cursor: 'pointer' }} onClick={() => setSel(s.id)}>{nameOf(s.id)} <span className="label" style={note}>· {(s.endTime - s.startTime).toFixed(1)} s · {it?.origin === 'generated' ? 'Clatter' : 'reference'}</span></span>
                   {RATINGS.map(([r, text]) => <Button key={r} small active={it?.rating === r} onClick={() => Lr.setItem(s.id, { rating: it?.rating === r ? undefined : r })}>{text}</Button>)}
                   <span className="label" style={{ ...note, flex: 1, minWidth: 200 }}>{it?.tendencies ? tendLine(it.tendencies) : 'not measured'}{hasEmb(s.id) ? ' · encoded' : ''}{p ? ` · predicted ${p.score >= 0 ? '+' : ''}${p.score.toFixed(2)} ± ${p.unsure.toFixed(2)}` : ''}</span>

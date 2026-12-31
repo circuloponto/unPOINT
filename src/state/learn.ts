@@ -54,6 +54,8 @@ interface LearnState extends Data {
   removeKept: (id: string) => void;
   tryIt: (relId: string, name: string, patch: Record<string, unknown>, kind?: string) => void;
   takePending: () => LearnState['pending'];
+  /** excerpts that were removed: their ratings, measurements and comparisons go, and they leave the kept relationships */
+  forget: (ids: string[]) => void;
   setLong: (workId: string, lf: LongForm) => void;
   /** v: heard, not heard, or null to take the answer back */
   hear: (workId: string, findingId: string, v: boolean | null) => void;
@@ -87,6 +89,14 @@ export const useLearn = create<LearnState>((set, get) => {
       upd((s) => ({ experiments: [...s.experiments, exp] }));
       set({ pending: { relId, name, patch, expId: exp.id } });
     },
+    forget: (ids) => upd((s) => {
+      const gone = new Set(ids);
+      return {
+        items: Object.fromEntries(Object.entries(s.items).filter(([k]) => !gone.has(k))),
+        pairs: s.pairs.filter((p) => !gone.has(p.a) && !gone.has(p.b)),
+        kept: s.kept.map((k) => ({ ...k, examples: k.examples.filter((e) => !gone.has(e)) })),
+      };
+    }),
     setLong: (workId, lf) => upd((s) => ({ long: { ...s.long, [workId]: { lf, heard: {} } } })),
     hear: (workId, findingId, v) => upd((s) => {
       const cur = s.long[workId];
