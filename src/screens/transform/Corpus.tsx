@@ -270,6 +270,7 @@ export function CorpusView() {
           <div style={row}>
             <Button onClick={() => { stop(); setView('chain'); }}>← Chain</Button>
             <Button onClick={() => { stop(); setView('study'); }}>Object Study →</Button>
+            <Button primary onClick={() => { stop(); setView('learn'); }}>Learning →</Button>
             <label className="btn" style={{ border: '1px solid var(--line-strong)', padding: '6px 12px', cursor: 'pointer' }}>
               + add reference works
               <input type="file" multiple accept="audio/*,.aif,.aiff,.aifc" style={{ display: 'none' }} onChange={(e) => { void addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />

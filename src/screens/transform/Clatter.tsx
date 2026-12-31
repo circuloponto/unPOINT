@@ -3987,6 +3987,7 @@ export function ClatterView() {
             <Button small active={randFx} onClick={() => setRandFx(!randFx)} title="the random draw also replaces the chain in the FX channel at the bottom: 1 to 3 processors from the families allowed in Random processors, with random settings. Everything Clatter plays passes that chain, so the change is large">FX channel too</Button>
             <Button small disabled={!beforeRandom.current} onClick={undoRandom} title="the settings from before the last random draw">↶ undo random</Button>
             <Button onClick={() => void toLearning()} title="hands the last 30 seconds heard to the Learning screen, with the settings that made them; they are not added to the library">✚ to Learning</Button>
+            <Button onClick={() => setView('learn')} title="rate and compare excerpts, train the preference model, translate relationships into experiments">Learning →</Button>
             {learnPending && <Button primary onClick={applyExperiment} title="changes only the settings the experiment names">Apply experiment: {learnPending.name}</Button>}
             {mode === 'metastable' && <Button onClick={() => void keepThat()} title="saves the last 20 s heard to the library, with the tips in it; playing goes on">✚ Keep that</Button>}
             <Button active={recording} onClick={toggleRec}>{recording ? '■ Stop · save to library' : '● Record performance → library'}</Button>

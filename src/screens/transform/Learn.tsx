@@ -231,6 +231,7 @@ export function LearnView() {
       main={
         <>
           <div style={row}>
+            <Button small onClick={() => { stop(); setView('chain'); }}>← Chain</Button>
             <Button small onClick={() => setView('corpus')}>← Corpus: add reference works and mark excerpts</Button>
             <Button small onClick={() => setView('clatter')}>Clatter →</Button>
             <Button small primary disabled={!!busy} onClick={() => void analyseAll()}>Measure the excerpts</Button>
