@@ -28,17 +28,17 @@ const tanhCurve = () => {
 };
 
 /** builds the chain in front of `dest`. `oct`: how far things travel (1 to 7). Returns where the sound goes in, what was drawn (for the log), and a way to take it all down. */
-export function makeInner(ctx: BaseAudioContext, dest: AudioNode, t0: number, dur: number, tail: number, kinds: InnerKind[], oct: number): { input: AudioNode; names: string[]; off: () => void } {
+export function makeInner(ctx: BaseAudioContext, dest: AudioNode, t0: number, dur: number, tail: number, kinds: InnerKind[], oct: number, rnd: () => number = Math.random): { input: AudioNode; names: string[]; off: () => void } {
   const end = t0 + Math.max(0.05, dur);
   const nodes: AudioNode[] = [];
   const oscs: OscillatorNode[] = [];
   const mk = <T extends AudioNode>(n: T) => { nodes.push(n); return n; };
   /** a → b over the sound: up, down, or to b and back (positive values only, so pitch-like things move evenly by ear) */
   const go = (p: AudioParam, a: number, b: number) => {
-    const way = Math.floor(Math.random() * 3);
+    const way = Math.min(2, Math.floor(rnd() * 3));
     const from = way === 1 ? b : a, to = way === 1 ? a : b;
     p.setValueAtTime(from, t0);
-    if (way === 2) { p.exponentialRampToValueAtTime(to, t0 + dur * (0.3 + Math.random() * 0.4)); p.exponentialRampToValueAtTime(from, end); }
+    if (way === 2) { p.exponentialRampToValueAtTime(to, t0 + dur * (0.3 + rnd() * 0.4)); p.exponentialRampToValueAtTime(from, end); }
     else p.exponentialRampToValueAtTime(to, end);
   };
   const osc = (hzA: number, hzB: number) => {

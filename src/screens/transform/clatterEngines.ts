@@ -389,6 +389,12 @@ export class Rack {
     return 20 * Math.log10(Math.max(1e-6, p));
   }
 
+  /** for an offline render: no timer, the feedback strength is set once */
+  offline() {
+    window.clearInterval(this.timer);
+    this.tick();
+  }
+
   stop() {
     window.clearInterval(this.timer);
     this.closeMic();

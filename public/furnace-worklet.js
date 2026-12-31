@@ -13,7 +13,7 @@ const NK = 5;
 const clip = (v) => (v > 1 ? 1 : v < -1 ? -1 : v);
 
 class FurnaceProcessor extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
     this.on = false;
     this.dead = false;
@@ -47,6 +47,12 @@ class FurnaceProcessor extends AudioWorkletProcessor {
       for (const k of ['on', 'drive', 'fb', 'speed', 'cuts', 'dyn']) if (d[k] !== undefined) this[k] = d[k];
       if (d.allow) { this.allow = d.allow; this.choose(true); }
     };
+    // settings given when it is made (an offline render cannot wait for a message)
+    const o = options && options.processorOptions;
+    if (o) {
+      for (const k of ['on', 'drive', 'fb', 'speed', 'cuts', 'dyn']) if (o[k] !== undefined) this[k] = o[k];
+      if (o.allow) this.allow = o.allow;
+    }
     this.choose(true);
   }
 

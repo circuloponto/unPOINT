@@ -1037,7 +1037,7 @@ function peaksOf(buf: AudioBuffer): number[] | null {
   return out.map((f) => f / out[0]);
 }
 interface BodyBank { filters: BiquadFilterNode[]; gains: GainNode[]; sum: GainNode }
-function makeBodyBank(ctx: AudioContext, from: AudioNode): BodyBank {
+function makeBodyBank(ctx: BaseAudioContext, from: AudioNode): BodyBank {
   const sum = ctx.createGain();
   const filters: BiquadFilterNode[] = [];
   const gains: GainNode[] = [];
@@ -1065,6 +1065,32 @@ function tuneBody(bank: BodyBank, ratios: number[], hz: number, n: number, ring:
     // a narrow band lets very little of a sound through: make up for it (a limiter follows, for a sound that sits right on a partial)
     bank.gains[i].gain.setTargetAtTime(Math.min(60, 0.35 * Math.sqrt(((sr / 2) * q) / f)) / Math.sqrt(n) / (1 + 0.2 * i), t, 0.05);
   }
+}
+
+/** how a sound went out when it was played: through the body, into the feedback network, with a chain of its own */
+interface Route { body: { ratios: number[]; hz: number; n: number; ring: number; dry: number; two: number; db: number } | null; fb: boolean; inner: { kinds: InnerKind[]; oct: number; draws: number[] } | null }
+/** the resonant body as it was tuned when a sound struck it, rebuilt for an offline render */
+function offlineBody(oc: BaseAudioContext, to: AudioNode, p: NonNullable<Route['body']>): AudioNode {
+  const input = oc.createGain();
+  const dry = oc.createGain();
+  dry.gain.value = p.dry / 100;
+  input.connect(dry).connect(to);
+  const a = makeBodyBank(oc, input);
+  const couple = oc.createGain();
+  couple.gain.value = (p.two / 100) * 0.5;
+  a.sum.connect(couple);
+  const b = makeBodyBank(oc, couple);
+  const lim = oc.createDynamicsCompressor();
+  lim.threshold.value = -16; lim.knee.value = 6; lim.ratio.value = 14; lim.attack.value = 0.002; lim.release.value = 0.2;
+  const out = oc.createGain();
+  out.gain.value = Math.pow(10, p.db / 20);
+  a.sum.connect(lim);
+  b.sum.connect(lim);
+  lim.connect(out).connect(to);
+  tuneBody(a, p.ratios, p.hz, p.n, p.ring, 0);
+  const mid = p.ratios[Math.floor(p.ratios.length / 2)] ?? 1;
+  tuneBody(b, p.ratios.map((x) => (mid * mid) / Math.max(1e-6, x)).sort((x, y) => x - y), p.hz * 0.681, p.n, p.ring * 1.4, 0);
+  return input;
 }
 
 /** three starting points for duration, rate and continuity (they only set these fields; the user edits from there) */
@@ -2399,6 +2425,7 @@ export function ClatterView() {
       const a0 = plan.sliced ? Math.floor(plan.off * sr) : 0;
       const a1 = plan.sliced ? Math.min(b.length, a0 + Math.ceil(plan.span * sr)) : Math.min(b.length, Math.floor(l.modSecs * sr));
       let audio: Audio = { ch: Array.from({ length: Math.min(2, b.numberOfChannels) }, (_, c) => b.getChannelData(c).slice(a0, a1)), sr };
+      const src0 = audio;
       const others = new Map<string, Audio>();
       const env = {
         warmth: 0,
@@ -2437,6 +2464,41 @@ export function ClatterView() {
         }
       }
       if (!names.length) return plan;
+      // travel between two settings: the same processors are rendered again with other amounts (the choices and second sounds stay), and the sound moves from the first render to the second, back, or there and back
+      if (!fixed && newS.current.innOn && Math.random() * 100 < newS.current.innMorph) {
+        try {
+          let two: Audio = { ch: src0.ch.map((c) => c.slice()), sr: src0.sr };
+          for (const sp of specs) {
+            const def = UNIQUE.find((m) => m.id === sp.id);
+            if (!def) throw new Error('gone');
+            const fresh = randomValues(def, Math.max(0.6, l.modWild / 100), () => '');
+            const vals: Values = { ...sp.params };
+            for (const p of def.params) if (p.kind === 'num') vals[p.id] = fresh[p.id];
+            const ac = new AbortController();
+            const timer = window.setTimeout(() => ac.abort(), 6000);
+            try { two = await renderChain({ ch: two.ch.map((c) => c.slice()), sr: two.sr }, [{ uid: 'clatter', moduleId: def.id, params: vals, enabled: true }], env.warmth, () => {}, ac.signal, Object.fromEntries(others)); } finally { window.clearTimeout(timer); }
+          }
+          const n = Math.min(audio.ch[0].length, two.ch[0]?.length ?? 0);
+          if (n > 64 && two.ch.length === audio.ch.length && two.sr === audio.sr) {
+            const power = (ch: Float32Array[]) => { let e = 0; for (const c of ch) for (let i = 0; i < n; i += 4) e += c[i] * c[i]; return Math.sqrt(e) + 1e-9; };
+            const k = Math.max(0.25, Math.min(4, power(audio.ch) / power(two.ch)));
+            const way = Math.floor(Math.random() * 3);
+            const mid = 0.3 + Math.random() * 0.4;
+            const outs = audio.ch.map((A, c) => {
+              const Bc = two.ch[c];
+              const o = new Float32Array(n);
+              for (let i = 0; i < n; i++) {
+                const u = i / (n - 1);
+                const x = way === 0 ? u : way === 1 ? 1 - u : u < mid ? u / mid : 1 - (u - mid) / (1 - mid);
+                o[i] = A[i] * Math.cos((x * Math.PI) / 2) + Bc[i] * k * Math.sin((x * Math.PI) / 2);
+              }
+              return o;
+            });
+            audio = { ch: outs, sr: audio.sr };
+            names.push('settings travel');
+          }
+        } catch { /* the second render failed: the sound stays as first rendered */ }
+      }
       const maxLen = Math.floor(l.modSecs * audio.sr);
       const len = Math.min(audio.ch[0].length, maxLen);
       const out = new AudioBuffer({ length: len, numberOfChannels: audio.ch.length, sampleRate: audio.sr });
@@ -2669,14 +2731,15 @@ export function ClatterView() {
   const [innMin, setInnMin] = useState(3);
   const [innKinds, setInnKinds] = useState<Record<InnerKind, boolean>>(INNER0);
   const [innMany, setInnMany] = useState(1);
+  const [innMorph, setInnMorph] = useState(0);
   const [linkOn, setLinkOn] = useState(false);
   const [linkHow, setLinkHow] = useState<'towards' | 'away'>('towards');
   const [linkSecs, setLinkSecs] = useState(60);
   const [linkGo, setLinkGo] = useState(0);
-  const newS = useRef({ intrOnly, innOn, innPct, innOct, innMin, innKinds, innMany, linkOn, linkHow, linkSecs });
-  newS.current = { intrOnly, innOn, innPct, innOct, innMin, innKinds, innMany, linkOn, linkHow, linkSecs };
+  const newS = useRef({ intrOnly, innOn, innPct, innOct, innMin, innKinds, innMany, innMorph, linkOn, linkHow, linkSecs });
+  newS.current = { intrOnly, innOn, innPct, innOct, innMin, innKinds, innMany, innMorph, linkOn, linkHow, linkSecs };
   /** what Clatter played lately (the last 200 sounds), so a performance kept for Learning carries its events */
-  const heardLog = useRef<{ at: number; name: string; secs: number; semis: number; path: string; layer: string; chain: string[]; processors: number; how: string; plan: Plan }[]>([]);
+  const heardLog = useRef<{ at: number; name: string; secs: number; semis: number; path: string; layer: string; chain: string[]; processors: number; how: string; plan: Plan; route: Route }[]>([]);
   const engS = useRef(eng);
   engS.current = eng;
   const runS = useRef(running);
@@ -3095,17 +3158,21 @@ export function ClatterView() {
     // change inside a sound: a share of the longer sounds passes a chain of its own whose settings travel over its life
     let out: AudioNode = dest;
     let inside: string[] = [];
+    let innerSpec: Route['inner'] = null;
     const inn = newS.current;
     const innOk = INNER_KINDS.map((k) => k[0]).filter((k) => inn.innKinds[k]);
     if (inn.innOn && !sc && innOk.length && plan.dur >= inn.innMin && Math.random() * 100 < inn.innPct) {
       const pick = [...innOk].sort(() => Math.random() - 0.5).slice(0, 1 + Math.floor(Math.random() * Math.max(1, Math.min(inn.innMany, innOk.length))));
-      const ch = makeInner(ctx, dest, t0, plan.dur, plan.tail, pick, inn.innOct);
+      const draws: number[] = [];
+      const ch = makeInner(ctx, dest, t0, plan.dur, plan.tail, pick, inn.innOct, () => { const r = Math.random(); draws.push(r); return r; });
+      innerSpec = { kinds: pick, oct: inn.innOct, draws };
       out = ch.input;
       inside = ch.names;
       window.setTimeout(ch.off, (t0 + plan.dur - ctx.currentTime + plan.tail) * 1000 + 600);
     }
     const layer: 'P' | 'Q' | 'apart' = lo ? 'apart' : l.banks.Q.some((i) => i === plan!.item) ? 'Q' : 'P';
-    heardLog.current.push({ at: performance.now() + (t0 - ctx.currentTime) * 1000, name: plan.item.name, secs: Number(plan.dur.toFixed(2)), semis: Number(plan.semis.toFixed(1)), path: plan.kind, layer, chain: [...plan.fx.map((x) => x.text), ...(inside.length ? [`inside: ${inside.join(' + ')}`] : [])], processors: plan.mods.length, how: plan.obj?.how ?? plan.relation, plan });
+    heardLog.current.push({ at: performance.now() + (t0 - ctx.currentTime) * 1000, name: plan.item.name, secs: Number(plan.dur.toFixed(2)), semis: Number(plan.semis.toFixed(1)), path: plan.kind, layer, chain: [...plan.mods, ...plan.fx.map((x) => x.text), ...(struck ? ['resonant body'] : []), ...(toFb ? ['feedback network'] : []), ...(inside.length ? [`inside: ${inside.join(' + ')}`] : [])], processors: plan.mods.length, how: plan.obj?.how ?? plan.relation, plan,
+      route: { body: struck ? { ratios: [...(wake.current.ratios ?? [])], hz: wake.current.hz, n: bd.current.n, ring: bd.current.ring, dry: bd.current.dry, two: bd.current.two, db: bd.current.db } : null, fb: toFb, inner: innerSpec } });
     if (heardLog.current.length > 200) heardLog.current.splice(0, heardLog.current.length - 200);
     const v = playPlan(ctx, plan, t0, out, conv, cyc.current.on, cyc.current.dop);
     if (l.mode === 'metastable' && !lo) hearAt(ctx, t0);
@@ -3369,20 +3436,60 @@ export function ClatterView() {
       const ir = reverb.current && reverb.current.sig === revSig(revP) ? reverb.current.ir : makeIr(ctx0, revP);
       const parts: { ch: Float32Array[]; e: (typeof evs)[number] }[] = [];
       let total = 0;
+      let noFurnace = false;
       for (let i = 0; i < evs.length && total < 600; i++) {
         setMsg({ text: `rendering sound ${i + 1} of ${evs.length} for Learning` });
         const pl = evs[i].plan;
+        const rt = evs[i].route;
+        const fz = fur.current;
+        const furNow = fz.on && fz.amt > 0;
         const wet = pl.wet > 0 || (pl.depthRev ?? 0) > 0;
-        const secs = pl.dur + pl.tail + (wet ? Math.min(revT, 4) : 0) + 0.1;
+        // the body, the network and the furnace need a moment to settle before the sound enters; that lead is cut off afterwards
+        const lead = rt.body || rt.fb || furNow ? 0.5 : 0;
+        const rings = (rt.body ? Math.min(8, rt.body.ring * 1.5) : 0) + (rt.fb ? 4 : 0);
+        const secs = lead + pl.dur + pl.tail + (wet ? Math.min(revT, 4) : 0) + rings + 0.1;
         const oc = new OfflineAudioContext(2, Math.max(1, Math.ceil(secs * sr)), sr);
-        const bus = makeBand(oc, oc.destination, { on: L.current.bandOn, f: L.current.bandF, w: L.current.bandW }).input;
+        let end: AudioNode = oc.destination;
+        if (furNow) {
+          try {
+            await oc.audioWorklet.addModule('/furnace-worklet.js?v=2');
+            const amt = fz.amt / 100;
+            const set = { on: true, drive: fz.drive / 100, fb: fz.fb / 100, speed: fz.motion / 100, cuts: fz.cuts / 100, dyn: fz.dyn / 100, allow: BURNERS.map((x) => fz.kinds[x[0]] !== false) };
+            const fin = oc.createGain();
+            const fdry = oc.createGain();
+            const fwet = oc.createGain();
+            fdry.gain.value = Math.cos((amt * Math.PI) / 2);
+            fwet.gain.value = Math.sin((amt * Math.PI) / 2) * Math.pow(10, fz.db / 20);
+            const node = new AudioWorkletNode(oc, 'furnace2', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit', processorOptions: set });
+            node.port.postMessage(set);
+            fin.connect(fdry).connect(oc.destination);
+            fin.connect(node).connect(fwet).connect(oc.destination);
+            end = fin;
+          } catch { noFurnace = true; }
+        }
+        const bus = makeBand(oc, end, { on: L.current.bandOn, f: L.current.bandF, w: L.current.bandW }).input;
         const cv = oc.createConvolver();
         cv.buffer = ir;
         cv.connect(makeRevEq(oc, revP, bus).input);
-        playPlan(oc, pl, 0, bus, cv);
+        let dry: AudioNode = bus;
+        if (rt.body) dry = offlineBody(oc, bus, rt.body);
+        else if (rt.fb) {
+          const rk = new Rack(oc as unknown as AudioContext, bus, () => true);
+          rk.apply(engS.current, false);
+          rk.offline();
+          dry = rk.send;
+        }
+        if (rt.inner) { const d = rt.inner.draws; let k = 0; dry = makeInner(oc, dry, lead, pl.dur, pl.tail, rt.inner.kinds, rt.inner.oct, () => d[k++] ?? 0.5).input; }
+        playPlan(oc, pl, lead, dry, cv);
         const out = await oc.startRendering();
-        parts.push({ ch: [out.getChannelData(0), out.getChannelData(1)], e: evs[i] });
-        total += secs + 0.3;
+        // the lead and the silence after the last ringing are cut off
+        const from = Math.floor(lead * sr);
+        const c0 = out.getChannelData(0), c1 = out.getChannelData(1);
+        let last = c0.length - 1;
+        while (last > from + Math.floor(0.2 * sr) && Math.abs(c0[last]) < 2e-4 && Math.abs(c1[last]) < 2e-4) last--;
+        const to = Math.min(c0.length, last + Math.floor(0.1 * sr));
+        parts.push({ ch: [c0.slice(from, to), c1.slice(from, to)], e: evs[i] });
+        total += (to - from) / sr + 0.3;
       }
       // one file with the sounds one after another (0.3 s apart), and one excerpt per sound
       const gap = Math.round(0.3 * sr);
@@ -3400,11 +3507,11 @@ export function ClatterView() {
       const snap = JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])))) as Record<string, unknown>;
       parts.forEach((x, i) => {
         const seg = useCorpus.getState().addSegment(w.id, spans[i][0], spans[i][1]);
-        const what = [...(x.e.processors ? [`${x.e.processors} processor${x.e.processors > 1 ? 's' : ''}`] : []), ...x.e.chain].join(' → ');
+        const what = x.e.chain.join(' → ');
         useCorpus.getState().updateSegment(seg.id, { label: `${i + 1} · ${x.e.name}${what ? ` · ${what}` : ''}`.slice(0, 120) });
         Lr.setItem(seg.id, { origin: 'generated', settings: snap, made: { generator: 'clatter-learning 3', at: Date.now(), seconds: Number((spans[i][1] - spans[i][0]).toFixed(1)), model: useLearn.getState().model?.version ?? null, seed: 'not seeded: Clatter draws from the browser\'s random numbers', events: [evOf(x.e, since)] }, ...(act ? { experimentOf: act.expId } : {}) });
       });
-      setMsg({ text: `${parts.length} sound${parts.length === 1 ? '' : 's'} of the last 30 s are in Learning, each as its own excerpt${skipped ? ` (the ${skipped} oldest were left out: 40 at most)` : ''}` });
+      setMsg({ text: `${parts.length} sound${parts.length === 1 ? '' : 's'} of the last 30 s are in Learning, each as its own excerpt, with the body, the feedback network, the furnace and the change inside it where it had them${noFurnace ? ' (the furnace could not be loaded for the render and is missing)' : ''}${skipped ? ` (the ${skipped} oldest were left out: 40 at most)` : ''}` });
     } catch (e) { setMsg({ text: `the sounds could not be rendered: ${e instanceof Error ? e.message : String(e)}`, error: true }); }
   };
   /** hands the last 30 s heard to Learning: stored with the Corpus (never in the library), with the settings that made it */
@@ -3662,7 +3769,7 @@ export function ClatterView() {
     binOn: [binOn, setBinOn], binAround: [binAround, setBinAround], cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop], cycRev: [cycRev, setCycRev], cycObj: [cycObj, setCycObj], cycObjDb: [cycObjDb, setCycObjDb],
     form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
     trav: [trav, (v: TravelSpec) => setTrav(cleanTravel(v))],
-    intrOnly: [intrOnly, setIntrOnly], innOn: [innOn, setInnOn], innPct: [innPct, setInnPct], innOct: [innOct, setInnOct], innMin: [innMin, setInnMin], innKinds: [innKinds, (v: Record<InnerKind, boolean>) => setInnKinds(cleanInner(v))], innMany: [innMany, setInnMany], linkOn: [linkOn, setLinkOn], linkHow: [linkHow, setLinkHow], linkSecs: [linkSecs, setLinkSecs],
+    intrOnly: [intrOnly, setIntrOnly], innOn: [innOn, setInnOn], innPct: [innPct, setInnPct], innOct: [innOct, setInnOct], innMin: [innMin, setInnMin], innKinds: [innKinds, (v: Record<InnerKind, boolean>) => setInnKinds(cleanInner(v))], innMany: [innMany, setInnMany], innMorph: [innMorph, setInnMorph], linkOn: [linkOn, setLinkOn], linkHow: [linkHow, setLinkHow], linkSecs: [linkSecs, setLinkSecs],
   };
   /** all but the newest sounding voice stop at once (the reverb tail and the feedback network ring on) */
   const cutToOne = () => {
@@ -3722,6 +3829,7 @@ export function ClatterView() {
     if (!('intrOnly' in s)) setIntrOnly('all');
     if (!('innOn' in s)) setInnOn(false);
     if (!('innKinds' in s)) { setInnKinds(INNER0); setInnMany(1); }
+    if (!('innMorph' in s)) setInnMorph(0);
     if (!('linkOn' in s)) setLinkOn(false);
     const tj = s.trajOn as Record<string, boolean> | undefined;
     if (tj && typeof tj === 'object' && !('current' in tj)) setTrajOn((c) => ({ ...c, current: false }));
@@ -4134,7 +4242,7 @@ export function ClatterView() {
             <Button small active={randFx} onClick={() => setRandFx(!randFx)} title="the random draw also replaces the chain in the FX channel at the bottom: 1 to 3 processors from the families allowed in Random processors, with random settings. Everything Clatter plays passes that chain, so the change is large">FX channel too</Button>
             <Button small disabled={!beforeRandom.current} onClick={undoRandom} title="the settings from before the last random draw">↶ undo random</Button>
             <Button onClick={() => void toLearning()} title="hands the last 30 seconds heard to the Learning screen, with the settings that made them; they are not added to the library">✚ to Learning</Button>
-            <Button onClick={() => void soundsToLearning()} title="every sound played in the last 30 seconds (40 at most) is rendered on its own, as in the DAW export, and becomes its own excerpt in Learning, so you can say which ones you like">✚ each sound to Learning</Button>
+            <Button onClick={() => void soundsToLearning()} title="every sound played in the last 30 seconds (40 at most) is rendered on its own, with everything it went through (processors, chain, resonant body, feedback network, furnace, change inside it, reverb), and becomes its own excerpt in Learning, so you can say which ones you like">✚ each sound to Learning</Button>
             <Button onClick={() => setView('learn')} title="rate and compare excerpts, train the preference model, translate relationships into experiments">Learning →</Button>
             {learnPending && <Button primary onClick={applyExperiment} title="changes only the settings the experiment names">Apply experiment: {learnPending.name}</Button>}
             {mode === 'metastable' && <Button onClick={() => void keepThat()} title="saves the last 20 s heard to the library, with the tips in it; playing goes on">✚ Keep that</Button>}
@@ -4596,7 +4704,9 @@ export function ClatterView() {
               <Button small onClick={() => setInnKinds(Object.fromEntries(INNER_KINDS.map(([k]) => [k, true])) as Record<InnerKind, boolean>)}>all</Button>
             </div>
             <Slider label="Up to this many at once in one sound" value={innMany} min={1} max={4} step={1} onChange={setInnMany} />
-            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A sound that gets it passes a chain of its own, drawn at random from the kinds switched on. Each kind moves one thing while the sound lasts: up, down, or there and back. It needs long sounds to be heard: raise the longest portion in "Duration". The sound's reverb is not changed, and the change is not part of the DAW export or of sounds sent one by one to Learning.</span>
+            <Slider label="Processed sounds whose processor settings travel" value={innMorph} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setInnMorph} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The slider above reaches every Transform processor: a sound that went through random processors is rendered a second time with every amount of those processors drawn again, and the sound moves from the first render to the second (or back, or there and back). So whatever the processor does, its settings are heard changing inside the sound. It takes twice as long to prepare such a sound, and it needs "Random processors" to be giving sounds processors.</span>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A sound that gets it passes a chain of its own, drawn at random from the kinds switched on. Each kind moves one thing while the sound lasts: up, down, or there and back. It needs long sounds to be heard: raise the longest portion in "Duration". The sound's reverb is not changed. The change is part of sounds sent one by one to Learning, but not of the DAW export.</span>
           </Panel>
           <Panel title="Continuity" aside={<Button small active={contOn} onClick={() => setContOn(!contOn)}>{contOn ? 'on' : 'off: as before'}</Button>}>
             <Slider label="Continuity" value={cont} min={0} max={100} step={1} format={(v) => `${v} · ${continuityName(v)}`} onChange={setCont} />
