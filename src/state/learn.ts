@@ -9,6 +9,7 @@ import { uid } from '../lib/format';
 import type { Pair, PrefModel } from '../lib/learn/prefer';
 import type { Tendency } from '../lib/learn/relate';
 import type { Rep } from '../lib/learn/represent';
+import type { Emb } from '../lib/learn/encoder';
 
 export type Rating = 'liked' | 'disliked' | 'interesting' | 'unsure';
 export const RATINGS: [Rating, string][] = [['liked', 'like'], ['disliked', 'dislike'], ['interesting', 'interesting, not working'], ['unsure', 'not sure']];
@@ -21,6 +22,8 @@ export interface LearnItem {
   dev?: number[];
   tendencies?: Tendency[];
   devVersion?: string;
+  /** the pretrained encoder's rows for this excerpt */
+  emb?: Emb;
   /** a generated excerpt: Clatter's settings when it was kept, and the experiment it belongs to */
   settings?: Record<string, unknown>;
   experimentOf?: string;

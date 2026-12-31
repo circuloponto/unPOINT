@@ -10,6 +10,7 @@ import { fxIn } from '../../audio/fxChannel';
 import { Button, Panel } from '../../components/ui';
 import { store as db } from '../../lib/db';
 import { REGISTRY, capName, translateAll, unverified } from '../../lib/learn/capability';
+import { ENC_VERSION, alike, embDev, embed, meanRow, project } from '../../lib/learn/encoder';
 import { scoreOf, trainPref } from '../../lib/learn/prefer';
 import { DEV_VERSION, develop, distance, groups, scaleOf, scaled, type Tendency } from '../../lib/learn/relate';
 import { column, represent } from '../../lib/learn/represent';
@@ -50,8 +51,13 @@ export function LearnView() {
   const nameOf = (segId: string) => { const s = segs.find((x) => x.id === segId); const w = workOf(segId); return s ? `${s.label}${w ? ` · ${w.title || w.sourceFileName}` : ''}` : '(removed excerpt)'; };
   const item = (id: string) => Lr.items[id];
   const analysed = segs.filter((s) => item(s.id)?.dev && item(s.id)?.devVersion === DEV_VERSION);
-  const scale = useMemo(() => (analysed.length ? scaleOf(analysed.map((s) => item(s.id)!.dev!)) : null), [Lr.items, segs]); // eslint-disable-line react-hooks/exhaustive-deps
-  const sc = (id: string) => { const d = item(id)?.dev; return Lr.model && d ? scoreOf(Lr.model, d) : null; };
+  const hasEmb = (id: string) => item(id)?.emb?.version === ENC_VERSION;
+  /** the encoder joins the numbers everything is compared on only once every measured excerpt has been encoded */
+  const allEnc = analysed.length > 0 && analysed.every((s) => hasEmb(s.id));
+  /** what an excerpt is compared on: its development, and with the encoder also how it moves in the encoder's space and what it is like as a whole */
+  const featOf = (id: string): number[] => { const it = item(id)!; return allEnc && it.emb ? [...it.dev!, ...embDev(it.emb), ...project(meanRow(it.emb))] : it.dev!; };
+  const scale = useMemo(() => (analysed.length ? scaleOf(analysed.map((s) => featOf(s.id))) : null), [Lr.items, segs]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sc = (id: string) => { const it = item(id); return Lr.model && it?.dev && it.devVersion === DEV_VERSION ? scoreOf(Lr.model, featOf(id)) : null; };
 
   const bufOf = async (workId: string) => {
     const hit = bufs.current.get(workId);
@@ -98,6 +104,22 @@ export function LearnView() {
     setMsg(`${todo.length - bad} excerpt${todo.length - bad === 1 ? '' : 's'} measured${bad ? `, ${bad} could not be read` : ''}`);
   };
 
+  const encodeAll = async () => {
+    const todo = segs.filter((s) => !hasEmb(s.id));
+    if (!todo.length) { setMsg('every excerpt is encoded'); return; }
+    let bad = 0;
+    try {
+      for (let i = 0; i < todo.length; i++) {
+        try {
+          const b = await bufOf(todo[i].workId);
+          Lr.setItem(todo[i].id, { emb: await embed(b, todo[i].startTime, todo[i].endTime, setBusy, `excerpt ${i + 1} of ${todo.length}`) });
+        } catch (e) { if (i === 0) throw e; bad++; }
+      }
+      setMsg(`${todo.length - bad} excerpt${todo.length - bad === 1 ? '' : 's'} encoded${bad ? `, ${bad} failed` : ''} · train the model again so it uses them`);
+    } catch (e) { setMsg(`the encoder could not run: ${e instanceof Error ? e.message : String(e)} (the first time it needs a connection to download the model)`); }
+    setBusy('');
+  };
+
   /** the next two to compare: not compared before, and the pair the model is least able to tell apart */
   const nextPair = () => {
     const ids = analysed.map((s) => s.id);
@@ -120,7 +142,7 @@ export function LearnView() {
   };
   const train = () => {
     const devs: Record<string, number[]> = {};
-    for (const s of analysed) devs[s.id] = item(s.id)!.dev!;
+    for (const s of analysed) devs[s.id] = featOf(s.id);
     const m = trainPref(devs, Lr.pairs, Object.fromEntries(Object.entries(Lr.items).map(([k, v]) => [k, v.rating])), Lr.model?.version ?? 0);
     if (!m) { setMsg('nothing to learn from yet: compare some pairs, or mark some excerpts liked and some disliked'); return; }
     Lr.setModel(m);
@@ -128,7 +150,7 @@ export function LearnView() {
   };
   const discover = () => {
     if (!scale || analysed.length < 4) { setMsg('at least four measured excerpts are needed'); return; }
-    const lab = groups(analysed.map((s) => scaled(item(s.id)!.dev!, scale)), Math.max(2, Math.min(6, Math.round(analysed.length / 3))));
+    const lab = groups(analysed.map((s) => scaled(featOf(s.id), scale)), Math.max(2, Math.min(6, Math.round(analysed.length / 3))));
     const out: string[][] = [];
     lab.forEach((g, i) => { (out[g] ??= []).push(analysed[i].id); });
     setFound(out.filter((g) => g && g.length > 1));
@@ -160,12 +182,13 @@ export function LearnView() {
     const nov = develop(rep).novelty;
     line(nov, '#ff9a5a', Math.max(0.2, ...nov));
   }, [selItem?.rep]);
-  const near = sel && scale && selItem?.dev ? analysed.filter((s) => s.id !== sel).map((s) => ({ id: s.id, d: distance(scaled(selItem.dev!, scale), scaled(item(s.id)!.dev!, scale)) })).sort((a, b) => a.d - b.d).slice(0, 3) : [];
+  const near = sel && scale && selItem?.dev ? analysed.filter((s) => s.id !== sel).map((s) => ({ id: s.id, d: distance(scaled(featOf(sel), scale), scaled(featOf(s.id), scale)) })).sort((a, b) => a.d - b.d).slice(0, 3) : [];
 
+  const soundsLike = sel && selItem?.emb && hasEmb(sel) ? segs.filter((s) => s.id !== sel && hasEmb(s.id)).map((s) => ({ id: s.id, a: alike(selItem.emb!, item(s.id)!.emb!) })).sort((x, y) => y.a - x.a).slice(0, 3) : [];
   const tendLine = (t: Tendency[]) => (t.length ? t.slice(0, 3).map((x) => `${x.text} (${Math.round(x.conf * 100)}%)`).join(' · ') : 'no clear tendency measured');
   // what to listen to next among Clatter's own performances
   const gen = analysed.filter((s) => item(s.id)?.origin === 'generated');
-  const scored = gen.map((s) => ({ id: s.id, ...(sc(s.id) ?? { score: 0, unsure: 0 }), far: scale ? Math.min(...gen.filter((o) => o.id !== s.id).map((o) => distance(scaled(item(s.id)!.dev!, scale), scaled(item(o.id)!.dev!, scale))), 9) : 0 }));
+  const scored = gen.map((s) => ({ id: s.id, ...(sc(s.id) ?? { score: 0, unsure: 0 }), far: scale ? Math.min(...gen.filter((o) => o.id !== s.id).map((o) => distance(scaled(featOf(s.id), scale), scaled(featOf(o.id), scale))), 9) : 0 }));
   const lists: [string, typeof scored][] = [
     ['the model expects you to like', [...scored].sort((a, b) => b.score - a.score).slice(0, 3)],
     ['the model cannot tell', [...scored].sort((a, b) => b.unsure - a.unsure).slice(0, 3)],
@@ -211,6 +234,7 @@ export function LearnView() {
             <Button small onClick={() => setView('corpus')}>← Corpus: add reference works and mark excerpts</Button>
             <Button small onClick={() => setView('clatter')}>Clatter →</Button>
             <Button small primary disabled={!!busy} onClick={() => void analyseAll()}>Measure the excerpts</Button>
+            <Button small primary disabled={!!busy} onClick={() => void encodeAll()} title="a pretrained audio encoder (CLAP) listens to each excerpt, five seconds at a time. The first time, the model (about 35 MB) is downloaded from huggingface.co and kept by the browser. The audio stays on this computer.">Encode with CLAP · {segs.filter((s) => hasEmb(s.id)).length} of {segs.length}</Button>
             <Button small onClick={stop}>■ stop</Button>
             <span className="label" style={note}>{busy || msg}</span>
           </div>
@@ -226,7 +250,7 @@ export function LearnView() {
                   <Button small onClick={() => { setSel(s.id); void play(s.id); }}>▶</Button>
                   <span style={{ minWidth: 200, cursor: 'pointer' }} onClick={() => setSel(s.id)}>{nameOf(s.id)} <span className="label" style={note}>· {(s.endTime - s.startTime).toFixed(1)} s · {it?.origin === 'generated' ? 'Clatter' : 'reference'}</span></span>
                   {RATINGS.map(([r, text]) => <Button key={r} small active={it?.rating === r} onClick={() => Lr.setItem(s.id, { rating: it?.rating === r ? undefined : r })}>{text}</Button>)}
-                  <span className="label" style={{ ...note, flex: 1, minWidth: 200 }}>{it?.tendencies ? tendLine(it.tendencies) : 'not measured'}{p ? ` · predicted ${p.score >= 0 ? '+' : ''}${p.score.toFixed(2)} ± ${p.unsure.toFixed(2)}` : ''}</span>
+                  <span className="label" style={{ ...note, flex: 1, minWidth: 200 }}>{it?.tendencies ? tendLine(it.tendencies) : 'not measured'}{hasEmb(s.id) ? ' · encoded' : ''}{p ? ` · predicted ${p.score >= 0 ? '+' : ''}${p.score.toFixed(2)} ± ${p.unsure.toFixed(2)}` : ''}</span>
                 </div>
               );
             })}
@@ -255,7 +279,7 @@ export function LearnView() {
               <Button small primary onClick={train}>Train on my comparisons and ratings</Button>
               {Lr.model && <Button small onClick={() => Lr.setModel(null)}>forget the model</Button>}
             </div>
-            <span className="label" style={note}>{Lr.model ? `Model ${Lr.model.version}, trained ${new Date(Lr.model.trainedAt).toLocaleString()} on ${Lr.model.pairs} comparison${Lr.model.pairs === 1 ? '' : 's'}. ${Lr.model.held !== null ? `It guessed ${Math.round(Lr.model.held * 100)}% of the comparisons it was not shown (50% is chance).` : 'Too few decided comparisons to check it (6 are needed).'}` : 'No model yet.'} A small ranking model: it weighs the measured development of an excerpt to predict which of two you would prefer. "±" is how much it disagrees with itself. It is optional and changes nothing in Clatter.</span>
+            <span className="label" style={note}>{Lr.model ? `Model ${Lr.model.version}, trained ${new Date(Lr.model.trainedAt).toLocaleString()} on ${Lr.model.pairs} comparison${Lr.model.pairs === 1 ? '' : 's'}. ${Lr.model.held !== null ? `It guessed ${Math.round(Lr.model.held * 100)}% of the comparisons it was not shown (50% is chance).` : 'Too few decided comparisons to check it (6 are needed).'}` : 'No model yet.'} A small ranking model: it weighs the measured development of an excerpt to predict which of two you would prefer. "±" is how much it disagrees with itself. It is optional and changes nothing in Clatter. {allEnc ? 'It uses the measurements and the encoder.' : 'It uses the measurements only: once every measured excerpt is encoded with CLAP, the encoder joins in (train again then).'}</span>
             {gen.length > 1 && lists.map(([title, l]) => <div key={title} style={row}><span className="label" style={note}>Clatter performances {title}:</span>{l.map((x) => <Button key={x.id} small onClick={() => { setSel(x.id); void play(x.id); }}>▶ {nameOf(x.id)}</Button>)}</div>)}
           </Panel>
 
@@ -266,6 +290,7 @@ export function LearnView() {
                 <span className="label" style={note}>white: level · blue: brightness · orange: how much it changes from moment to moment</span>
                 {(selItem.tendencies ?? []).map((t) => <span key={t.key} className="label" style={note}>{Math.round(t.conf * 100)}% · {t.text}{t.at !== undefined ? ` (at ${t.at.toFixed(1)} s)` : ''}</span>)}
                 {!(selItem.tendencies ?? []).length && <span className="label" style={note}>No clear tendency was measured. That does not mean nothing happens in it: the measurements are coarse.</span>}
+                {soundsLike.length > 0 && <div style={row}><span className="label" style={note}>Sounds most like (to the encoder):</span>{soundsLike.map((x) => <Button key={x.id} small onClick={() => void play(x.id)}>▶ {nameOf(x.id)} · {Math.round(x.a * 100)}%</Button>)}</div>}
                 {near.length > 0 && <div style={row}><span className="label" style={note}>Develops most like:</span>{near.map((x) => <Button key={x.id} small onClick={() => void play(x.id)}>▶ {nameOf(x.id)}</Button>)}</div>}
                 <div style={row}>
                   <Button small primary onClick={() => keepFrom([sel], `relationship from ${nameOf(sel)}`)}>Keep its development as a relationship</Button>
