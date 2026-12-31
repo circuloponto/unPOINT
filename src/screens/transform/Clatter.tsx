@@ -1067,6 +1067,22 @@ function tuneBody(bank: BodyBank, ratios: number[], hz: number, n: number, ring:
   }
 }
 
+/** a value between two settings: numbers move (whole numbers stay whole), lists and groups of the same shape move part by part, anything else changes over half way */
+function mixVal(a: unknown, b: unknown, x: number): unknown {
+  if (typeof a === 'number' && typeof b === 'number' && Number.isFinite(a) && Number.isFinite(b)) {
+    const v = a + (b - a) * x;
+    return Number.isInteger(a) && Number.isInteger(b) ? Math.round(v) : Number(v.toFixed(4));
+  }
+  if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) return a.map((v, i) => mixVal(v, b[i], x));
+  if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
+    const A = a as Record<string, unknown>, B = b as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(B)) out[k] = k in A ? mixVal(A[k], B[k], x) : B[k];
+    return out;
+  }
+  return x >= 0.5 ? b : a;
+}
+
 /** how a sound went out when it was played: through the body, into the feedback network, with a chain of its own */
 interface Route { body: { ratios: number[]; hz: number; n: number; ring: number; dry: number; two: number; db: number } | null; fb: boolean; inner: { kinds: InnerKind[]; oct: number; draws: number[] } | null }
 /** the resonant body as it was tuned when a sound struck it, rebuilt for an offline render */
@@ -3845,6 +3861,105 @@ export function ClatterView() {
   };
   /** every setting drawn at random within its slider's range (output level, voices, loudness target and the form are left alone); undo brings the settings before it back */
   const beforeRandom = useRef<Record<string, unknown> | null>(null);
+  /* Journey through the presets: the settings glide from one preset to the next, so the in-between states are heard */
+  const [jrOn, setJrOn] = useState(false);
+  const [jrLeg, setJrLeg] = useState(40);
+  const [jrHold, setJrHold] = useState(10);
+  const [jrOrder, setJrOrder] = useState<'random' | 'listed'>('random');
+  /** presets left out of the journey and of the mixes */
+  const [jrSkip, setJrSkip] = useState<string[]>([]);
+  const [jrNow, setJrNow] = useState('');
+  const jrS = useRef({ leg: jrLeg, hold: jrHold, order: jrOrder, pool: presets });
+  jrS.current = { leg: jrLeg, hold: jrHold, order: jrOrder, pool: presets.filter((x) => !jrSkip.includes(x.name)) };
+  const fbRef = useRef(fromBefore);
+  fbRef.current = fromBefore;
+  const snapNow = () => JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(setRef.current).map(([k, [v]]) => [k, v])))) as Record<string, unknown>;
+  useEffect(() => {
+    if (!jrOn) return;
+    let from = snapNow();
+    let idx = -1;
+    let lastName = '';
+    const next = () => {
+      const pool = jrS.current.pool;
+      if (!pool.length) return null;
+      if (jrS.current.order === 'listed') { idx = (idx + 1) % pool.length; return pool[idx]; }
+      const others = pool.filter((x) => x.name !== lastName);
+      const list = others.length ? others : pool;
+      return list[Math.floor(Math.random() * list.length)];
+    };
+    let target = next();
+    if (!target) { setJrOn(false); return; }
+    lastName = target.name;
+    setJrNow(target.name);
+    let t0 = performance.now();
+    let switched = false;
+    const last = new Map<string, string>();
+    const id = window.setInterval(() => {
+      if (!target) return;
+      const now = performance.now();
+      const x = Math.max(0, Math.min(1, (now - t0) / (jrS.current.leg * 1000)));
+      for (const [k, v] of Object.entries(target.s)) {
+        if (!(k in setRef.current) || v === undefined) continue;
+        const m = mixVal(from[k], v, x);
+        const sig = JSON.stringify(m);
+        if (last.get(k) === sig) continue;
+        last.set(k, sig);
+        setRef.current[k][1](m as never);
+      }
+      // what the preset does not know (it was saved before a feature existed) goes off half way
+      if (x >= 0.5 && !switched) { switched = true; fbRef.current(target.s); }
+      if (now >= t0 + (jrS.current.leg + jrS.current.hold) * 1000) {
+        from = { ...from, ...(JSON.parse(JSON.stringify(target.s)) as Record<string, unknown>) };
+        const n = next();
+        if (!n) return;
+        target = n;
+        lastName = n.name;
+        setJrNow(n.name);
+        t0 = now;
+        switched = false;
+        last.clear();
+      }
+    }, 300);
+    return () => window.clearInterval(id);
+  }, [jrOn]); // eslint-disable-line react-hooks/exhaustive-deps
+  const journeyToggle = () => {
+    if (!jrOn) {
+      if (jrS.current.pool.length < 2) { setMsg({ text: 'the journey needs at least two presets', error: true }); return; }
+      beforeRandom.current = snapNow();
+      fxBefore.current = null;
+      patchScene({ preset: '' });
+    }
+    setJrOn(!jrOn);
+  };
+  /** one new state from two presets: numbers land somewhere between the two, every switch and choice is taken from one or the other */
+  const mixPresets = () => {
+    const pool = jrS.current.pool;
+    if (pool.length < 2) { setMsg({ text: 'a mix needs at least two presets', error: true }); return; }
+    const a = pool[Math.floor(Math.random() * pool.length)];
+    const rest = pool.filter((x) => x.name !== a.name);
+    const b = rest[Math.floor(Math.random() * rest.length)];
+    const lean = 0.25 + Math.random() * 0.5;
+    beforeRandom.current = snapNow();
+    fxBefore.current = null;
+    setJrOn(false);
+    const pick = (va: unknown, vb: unknown): unknown => {
+      if (typeof va === 'number' && typeof vb === 'number') return mixVal(va, vb, Math.max(0, Math.min(1, lean + (Math.random() - 0.5) * 0.5)));
+      if (va && vb && typeof va === 'object' && typeof vb === 'object' && !Array.isArray(va) && !Array.isArray(vb)) {
+        const A = va as Record<string, unknown>, B = vb as Record<string, unknown>;
+        return Object.fromEntries(Object.keys(B).map((k) => [k, k in A ? pick(A[k], B[k]) : B[k]]));
+      }
+      return Math.random() < lean ? vb : va;
+    };
+    for (const k of new Set([...Object.keys(a.s), ...Object.keys(b.s)])) {
+      if (!(k in settings)) continue;
+      const va = a.s[k], vb = b.s[k];
+      const v = va === undefined ? vb : vb === undefined ? va : pick(va, vb);
+      if (v !== undefined) settings[k][1](JSON.parse(JSON.stringify(v)) as never);
+    }
+    fromBefore({ ...a.s, ...b.s });
+    patchScene({ preset: '' });
+    setMsg({ text: `a mix of "${a.name}" and "${b.name}" (leaning ${Math.round((1 - lean) * 100)}% / ${Math.round(lean * 100)}%) · press again for another · "↶ undo random" brings your settings back · store it as a preset if you like it` });
+  };
   /** the random draw can also put a new chain in the FX channel below (1 to 3 processors from the families allowed in "Random processors") */
   const [randFx, setRandFx] = useState(() => { try { return localStorage.getItem('unpoint.clatter.randfx') === '1'; } catch { return false; } });
   useEffect(() => { try { localStorage.setItem('unpoint.clatter.randfx', randFx ? '1' : '0'); } catch { /* not kept */ } }, [randFx]);
@@ -4460,6 +4575,22 @@ export function ClatterView() {
               </label>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{presets.map((p) => <Button key={p.name} small active={p.name === presetName.trim()} onClick={() => loadPreset(p.name)}>{p.name}</Button>)}</div>
+            <div style={{ borderTop: '1px solid var(--line)', paddingTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <Button small primary active={jrOn} disabled={presets.length < 2} onClick={journeyToggle} title="the settings glide from preset to preset while Clatter plays, so you hear what lies between them">{jrOn ? `■ stop the journey · towards "${jrNow}"` : '▶ Journey through the presets'}</Button>
+              <Button small disabled={presets.length < 2} onClick={mixPresets} title="one new state made from two presets drawn at random: numbers land between the two, switches and choices come from one or the other">Mix two presets</Button>
+              <Button small active={jrOrder === 'random'} onClick={() => setJrOrder('random')}>random order</Button>
+              <Button small active={jrOrder === 'listed'} onClick={() => setJrOrder('listed')}>as listed</Button>
+              {jrOn && <Button small onClick={() => { const name = `between ${new Date().toLocaleTimeString()}`; const snap = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])); keepPresets([...presets, { name, at: Date.now(), s: JSON.parse(JSON.stringify(snap)) as Record<string, unknown> }].sort((x, y) => x.name.localeCompare(y.name))); setJrSkip((q) => [...q, name]); setMsg({ text: `this moment is stored as preset "${name}" (left out of the journey)` }); }} title="stores the settings as they are right now, between two presets, as a new preset">✚ keep this moment as a preset</Button>}
+            </div>
+            <Slider label="Journey: time from one preset to the next" value={jrLeg} min={5} max={300} step={5} format={(v) => `${v} s`} onChange={setJrLeg} />
+            <Slider label="Journey: stay at each preset" value={jrHold} min={0} max={120} step={1} format={(v) => `${v} s`} onChange={setJrHold} />
+            {presets.length > 1 && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="label">in the journey and the mixes</span>
+              {presets.map((p) => <Button key={p.name} small active={!jrSkip.includes(p.name)} onClick={() => setJrSkip((q) => (q.includes(p.name) ? q.filter((n) => n !== p.name) : [...q, p.name]))}>{p.name}</Button>)}
+              <Button small onClick={() => setJrSkip([])}>all</Button>
+              <Button small onClick={() => setJrSkip(presets.map((p) => p.name))}>none</Button>
+            </div>}
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The journey moves every number of the settings smoothly; switches, modes and choices change half way. The sounds in the banks stay the same. Your settings before the journey come back with "↶ undo random".</span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
               <span className="label">Starting points</span>
               {Object.keys(STARTS).map((n) => <Button key={n} small onClick={() => startFrom(n)} title={STARTS[n].tip}>{n}</Button>)}
