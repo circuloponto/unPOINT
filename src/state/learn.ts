@@ -10,6 +10,7 @@ import type { Pair, PrefModel } from '../lib/learn/prefer';
 import type { Tendency } from '../lib/learn/relate';
 import type { Rep } from '../lib/learn/represent';
 import type { Emb } from '../lib/learn/encoder';
+import type { LongForm } from '../lib/learn/longform';
 
 export type Rating = 'liked' | 'disliked' | 'interesting' | 'unsure';
 export const RATINGS: [Rating, string][] = [['liked', 'like'], ['disliked', 'dislike'], ['interesting', 'interesting, not working'], ['unsure', 'not sure']];
@@ -32,7 +33,10 @@ export interface LearnItem {
 export interface Kept { id: string; name: string; createdAt: number; examples: string[]; dev: number[]; tendencies: Tendency[]; notes: string; analysisVersion: string }
 export interface Experiment { id: string; relId: string; at: number; patch: Record<string, unknown> }
 
-interface Data { items: Record<string, LearnItem>; pairs: Pair[]; model: PrefModel | null; kept: Kept[]; experiments: Experiment[] }
+/** the long form read from a whole work (by the work's id), and for each finding whether the composer hears it */
+export interface LongRead { lf: LongForm; heard: Record<string, boolean> }
+
+interface Data { items: Record<string, LearnItem>; pairs: Pair[]; model: PrefModel | null; kept: Kept[]; experiments: Experiment[]; long: Record<string, LongRead> }
 interface LearnState extends Data {
   loaded: boolean;
   /** an experiment waiting for Clatter to apply it (not saved) */
@@ -48,6 +52,9 @@ interface LearnState extends Data {
   removeKept: (id: string) => void;
   tryIt: (relId: string, name: string, patch: Record<string, unknown>) => void;
   takePending: () => LearnState['pending'];
+  setLong: (workId: string, lf: LongForm) => void;
+  /** v: heard, not heard, or null to take the answer back */
+  hear: (workId: string, findingId: string, v: boolean | null) => void;
 }
 
 export const useLearn = create<LearnState>((set, get) => {
@@ -55,17 +62,17 @@ export const useLearn = create<LearnState>((set, get) => {
   const persist = () => {
     if (timer != null) clearTimeout(timer);
     timer = window.setTimeout(() => {
-      const { items, pairs, model, kept, experiments } = get();
-      void db.saveLearn({ items, pairs, model, kept, experiments } satisfies Data);
+      const { items, pairs, model, kept, experiments, long } = get();
+      void db.saveLearn({ items, pairs, model, kept, experiments, long } satisfies Data);
     }, 400);
   };
   const upd = (f: (s: LearnState) => Partial<LearnState>) => { set(f); persist(); };
   return {
-    items: {}, pairs: [], model: null, kept: [], experiments: [], loaded: false, pending: null, active: null,
+    items: {}, pairs: [], model: null, kept: [], experiments: [], long: {}, loaded: false, pending: null, active: null,
     async load() {
       if (get().loaded) return;
       const d = (await db.loadLearn()) as Partial<Data> | undefined;
-      set({ items: d?.items ?? {}, pairs: d?.pairs ?? [], model: d?.model ?? null, kept: d?.kept ?? [], experiments: d?.experiments ?? [], loaded: true });
+      set({ items: d?.items ?? {}, pairs: d?.pairs ?? [], model: d?.model ?? null, kept: d?.kept ?? [], experiments: d?.experiments ?? [], long: d?.long ?? {}, loaded: true });
     },
     setItem: (id, p) => upd((s) => ({ items: { ...s.items, [id]: { origin: 'reference', ...s.items[id], ...p } } })),
     addPair: (p) => upd((s) => ({ pairs: [...s.pairs, p] })),
@@ -78,6 +85,14 @@ export const useLearn = create<LearnState>((set, get) => {
       upd((s) => ({ experiments: [...s.experiments, exp] }));
       set({ pending: { relId, name, patch, expId: exp.id } });
     },
+    setLong: (workId, lf) => upd((s) => ({ long: { ...s.long, [workId]: { lf, heard: {} } } })),
+    hear: (workId, findingId, v) => upd((s) => {
+      const cur = s.long[workId];
+      if (!cur) return {};
+      const heard = { ...cur.heard };
+      if (v === null) delete heard[findingId]; else heard[findingId] = v;
+      return { long: { ...s.long, [workId]: { ...cur, heard } } };
+    }),
     takePending() {
       const p = get().pending;
       if (p) set({ pending: null, active: { expId: p.expId, relId: p.relId } });

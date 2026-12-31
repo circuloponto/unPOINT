@@ -9,7 +9,7 @@ import { engine } from '../../audio/engine';
 import { fxIn } from '../../audio/fxChannel';
 import { Button, Panel } from '../../components/ui';
 import { store as db } from '../../lib/db';
-import { REGISTRY, capName, translateAll, unverified } from '../../lib/learn/capability';
+import { BUILT_FROM_GAPS, REGISTRY, capName, rankGaps, translateAll, unverified } from '../../lib/learn/capability';
 import { ENC_VERSION, alike, embDev, embed, meanRow, project } from '../../lib/learn/encoder';
 import { scoreOf, trainPref } from '../../lib/learn/prefer';
 import { DEV_VERSION, develop, distance, groups, scaleOf, scaled, type Tendency } from '../../lib/learn/relate';
@@ -18,6 +18,7 @@ import { useCorpus } from '../../state/corpus';
 import { RATINGS, useLearn, type Kept } from '../../state/learn';
 import { useApp } from '../../state/store';
 import { ScreenFrame } from '../ScreenFrame';
+import { LearnLong } from './LearnLong';
 
 const note = { textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 } as const;
 const row = { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } as const;
@@ -69,22 +70,24 @@ export function LearnView() {
     return b;
   };
   const stop = () => { try { playing.current?.stop(); } catch { /* already stopped */ } playing.current = null; };
-  const play = async (segId: string) => {
+  const playSpan = async (workId: string, start: number, secs: number) => {
     stop();
-    const s = segs.find((x) => x.id === segId);
-    if (!s) return;
     try {
-      const b = await bufOf(s.workId);
+      const b = await bufOf(workId);
       const ctx = await engine.ensure();
       const src = ctx.createBufferSource();
       src.buffer = b;
       src.connect(fxIn('learn', ctx));
-      src.start(0, s.startTime, Math.max(0.05, s.endTime - s.startTime));
+      src.start(0, Math.max(0, start), Math.max(0.05, secs));
       playing.current = src;
     } catch (e) { setMsg(e instanceof Error ? e.message : 'could not play it'); }
   };
-  const analyse = async (segId: string) => {
+  const play = async (segId: string) => {
     const s = segs.find((x) => x.id === segId);
+    if (s) await playSpan(s.workId, s.startTime, s.endTime - s.startTime);
+  };
+  const analyse = async (segId: string, seg?: { workId: string; startTime: number; endTime: number }) => {
+    const s = seg ?? segs.find((x) => x.id === segId);
     if (!s) return;
     const b = await bufOf(s.workId);
     const ch = Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
@@ -102,6 +105,13 @@ export function LearnView() {
     }
     setBusy('');
     setMsg(`${todo.length - bad} excerpt${todo.length - bad === 1 ? '' : 's'} measured${bad ? `, ${bad} could not be read` : ''}`);
+  };
+
+  /** a stretch found in a whole work joins the excerpts, measured, so it can be rated and compared */
+  const markExcerpt = async (workId: string, start: number, end: number, label: string) => {
+    const seg = C.addSegment(workId, start, end);
+    C.updateSegment(seg.id, { label });
+    try { await analyse(seg.id, seg); setMsg(`"${label}" is in the excerpts, measured: rate it and compare it above`); } catch { setMsg(`"${label}" is in the excerpts, but could not be measured`); }
   };
 
   const encodeAll = async () => {
@@ -194,6 +204,8 @@ export function LearnView() {
     ['the model cannot tell', [...scored].sort((a, b) => b.unsure - a.unsure).slice(0, 3)],
     ['unlike the other performances', [...scored].sort((a, b) => b.far - a.far).slice(0, 3)],
   ];
+
+  const gaps = rankGaps(Lr.kept.map((k) => ({ name: k.name, keys: k.tendencies.map((t) => t.key), liked: k.examples.filter((id) => item(id)?.rating === 'liked' || item(id)?.rating === 'interesting').length })));
 
   const keptCard = (k: Kept) => {
     const tr = translateAll(k.tendencies.map((t) => t.key));
@@ -306,6 +318,24 @@ export function LearnView() {
             {Lr.kept.map(keptCard)}
           </Panel>
 
+          <Panel title="Gaps · what to build next">
+            <span className="label" style={note}>What your kept relationships still need that Clatter does not have, the most worth building first: needed by more relationships, by ones whose examples you like or find interesting, and smaller to build. Each has a proposal and a listening test. Nothing here is built automatically; tell me which one to build.</span>
+            {!gaps.length && <span className="label" style={note}>{Lr.kept.length ? 'None of your kept relationships needs something Clatter lacks.' : 'Keep some relationships first.'}</span>}
+            {gaps.map((g, i) => (
+              <div key={g.missing} style={{ borderTop: '1px solid var(--line)', padding: '6px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span className="label" style={{ ...note, color: '#ff9a5a' }}>{i + 1}. {g.missing}</span>
+                <span className="label" style={note}>Needed by {g.needs.length} relationship{g.needs.length === 1 ? '' : 's'}: {g.needs.join(' · ')}{g.liked ? ` · ${g.liked} of their examples liked or interesting` : ''} · size of the work: {g.proposal.effort}</span>
+                <span className="label" style={note}>Proposal: {g.proposal.idea}</span>
+                <span className="label" style={note}>Listening test: {g.proposal.test}</span>
+              </div>
+            ))}
+            {gaps.length > 0 && <div style={row}><Button small onClick={() => { void navigator.clipboard?.writeText(gaps.map((g, i) => `${i + 1}. ${g.missing}\nNeeded by: ${g.needs.join(' | ')}\nSize: ${g.proposal.effort}\nProposal: ${g.proposal.idea}\nTest: ${g.proposal.test}`).join('\n\n')); setMsg('the gap report is on the clipboard'); }}>copy the gap report</Button></div>}
+            {BUILT_FROM_GAPS.map((b) => {
+              const serves = Lr.kept.filter((k) => k.tendencies.some((t) => b.serves.includes(t.key)));
+              return <span key={b.cap} className="label" style={note}>Already built from these gaps: {capName(b.cap)} (settings that move by themselves, in Clatter){serves.length ? ` · it now serves: ${serves.map((k) => k.name).join(' · ')}` : ''}. To judge it, play the same experiment with Travel on and off in Clatter.</span>;
+            })}
+          </Panel>
+
           <Panel title="Find excerpts that develop alike">
             <div style={row}><Button small onClick={discover}>Group the measured excerpts</Button><span className="label" style={note}>Groups are found from the measurements alone; check them by ear before keeping one.</span></div>
             {found?.map((g, i) => (
@@ -316,6 +346,8 @@ export function LearnView() {
               </div>
             ))}
           </Panel>
+
+          <LearnLong bufOf={bufOf} playSpan={playSpan} busy={busy} setBusy={setBusy} setMsg={setMsg} markExcerpt={markExcerpt} />
 
           <Panel title="What Clatter can do (the registry the translator reads)">
             {REGISTRY.map((c) => <span key={c.id} className="label" style={note}>{c.name}: {c.does} · <span style={{ color: c.state === 'in use' ? 'var(--fg)' : '#ff9a5a' }}>{c.state}</span></span>)}

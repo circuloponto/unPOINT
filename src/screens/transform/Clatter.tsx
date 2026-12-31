@@ -65,6 +65,8 @@ import type { Ending, Motion } from './soundObjects';
 import { ENG0, Rack, SYN_KINDS, cleanEng, renderSynth } from './clatterEngines';
 import type { EngSpec } from './clatterEngines';
 import { EnginePanels } from './EnginePanels';
+import { TRAVEL0, TRAVEL_ENDS, TRAVEL_KEYS, TRAVEL_MAX, cleanTravel, laneAt, newLane, ofPos, posOf, showVal, travelKey } from './clatterTravel';
+import type { Lane, TravelEnd, TravelSpec } from './clatterTravel';
 import { DUR_REGIONS, continuityName, continuityText, drawSpanMs, fadeOfRelease, meanSpanMs } from './clatterTime';
 
 /** every random choice in Clatter goes through R. Live it is Math.random; a capture swaps in a seeded generator for the
@@ -2654,6 +2656,9 @@ export function ClatterView() {
 
   /* sources and engines beside the banks: synthetic sounds, a feedback network, a drone, reaction and build-up, live input */
   const [eng, setEng] = useState<EngSpec>(ENG0);
+  /* Travel: settings that move by themselves while Clatter plays */
+  const [trav, setTrav] = useState<TravelSpec>(TRAVEL0);
+  const [travGo, setTravGo] = useState(0);
   const engS = useRef(eng);
   engS.current = eng;
   const runS = useRef(running);
@@ -3564,7 +3569,43 @@ export function ClatterView() {
     furOn: [furOn, setFurOn], furAmt: [furAmt, setFurAmt], furDrive: [furDrive, setFurDrive], furFb: [furFb, setFurFb], furMotion: [furMotion, setFurMotion], furCuts: [furCuts, setFurCuts], furDb: [furDb, setFurDb], furDyn: [furDyn, setFurDyn], furKinds: [furKinds, setFurKinds],
     binOn: [binOn, setBinOn], binAround: [binAround, setBinAround], cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop], cycRev: [cycRev, setCycRev], cycObj: [cycObj, setCycObj], cycObjDb: [cycObjDb, setCycObjDb],
     form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
+    trav: [trav, (v: TravelSpec) => setTrav(cleanTravel(v))],
   };
+  /** all but the newest sounding voice stop at once (the reverb tail and the feedback network ring on) */
+  const cutToOne = () => {
+    const all = [...act.current];
+    if (all.length < 2) return;
+    const now = all[0].duck.context.currentTime;
+    for (const a of all.slice(0, -1)) letGo(a, now, 0.03);
+  };
+  const setRef = useRef(settings);
+  setRef.current = settings;
+  const cutRef = useRef(cutToOne);
+  cutRef.current = cutToOne;
+  // Travel: while Clatter plays, each lane moves its setting; it begins when Clatter starts, or when the travel is changed
+  useEffect(() => {
+    if (!running || !trav.on) return;
+    const lanes = trav.lanes.filter((l) => l.on);
+    if (!lanes.length) return;
+    const t0 = performance.now();
+    const last = lanes.map(() => NaN);
+    const seen = lanes.map(() => 0);
+    let id = 0;
+    const tick = () => {
+      const t = (performance.now() - t0) / 1000;
+      let all = true;
+      lanes.forEach((l, i) => {
+        const p = laneAt(l, t);
+        if (p.arrived > seen[i]) { seen[i] = p.arrived; if (l.then === 'cut') cutRef.current(); }
+        if (p.value !== last[i]) { last[i] = p.value; setRef.current[l.key]?.[1](p.value as never); }
+        if (!p.done) all = false;
+      });
+      if (all) window.clearInterval(id);
+    };
+    id = window.setInterval(tick, 250);
+    tick();
+    return () => window.clearInterval(id);
+  }, [running, trav, travGo]);
   const keepPresets = (next: typeof presets) => { setPresets(next); try { localStorage.setItem('unpoint.clatter.presets', JSON.stringify(next)); } catch { setMsg({ text: 'the browser would not store the presets: use "export presets" to keep them', error: true }); } };
   const savePreset = () => {
     const name = presetName.trim();
@@ -3584,6 +3625,7 @@ export function ClatterView() {
     if (!('bodyOn' in s)) setBodyOn(false);
     if (!('eng' in s)) setEng(ENG0);
     if (!('objOn' in s)) setObjOn(false);
+    if (!('trav' in s)) setTrav(TRAVEL0);
     const tj = s.trajOn as Record<string, boolean> | undefined;
     if (tj && typeof tj === 'object' && !('current' in tj)) setTrajOn((c) => ({ ...c, current: false }));
   };
@@ -4155,6 +4197,32 @@ export function ClatterView() {
           </Panel>
           <Panel title="Form · arcs and meta structure" aside={<span className="label">moves the settings over time</span>}>
             <FormPanel spec={form} setSpec={setForm} running={running} setRunning={setRunning} onShape={onShape} stopRef={formStop} />
+          </Panel>
+          <Panel title="Travel · settings that move by themselves" aside={<Button small active={trav.on} onClick={() => setTrav({ ...trav, on: !trav.on })}>{trav.on ? 'on' : 'off'}</Button>}>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Each line moves one setting from a value to another over a set time. The travel begins when Clatter starts, and again whenever you change it here. You will see the setting's own slider move; it stays where the travel leaves it. Off: nothing moves.</span>
+            {trav.lanes.map((l, i) => {
+              const k = travelKey(l.key);
+              const put = (p: Partial<Lane>) => setTrav({ ...trav, lanes: trav.lanes.map((x, j) => (j === i ? { ...x, ...p } : x)) });
+              return (
+                <div key={i} style={{ borderTop: '1px solid var(--line)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <Button small active={l.on} onClick={() => put({ on: !l.on })}>{l.on ? 'on' : 'off'}</Button>
+                    <select className="select" value={l.key} onChange={(e) => { const nk = travelKey(e.target.value); put({ key: nk.key, from: nk.min, to: nk.max }); }} aria-label="the setting that travels">{TRAVEL_KEYS.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}</select>
+                    <select className="select" value={l.then} onChange={(e) => put({ then: e.target.value as TravelEnd })} aria-label="on arrival">{TRAVEL_ENDS.map(([v, text]) => <option key={v} value={v}>on arrival: {text}</option>)}</select>
+                    <Button small onClick={() => setTrav({ ...trav, lanes: trav.lanes.filter((_, j) => j !== i) })}>remove</Button>
+                  </div>
+                  <Slider label="From" value={posOf(k, l.from)} min={0} max={1000} step={1} format={() => showVal(k, l.from)} onChange={(v) => put({ from: ofPos(k, v) })} />
+                  <Slider label="To" value={posOf(k, l.to)} min={0} max={1000} step={1} format={() => showVal(k, l.to)} onChange={(v) => put({ to: ofPos(k, v) })} />
+                  <Slider label="Over" value={l.secs} min={2} max={600} step={1} format={(v) => `${v} s`} onChange={(v) => put({ secs: v })} />
+                </div>
+              );
+            })}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <Button small disabled={trav.lanes.length >= TRAVEL_MAX} onClick={() => setTrav({ on: true, lanes: [...trav.lanes, newLane(TRAVEL_KEYS.find((x) => !trav.lanes.some((q) => q.key === x.key))?.key)] })}>+ a setting that travels</Button>
+              <Button small onClick={() => setTravGo((n) => n + 1)}>start the travel again</Button>
+              <Button small onClick={cutToOne} title="all but the newest sounding voice stop at once">cut to one voice now</Button>
+            </div>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The band-pass centre only sounds with "Band-pass on everything" on, Grid snap with the Grid on, Continuity with Continuity on, entrances per minute with Sound objects on.</span>
           </Panel>
           <Panel title={`Presets · ${presets.length}`} aside={<span className="label">every setting, not the sounds in the banks</span>}>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
