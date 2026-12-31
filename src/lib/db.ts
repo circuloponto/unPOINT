@@ -164,6 +164,13 @@ export const store = {
   async saveCorpus(v: unknown) {
     await (await db()).put('corpus', v, 'data');
   },
+  /** Learning (ratings, developments, the preference model, kept relationships): one record beside the corpus */
+  async loadLearn(): Promise<unknown> {
+    return (await db()).get('corpus', 'learn');
+  },
+  async saveLearn(v: unknown) {
+    await (await db()).put('corpus', v, 'learn');
+  },
   async saveRef(id: string, blob: Blob) {
     await (await db()).put('refaudio', blob, id);
   },

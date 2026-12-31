@@ -1,0 +1,301 @@
+/**
+ * Learning: excerpts of reference works and of Clatter's own performances are rated and compared; each is measured over
+ * time; a small model learns what the composer prefers; developments are kept as knowledge and translated into what
+ * Clatter can do, with what it cannot do written down as a gap. Nothing here leaves the computer.
+ */
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { decodeBlob } from '../../audio/buffers';
+import { engine } from '../../audio/engine';
+import { fxIn } from '../../audio/fxChannel';
+import { Button, Panel } from '../../components/ui';
+import { store as db } from '../../lib/db';
+import { REGISTRY, capName, translateAll, unverified } from '../../lib/learn/capability';
+import { scoreOf, trainPref } from '../../lib/learn/prefer';
+import { DEV_VERSION, develop, distance, groups, scaleOf, scaled, type Tendency } from '../../lib/learn/relate';
+import { column, represent } from '../../lib/learn/represent';
+import { useCorpus } from '../../state/corpus';
+import { RATINGS, useLearn, type Kept } from '../../state/learn';
+import { useApp } from '../../state/store';
+import { ScreenFrame } from '../ScreenFrame';
+
+const note = { textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 } as const;
+const row = { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } as const;
+const STATUS = { direct: 'Clatter can do this', approximate: 'Clatter can come near this', gap: 'Clatter cannot do this yet' } as const;
+
+/** tendencies shared by several excerpts: those at least half of them show, with their average confidence */
+function shared(list: Tendency[][]): Tendency[] {
+  const by = new Map<string, Tendency[]>();
+  for (const l of list) for (const t of l) by.set(t.key, [...(by.get(t.key) ?? []), t]);
+  return [...by.values()].filter((v) => v.length * 2 >= list.length).map((v) => ({ key: v[0].key, text: v[0].text, conf: v.reduce((s, t) => s + t.conf, 0) / list.length })).sort((a, b) => b.conf - a.conf);
+}
+const meanDev = (rows: number[][]) => rows[0].map((_, c) => rows.reduce((s, r) => s + r[c], 0) / rows.length);
+
+export function LearnView() {
+  const setView = useApp((s) => s.setView);
+  const C = useCorpus();
+  const Lr = useLearn();
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState('');
+  const [sel, setSel] = useState<string | null>(null);
+  const [pair, setPair] = useState<[string, string] | null>(null);
+  const [found, setFound] = useState<string[][] | null>(null);
+  const bufs = useRef(new Map<string, AudioBuffer>());
+  const playing = useRef<AudioBufferSourceNode | null>(null);
+  const cv = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => { void C.load(); void Lr.load(); return () => stop(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const segs = C.segments;
+  const workOf = (segId: string) => C.works.find((w) => w.id === segs.find((s) => s.id === segId)?.workId);
+  const nameOf = (segId: string) => { const s = segs.find((x) => x.id === segId); const w = workOf(segId); return s ? `${s.label}${w ? ` · ${w.title || w.sourceFileName}` : ''}` : '(removed excerpt)'; };
+  const item = (id: string) => Lr.items[id];
+  const analysed = segs.filter((s) => item(s.id)?.dev && item(s.id)?.devVersion === DEV_VERSION);
+  const scale = useMemo(() => (analysed.length ? scaleOf(analysed.map((s) => item(s.id)!.dev!)) : null), [Lr.items, segs]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sc = (id: string) => { const d = item(id)?.dev; return Lr.model && d ? scoreOf(Lr.model, d) : null; };
+
+  const bufOf = async (workId: string) => {
+    const hit = bufs.current.get(workId);
+    if (hit) return hit;
+    const blob = await db.loadRef(workId);
+    if (!blob) throw new Error('the audio of this work is missing from the app');
+    const b = await decodeBlob(blob);
+    bufs.current.set(workId, b);
+    return b;
+  };
+  const stop = () => { try { playing.current?.stop(); } catch { /* already stopped */ } playing.current = null; };
+  const play = async (segId: string) => {
+    stop();
+    const s = segs.find((x) => x.id === segId);
+    if (!s) return;
+    try {
+      const b = await bufOf(s.workId);
+      const ctx = await engine.ensure();
+      const src = ctx.createBufferSource();
+      src.buffer = b;
+      src.connect(fxIn('learn', ctx));
+      src.start(0, s.startTime, Math.max(0.05, s.endTime - s.startTime));
+      playing.current = src;
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'could not play it'); }
+  };
+  const analyse = async (segId: string) => {
+    const s = segs.find((x) => x.id === segId);
+    if (!s) return;
+    const b = await bufOf(s.workId);
+    const ch = Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
+    const rep = represent(ch, b.sampleRate, s.startTime, s.endTime);
+    const d = develop(rep);
+    Lr.setItem(segId, { rep, dev: d.dev, tendencies: d.tendencies, devVersion: DEV_VERSION });
+  };
+  const analyseAll = async () => {
+    const todo = segs.filter((s) => !(item(s.id)?.dev && item(s.id)?.devVersion === DEV_VERSION));
+    let bad = 0;
+    for (let i = 0; i < todo.length; i++) {
+      setBusy(`measuring ${i + 1} of ${todo.length}`);
+      await new Promise((r) => setTimeout(r, 10));
+      try { await analyse(todo[i].id); } catch { bad++; }
+    }
+    setBusy('');
+    setMsg(`${todo.length - bad} excerpt${todo.length - bad === 1 ? '' : 's'} measured${bad ? `, ${bad} could not be read` : ''}`);
+  };
+
+  /** the next two to compare: not compared before, and the pair the model is least able to tell apart */
+  const nextPair = () => {
+    const ids = analysed.map((s) => s.id);
+    const done = new Set(Lr.pairs.map((p) => [p.a, p.b].sort().join('|')));
+    let best: [string, string] | null = null, bestV = Infinity;
+    for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+      if (done.has([ids[i], ids[j]].sort().join('|'))) continue;
+      const a = sc(ids[i]), b = sc(ids[j]);
+      const v = (a && b ? Math.abs(a.score - b.score) - a.unsure - b.unsure : 0) + Math.random() * 0.3;
+      if (v < bestV) { bestV = v; best = Math.random() < 0.5 ? [ids[i], ids[j]] : [ids[j], ids[i]]; }
+    }
+    setPair(best);
+    if (!best) setMsg(ids.length < 2 ? 'measure at least two excerpts first' : 'every pair has been compared');
+  };
+  const choose = (choice: 'a' | 'b' | 'both' | 'neither' | 'unsure') => {
+    if (!pair) return;
+    stop();
+    Lr.addPair({ a: pair[0], b: pair[1], choice, at: Date.now() });
+    nextPair();
+  };
+  const train = () => {
+    const devs: Record<string, number[]> = {};
+    for (const s of analysed) devs[s.id] = item(s.id)!.dev!;
+    const m = trainPref(devs, Lr.pairs, Object.fromEntries(Object.entries(Lr.items).map(([k, v]) => [k, v.rating])), Lr.model?.version ?? 0);
+    if (!m) { setMsg('nothing to learn from yet: compare some pairs, or mark some excerpts liked and some disliked'); return; }
+    Lr.setModel(m);
+    setMsg(`model ${m.version} trained on ${m.pairs} comparison${m.pairs === 1 ? '' : 's'}${m.held !== null ? ` · it guessed ${Math.round(m.held * 100)}% of comparisons it had not seen` : ' · too few comparisons to check it yet (6 are needed)'}`);
+  };
+  const discover = () => {
+    if (!scale || analysed.length < 4) { setMsg('at least four measured excerpts are needed'); return; }
+    const lab = groups(analysed.map((s) => scaled(item(s.id)!.dev!, scale)), Math.max(2, Math.min(6, Math.round(analysed.length / 3))));
+    const out: string[][] = [];
+    lab.forEach((g, i) => { (out[g] ??= []).push(analysed[i].id); });
+    setFound(out.filter((g) => g && g.length > 1));
+  };
+  const keepFrom = (ids: string[], name: string) => {
+    const its = ids.map(item).filter((x) => x?.dev);
+    if (!its.length) return;
+    Lr.keep({ name, examples: ids, dev: meanDev(its.map((x) => x!.dev!)), tendencies: shared(its.map((x) => x!.tendencies ?? [])), notes: '', analysisVersion: DEV_VERSION });
+    setMsg(`kept as "${name}"`);
+  };
+
+  // the selected excerpt's curves: level, brightness, and where it changes
+  const selItem = sel ? item(sel) : undefined;
+  useEffect(() => {
+    const c = cv.current;
+    const rep = selItem?.rep;
+    if (!c || !rep) return;
+    const g = c.getContext('2d');
+    if (!g) return;
+    g.clearRect(0, 0, c.width, c.height);
+    const line = (vals: number[], color: string, max = 1) => {
+      g.strokeStyle = color;
+      g.beginPath();
+      vals.forEach((v, i) => { const x = (i / Math.max(1, vals.length - 1)) * c.width; const y = c.height - 4 - (Math.min(max, v) / max) * (c.height - 8); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
+      g.stroke();
+    };
+    line(column(rep, 0), '#e8e8e8');
+    line(column(rep, 1), '#6fb7ff');
+    const nov = develop(rep).novelty;
+    line(nov, '#ff9a5a', Math.max(0.2, ...nov));
+  }, [selItem?.rep]);
+  const near = sel && scale && selItem?.dev ? analysed.filter((s) => s.id !== sel).map((s) => ({ id: s.id, d: distance(scaled(selItem.dev!, scale), scaled(item(s.id)!.dev!, scale)) })).sort((a, b) => a.d - b.d).slice(0, 3) : [];
+
+  const tendLine = (t: Tendency[]) => (t.length ? t.slice(0, 3).map((x) => `${x.text} (${Math.round(x.conf * 100)}%)`).join(' · ') : 'no clear tendency measured');
+  // what to listen to next among Clatter's own performances
+  const gen = analysed.filter((s) => item(s.id)?.origin === 'generated');
+  const scored = gen.map((s) => ({ id: s.id, ...(sc(s.id) ?? { score: 0, unsure: 0 }), far: scale ? Math.min(...gen.filter((o) => o.id !== s.id).map((o) => distance(scaled(item(s.id)!.dev!, scale), scaled(item(o.id)!.dev!, scale))), 9) : 0 }));
+  const lists: [string, typeof scored][] = [
+    ['the model expects you to like', [...scored].sort((a, b) => b.score - a.score).slice(0, 3)],
+    ['the model cannot tell', [...scored].sort((a, b) => b.unsure - a.unsure).slice(0, 3)],
+    ['unlike the other performances', [...scored].sort((a, b) => b.far - a.far).slice(0, 3)],
+  ];
+
+  const keptCard = (k: Kept) => {
+    const tr = translateAll(k.tendencies.map((t) => t.key));
+    const un = unverified(tr.uses);
+    const tries = Object.entries(Lr.items).filter(([, v]) => v.experimentOf && Lr.experiments.find((e) => e.id === v.experimentOf)?.relId === k.id);
+    const report = [`Relationship: ${k.name}`, `Observed (measured, not how it was made): ${k.tendencies.map((t) => t.text).join('; ') || 'nothing clear'}`, `Status: ${STATUS[tr.status]}`, `Exists in Clatter: ${tr.uses.map(capName).join(', ') || 'nothing'}`, `Missing: ${tr.missing.join('; ') || 'nothing'}`, `By hand: ${tr.byHand.join('; ') || 'nothing'}`, `Experiment: ${tr.experiment}`, `Examples: ${k.examples.map(nameOf).join(' | ')}`].join('\n');
+    return (
+      <div key={k.id} style={{ border: '1px solid var(--line-strong)', padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={row}>
+          <input value={k.name} onChange={(e) => Lr.updateKept(k.id, { name: e.target.value })} style={{ flex: 1, minWidth: 160, background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '6px 10px' }} />
+          <span className="label" style={{ color: tr.status === 'gap' ? '#ff9a5a' : 'var(--fg)' }}>{STATUS[tr.status]}</span>
+        </div>
+        <span className="label" style={note}>Measured in its examples: {tendLine(k.tendencies)}</span>
+        <span className="label" style={note}>Examples: {k.examples.map((id) => <Button key={id} small onClick={() => void play(id)}>▶ {nameOf(id)}</Button>)}{sel && !k.examples.includes(sel) && item(sel)?.dev && <Button small onClick={() => { const ids = [...k.examples, sel]; const its = ids.map(item).filter((x) => x?.dev); Lr.updateKept(k.id, { examples: ids, dev: meanDev(its.map((x) => x!.dev!)), tendencies: shared(its.map((x) => x!.tendencies ?? [])) }); }}>+ add the selected excerpt</Button>}</span>
+        {tr.uses.length > 0 && <span className="label" style={note}>Would use: {tr.uses.map(capName).join(', ')}{un.length ? ` · not yet verified by listening: ${un.map(capName).join(', ')}` : ''}</span>}
+        {tr.missing.length > 0 && <span className="label" style={{ ...note, color: '#ff9a5a' }}>Missing in Clatter: {tr.missing.join(' · ')}</span>}
+        {tr.byHand.length > 0 && <span className="label" style={note}>By hand: {tr.byHand.join(' · ')}</span>}
+        <span className="label" style={note}>Experiment: {tr.experiment}</span>
+        {tries.length > 0 && <span className="label" style={note}>Performances kept from its experiments: {tries.map(([id, v]) => <Button key={id} small onClick={() => { setSel(id); void play(id); }}>▶ {nameOf(id)}{v.rating ? ` · ${v.rating}` : ''}</Button>)}</span>}
+        <textarea value={k.notes} onChange={(e) => Lr.updateKept(k.id, { notes: e.target.value })} placeholder="your notes on this relationship" rows={2} style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '6px 10px', fontFamily: 'inherit' }} />
+        <div style={row}>
+          {tr.patch && <Button small primary onClick={() => { Lr.tryIt(k.id, k.name, tr.patch!); setView('clatter'); }}>Try it in Clatter →</Button>}
+          <Button small onClick={() => { void navigator.clipboard?.writeText(report); setMsg('the report is on the clipboard'); }}>copy the report</Button>
+          <Button small onClick={() => Lr.removeKept(k.id)}>remove</Button>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <ScreenFrame
+      title="Learning"
+      subtitle="study · what you prefer, how passages develop, what Clatter can and cannot do"
+      noLibrary
+      main={
+        <>
+          <div style={row}>
+            <Button small onClick={() => setView('corpus')}>← Corpus: add reference works and mark excerpts</Button>
+            <Button small onClick={() => setView('clatter')}>Clatter →</Button>
+            <Button small primary disabled={!!busy} onClick={() => void analyseAll()}>Measure the excerpts</Button>
+            <Button small onClick={stop}>■ stop</Button>
+            <span className="label" style={note}>{busy || msg}</span>
+          </div>
+          <span className="label" style={note}>Everything here is computed and kept on this computer. The measurements describe what can be heard in an excerpt, never how it was made. The preference model learns your taste, not quality. Reference audio is never sent anywhere and never offered to Clatter as sound.</span>
+
+          <Panel title={`Excerpts · ${segs.length} (${analysed.length} measured)`}>
+            {!segs.length && <span className="label" style={note}>No excerpts yet. In the Corpus, load a reference work and drag on its timeline to mark excerpts. In Clatter, "✚ to Learning" keeps the last 30 seconds of what it played.</span>}
+            {segs.map((s) => {
+              const it = item(s.id);
+              const p = sc(s.id);
+              return (
+                <div key={s.id} style={{ ...row, borderTop: '1px solid var(--line)', padding: '6px 0', background: sel === s.id ? 'rgba(255,255,255,0.05)' : undefined }}>
+                  <Button small onClick={() => { setSel(s.id); void play(s.id); }}>▶</Button>
+                  <span style={{ minWidth: 200, cursor: 'pointer' }} onClick={() => setSel(s.id)}>{nameOf(s.id)} <span className="label" style={note}>· {(s.endTime - s.startTime).toFixed(1)} s · {it?.origin === 'generated' ? 'Clatter' : 'reference'}</span></span>
+                  {RATINGS.map(([r, text]) => <Button key={r} small active={it?.rating === r} onClick={() => Lr.setItem(s.id, { rating: it?.rating === r ? undefined : r })}>{text}</Button>)}
+                  <span className="label" style={{ ...note, flex: 1, minWidth: 200 }}>{it?.tendencies ? tendLine(it.tendencies) : 'not measured'}{p ? ` · predicted ${p.score >= 0 ? '+' : ''}${p.score.toFixed(2)} ± ${p.unsure.toFixed(2)}` : ''}</span>
+                </div>
+              );
+            })}
+          </Panel>
+
+          <Panel title={`Compare two · ${Lr.pairs.length} done`}>
+            <span className="label" style={note}>Listen to both, then say which works better for you. This is what the model learns most from.</span>
+            {pair ? (
+              <>
+                <div style={row}><Button onClick={() => void play(pair[0])}>▶ A</Button><span className="label" style={note}>{nameOf(pair[0])}</span></div>
+                <div style={row}><Button onClick={() => void play(pair[1])}>▶ B</Button><span className="label" style={note}>{nameOf(pair[1])}</span></div>
+                <div style={row}>
+                  <Button small primary onClick={() => choose('a')}>A works better</Button>
+                  <Button small primary onClick={() => choose('b')}>B works better</Button>
+                  <Button small onClick={() => choose('both')}>both work</Button>
+                  <Button small onClick={() => choose('neither')}>neither works</Button>
+                  <Button small onClick={() => choose('unsure')}>not sure</Button>
+                  <Button small onClick={nextPair}>another pair</Button>
+                </div>
+              </>
+            ) : <Button small onClick={nextPair}>Give me a pair</Button>}
+          </Panel>
+
+          <Panel title="Preference model">
+            <div style={row}>
+              <Button small primary onClick={train}>Train on my comparisons and ratings</Button>
+              {Lr.model && <Button small onClick={() => Lr.setModel(null)}>forget the model</Button>}
+            </div>
+            <span className="label" style={note}>{Lr.model ? `Model ${Lr.model.version}, trained ${new Date(Lr.model.trainedAt).toLocaleString()} on ${Lr.model.pairs} comparison${Lr.model.pairs === 1 ? '' : 's'}. ${Lr.model.held !== null ? `It guessed ${Math.round(Lr.model.held * 100)}% of the comparisons it was not shown (50% is chance).` : 'Too few decided comparisons to check it (6 are needed).'}` : 'No model yet.'} A small ranking model: it weighs the measured development of an excerpt to predict which of two you would prefer. "±" is how much it disagrees with itself. It is optional and changes nothing in Clatter.</span>
+            {gen.length > 1 && lists.map(([title, l]) => <div key={title} style={row}><span className="label" style={note}>Clatter performances {title}:</span>{l.map((x) => <Button key={x.id} small onClick={() => { setSel(x.id); void play(x.id); }}>▶ {nameOf(x.id)}</Button>)}</div>)}
+          </Panel>
+
+          <Panel title="The selected excerpt">
+            {!sel || !selItem?.rep ? <span className="label" style={note}>Select a measured excerpt above.</span> : (
+              <>
+                <canvas ref={cv} width={900} height={120} style={{ width: '100%', height: 120, background: '#000', border: '1px solid var(--line)' }} />
+                <span className="label" style={note}>white: level · blue: brightness · orange: how much it changes from moment to moment</span>
+                {(selItem.tendencies ?? []).map((t) => <span key={t.key} className="label" style={note}>{Math.round(t.conf * 100)}% · {t.text}{t.at !== undefined ? ` (at ${t.at.toFixed(1)} s)` : ''}</span>)}
+                {!(selItem.tendencies ?? []).length && <span className="label" style={note}>No clear tendency was measured. That does not mean nothing happens in it: the measurements are coarse.</span>}
+                {near.length > 0 && <div style={row}><span className="label" style={note}>Develops most like:</span>{near.map((x) => <Button key={x.id} small onClick={() => void play(x.id)}>▶ {nameOf(x.id)}</Button>)}</div>}
+                <div style={row}>
+                  <Button small primary onClick={() => keepFrom([sel], `relationship from ${nameOf(sel)}`)}>Keep its development as a relationship</Button>
+                  <span className="label" style={note}>{STATUS[translateAll((selItem.tendencies ?? []).map((t) => t.key)).status]}</span>
+                </div>
+              </>
+            )}
+          </Panel>
+
+          <Panel title={`Relationships kept · ${Lr.kept.length}`}>
+            <span className="label" style={note}>A kept relationship stays here whether or not Clatter can produce it. For each one the translator says what Clatter has for it, what is missing, and proposes an experiment. "Try it in Clatter" changes only the settings the experiment names; undo is in Clatter.</span>
+            {Lr.kept.map(keptCard)}
+          </Panel>
+
+          <Panel title="Find excerpts that develop alike">
+            <div style={row}><Button small onClick={discover}>Group the measured excerpts</Button><span className="label" style={note}>Groups are found from the measurements alone; check them by ear before keeping one.</span></div>
+            {found?.map((g, i) => (
+              <div key={i} style={{ ...row, borderTop: '1px solid var(--line)', padding: '6px 0' }}>
+                <span className="label" style={note}>group {i + 1}: {tendLine(shared(g.map((id) => item(id)?.tendencies ?? [])))}</span>
+                {g.map((id) => <Button key={id} small onClick={() => void play(id)}>▶ {nameOf(id)}</Button>)}
+                <Button small primary onClick={() => keepFrom(g, `group ${i + 1}`)}>keep as a relationship</Button>
+              </div>
+            ))}
+          </Panel>
+
+          <Panel title="What Clatter can do (the registry the translator reads)">
+            {REGISTRY.map((c) => <span key={c.id} className="label" style={note}>{c.name}: {c.does} · <span style={{ color: c.state === 'in use' ? 'var(--fg)' : '#ff9a5a' }}>{c.state}</span></span>)}
+          </Panel>
+        </>
+      }
+    />
+  );
+}

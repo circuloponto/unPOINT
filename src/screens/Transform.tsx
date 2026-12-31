@@ -22,6 +22,7 @@ import { SpeakView } from './transform/Speak';
 import { VoidView } from './transform/Void';
 import { CouveeView } from './transform/Couvee';
 import { CorpusView } from './transform/Corpus';
+import { LearnView } from './transform/Learn';
 import { StudyView } from './transform/Study';
 import { ClatterView } from './transform/Clatter';
 import { SoundMapView } from './transform/SoundMap';
@@ -41,7 +42,7 @@ const INSTRUMENT_VIEWS: Record<string, [string, ComponentType]> = {
   phono: ['Phonogène', PhonogeneView], micro: ['Micromontage', MicromontageView], waveset: ['Wavesets', WavesetView], morph: ['Morph', MorphView],
   lpg: ['Low-pass gate', LpgView], clatter: ['Clatter', ClatterView], breath: ['Breath', BreathView], loops: ['Loops', LoopsView],
   swarm: ['Swarm', SwarmView], speak: ['Speak', SpeakView], void: ['VOID', VoidView], couvee: ['Couvée', CouveeView],
-  corpus: ['Corpus', CorpusView], study: ['Object study', StudyView], soundmap: ['Sound map', SoundMapView],
+  corpus: ['Corpus', CorpusView], learn: ['Learning', LearnView], study: ['Object study', StudyView], soundmap: ['Sound map', SoundMapView],
 };
 
 /** Turns rendered audio into an AudioBuffer the deck can play. */
