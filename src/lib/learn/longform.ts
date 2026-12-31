@@ -3,7 +3,7 @@
    back changed, what interrupts, where it builds and lets go. Like the excerpt measurements these describe what can be
    heard, never how the work was made, and every finding is there to be checked by ear. */
 import { newSection, type Axis, type FormSpec, type Pt } from '../form';
-import { develop } from './relate';
+import { changed, develop } from './relate';
 import { DIMS, REP_HOP, represent, type Rep } from './represent';
 
 export const LONG_VERSION = 'longform-1';
@@ -46,13 +46,6 @@ export async function representWhole(ch: Float32Array[], sr: number, say: (s: st
     at += part.n * REP_HOP;
   }
   return { version: 'features-1', hop: REP_HOP, n, data, secs: total };
-}
-
-/** what changed between two average rows, in words (the two largest differences) */
-const WORDS: [string, string][] = [['louder', 'quieter'], ['brighter', 'darker'], ['wider in spectrum', 'narrower in spectrum'], ['noisier', 'more pitched'], ['more restless', 'steadier'], ['more attacks', 'fewer attacks'], ['more low', 'less low'], ['more middle', 'less middle'], ['more high', 'less high'], ['wider in space', 'narrower in space']];
-function changed(a: number[], b: number[]): string {
-  const d = b.map((v, i) => ({ i, v: v - a[i] })).filter((x) => Math.abs(x.v) > 0.04).sort((x, y) => Math.abs(y.v) - Math.abs(x.v)).slice(0, 2);
-  return d.length ? d.map((x) => WORDS[x.i][x.v > 0 ? 0 : 1]).join(', ') : 'nearly unchanged';
 }
 
 export function longform(rep: Rep, fullSecs: number): LongForm {

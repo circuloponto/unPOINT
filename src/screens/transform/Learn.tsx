@@ -9,10 +9,10 @@ import { engine } from '../../audio/engine';
 import { fxIn } from '../../audio/fxChannel';
 import { Button, Panel } from '../../components/ui';
 import { store as db } from '../../lib/db';
-import { BUILT_FROM_GAPS, REGISTRY, capName, rankGaps, translateAll, unverified } from '../../lib/learn/capability';
+import { BUILT_FROM_GAPS, REGISTRY, VARIANT_TEXT, capName, rankGaps, translateAll, unverified, variant, type VariantKind } from '../../lib/learn/capability';
 import { ENC_VERSION, alike, embDev, embed, meanRow, project } from '../../lib/learn/encoder';
 import { scoreOf, trainPref } from '../../lib/learn/prefer';
-import { DEV_VERSION, develop, distance, groups, scaleOf, scaled, type Tendency } from '../../lib/learn/relate';
+import { DEV_VERSION, develop, distance, groups, scaleOf, scaled, timeline, type Tendency } from '../../lib/learn/relate';
 import { column, represent } from '../../lib/learn/represent';
 import { useCorpus } from '../../state/corpus';
 import { RATINGS, useLearn, type Kept } from '../../state/learn';
@@ -174,6 +174,19 @@ export function LearnView() {
 
   // the selected excerpt's curves: level, brightness, and where it changes
   const selItem = sel ? item(sel) : undefined;
+  const selSeg = sel ? segs.find((x) => x.id === sel) : undefined;
+  const moments = useMemo(() => (selItem?.rep ? timeline(selItem.rep) : []), [selItem?.rep]);
+  /** between two Clatter performances, one from an experiment and one without: how often the one from an experiment was chosen */
+  const guided = (() => {
+    let won = 0, all = 0;
+    for (const p of Lr.pairs) {
+      const a = item(p.a), b = item(p.b);
+      if (a?.origin !== 'generated' || b?.origin !== 'generated' || !!a.experimentOf === !!b.experimentOf || (p.choice !== 'a' && p.choice !== 'b')) continue;
+      all++;
+      if ((p.choice === 'a') === !!a.experimentOf) won++;
+    }
+    return { won, all };
+  })();
   useEffect(() => {
     const c = cv.current;
     const rep = selItem?.rep;
@@ -211,6 +224,19 @@ export function LearnView() {
     const tr = translateAll(k.tendencies.map((t) => t.key));
     const un = unverified(tr.uses);
     const tries = Object.entries(Lr.items).filter(([, v]) => v.experimentOf && Lr.experiments.find((e) => e.id === v.experimentOf)?.relId === k.id);
+    const go = (kind: VariantKind) => {
+      const v = variant(tr, kind, Lr.experiments.filter((e) => e.relId === k.id).map((e) => e.patch));
+      if (!v) return;
+      Lr.tryIt(k.id, kind === 'proposed' ? k.name : `${k.name} (${kind})`, v.patch, kind);
+      setView('clatter');
+    };
+    const ref = k.examples.find((id) => analysed.some((s) => s.id === id));
+    const rankOf = (id: string) => {
+      if (!ref || !scale || !analysed.some((s) => s.id === id)) return null;
+      const r0 = scaled(featOf(ref), scale);
+      const order = analysed.filter((s) => s.id !== ref).map((s) => ({ id: s.id, d: distance(r0, scaled(featOf(s.id), scale)) })).sort((a, b) => a.d - b.d);
+      return { place: order.findIndex((x) => x.id === id) + 1, of: order.length };
+    };
     const report = [`Relationship: ${k.name}`, `Observed (measured, not how it was made): ${k.tendencies.map((t) => t.text).join('; ') || 'nothing clear'}`, `Status: ${STATUS[tr.status]}`, `Exists in Clatter: ${tr.uses.map(capName).join(', ') || 'nothing'}`, `Missing: ${tr.missing.join('; ') || 'nothing'}`, `By hand: ${tr.byHand.join('; ') || 'nothing'}`, `Experiment: ${tr.experiment}`, `Examples: ${k.examples.map(nameOf).join(' | ')}`].join('\n');
     return (
       <div key={k.id} style={{ border: '1px solid var(--line-strong)', padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -224,10 +250,21 @@ export function LearnView() {
         {tr.missing.length > 0 && <span className="label" style={{ ...note, color: '#ff9a5a' }}>Missing in Clatter: {tr.missing.join(' · ')}</span>}
         {tr.byHand.length > 0 && <span className="label" style={note}>By hand: {tr.byHand.join(' · ')}</span>}
         <span className="label" style={note}>Experiment: {tr.experiment}</span>
-        {tries.length > 0 && <span className="label" style={note}>Performances kept from its experiments: {tries.map(([id, v]) => <Button key={id} small onClick={() => { setSel(id); void play(id); }}>▶ {nameOf(id)}{v.rating ? ` · ${v.rating}` : ''}</Button>)}</span>}
+        {tries.length > 0 && <span className="label" style={note}>Performances kept from its experiments{ref ? ' (how near each came to the first example in how it develops, among all measured excerpts)' : ''}:</span>}
+        {tries.map(([id, v]) => {
+          const r = rankOf(id);
+          const kind = Lr.experiments.find((e) => e.id === v.experimentOf)?.kind;
+          return (
+            <div key={id} style={row}>
+              <Button small onClick={() => { setSel(id); void play(id); }}>▶ {nameOf(id)}{kind ? ` · ${kind}` : ''}{v.rating ? ` · ${v.rating}` : ''}</Button>
+              {r && <span className="label" style={note}>{r.place} of {r.of} nearest</span>}
+              {ref && <Button small onClick={() => { setPair([ref, id]); setMsg('the reference and this performance are in "Compare two"'); }}>compare with the reference</Button>}
+            </div>
+          );
+        })}
         <textarea value={k.notes} onChange={(e) => Lr.updateKept(k.id, { notes: e.target.value })} placeholder="your notes on this relationship" rows={2} style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '6px 10px', fontFamily: 'inherit' }} />
         <div style={row}>
-          {tr.patch && <Button small primary onClick={() => { Lr.tryIt(k.id, k.name, tr.patch!); setView('clatter'); }}>Try it in Clatter →</Button>}
+          {tr.patch && (['proposed', 'varied', 'unfamiliar'] as VariantKind[]).map((kind) => <Button key={kind} small primary={kind === 'proposed'} title={VARIANT_TEXT[kind]} onClick={() => go(kind)}>{kind === 'proposed' ? 'Try it in Clatter →' : kind === 'varied' ? 'a varied version →' : 'an unfamiliar version →'}</Button>)}
           <Button small onClick={() => { void navigator.clipboard?.writeText(report); setMsg('the report is on the clipboard'); }}>copy the report</Button>
           <Button small onClick={() => Lr.removeKept(k.id)}>remove</Button>
         </div>
@@ -293,6 +330,7 @@ export function LearnView() {
               {Lr.model && <Button small onClick={() => Lr.setModel(null)}>forget the model</Button>}
             </div>
             <span className="label" style={note}>{Lr.model ? `Model ${Lr.model.version}, trained ${new Date(Lr.model.trainedAt).toLocaleString()} on ${Lr.model.pairs} comparison${Lr.model.pairs === 1 ? '' : 's'}. ${Lr.model.held !== null ? `It guessed ${Math.round(Lr.model.held * 100)}% of the comparisons it was not shown (50% is chance).` : 'Too few decided comparisons to check it (6 are needed).'}` : 'No model yet.'} A small ranking model: it weighs the measured development of an excerpt to predict which of two you would prefer. "±" is how much it disagrees with itself. It is optional and changes nothing in Clatter. {allEnc ? 'It uses the measurements and the encoder.' : 'It uses the measurements only: once every measured excerpt is encoded with CLAP, the encoder joins in (train again then).'}</span>
+            <span className="label" style={note}>{guided.all ? `Experiments against plain playing: in ${guided.all} comparison${guided.all === 1 ? '' : 's'} between a performance from an experiment and one without, you chose the one from an experiment ${guided.won} time${guided.won === 1 ? '' : 's'}.` : 'To test whether the experiments help: keep some performances from experiments and some from plain playing ("✚ to Learning"), and compare them here. The count will show.'}</span>
             {gen.length > 1 && lists.map(([title, l]) => <div key={title} style={row}><span className="label" style={note}>Clatter performances {title}:</span>{l.map((x) => <Button key={x.id} small onClick={() => { setSel(x.id); void play(x.id); }}>▶ {nameOf(x.id)}</Button>)}</div>)}
           </Panel>
 
@@ -303,6 +341,9 @@ export function LearnView() {
                 <span className="label" style={note}>white: level · blue: brightness · orange: how much it changes from moment to moment</span>
                 {(selItem.tendencies ?? []).map((t) => <span key={t.key} className="label" style={note}>{Math.round(t.conf * 100)}% · {t.text}{t.at !== undefined ? ` (at ${t.at.toFixed(1)} s)` : ''}</span>)}
                 {!(selItem.tendencies ?? []).length && <span className="label" style={note}>No clear tendency was measured. That does not mean nothing happens in it: the measurements are coarse.</span>}
+                {moments.length > 0 && <span className="label" style={note}>What happens when (read from the mixed sound: it says that something enters, leaves or changes, not which layer did):</span>}
+                {moments.map((m) => <div key={m.at} style={row}><Button small onClick={() => selSeg && void playSpan(selSeg.workId, selSeg.startTime + Math.max(0, m.at - 1.5), 8)}>▶ {m.at.toFixed(1)} s</Button><span className="label" style={note}>{m.text} ({Math.round(m.conf * 100)}%)</span></div>)}
+                {selItem.made && <div style={row}><span className="label" style={note}>Made by Clatter ({selItem.made.generator}) · {selItem.made.events.length} sound{selItem.made.events.length === 1 ? '' : 's'} in it · preference model at the time: {selItem.made.model ?? 'none'} · {selItem.made.seed}</span><Button small onClick={() => { void navigator.clipboard?.writeText(JSON.stringify({ made: selItem.made, settings: selItem.settings }, null, 1)); setMsg('how it was made is on the clipboard (the sounds played, with times, paths and chains, and every setting)'); }}>copy how it was made</Button></div>}
                 {soundsLike.length > 0 && <div style={row}><span className="label" style={note}>Sounds most like (to the encoder):</span>{soundsLike.map((x) => <Button key={x.id} small onClick={() => void play(x.id)}>▶ {nameOf(x.id)} · {Math.round(x.a * 100)}%</Button>)}</div>}
                 {near.length > 0 && <div style={row}><span className="label" style={note}>Develops most like:</span>{near.map((x) => <Button key={x.id} small onClick={() => void play(x.id)}>▶ {nameOf(x.id)}</Button>)}</div>}
                 <div style={row}>
@@ -319,7 +360,7 @@ export function LearnView() {
           </Panel>
 
           <Panel title="Gaps · what to build next">
-            <span className="label" style={note}>What your kept relationships still need that Clatter does not have, the most worth building first: needed by more relationships, by ones whose examples you like or find interesting, and smaller to build. Each has a proposal and a listening test. Nothing here is built automatically; tell me which one to build.</span>
+            <span className="label" style={note}>What your kept relationships still need that Clatter does not have, the most worth building first: needed by more relationships, by ones whose examples you like or find interesting, and smaller to build. Each has a proposal and a listening test. Nothing here is built automatically.</span>
             {!gaps.length && <span className="label" style={note}>{Lr.kept.length ? 'None of your kept relationships needs something Clatter lacks.' : 'Keep some relationships first.'}</span>}
             {gaps.map((g, i) => (
               <div key={g.missing} style={{ borderTop: '1px solid var(--line)', padding: '6px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -332,7 +373,7 @@ export function LearnView() {
             {gaps.length > 0 && <div style={row}><Button small onClick={() => { void navigator.clipboard?.writeText(gaps.map((g, i) => `${i + 1}. ${g.missing}\nNeeded by: ${g.needs.join(' | ')}\nSize: ${g.proposal.effort}\nProposal: ${g.proposal.idea}\nTest: ${g.proposal.test}`).join('\n\n')); setMsg('the gap report is on the clipboard'); }}>copy the gap report</Button></div>}
             {BUILT_FROM_GAPS.map((b) => {
               const serves = Lr.kept.filter((k) => k.tendencies.some((t) => b.serves.includes(t.key)));
-              return <span key={b.cap} className="label" style={note}>Already built from these gaps: {capName(b.cap)} (settings that move by themselves, in Clatter){serves.length ? ` · it now serves: ${serves.map((k) => k.name).join(' · ')}` : ''}. To judge it, play the same experiment with Travel on and off in Clatter.</span>;
+              return <span key={b.cap} className="label" style={note}>Built from these gaps: {capName(b.cap)} (in Clatter: {b.where}){serves.length ? ` · it now serves: ${serves.map((k) => k.name).join(' · ')}` : ''}. To judge it, play the same experiment with it on and off.</span>;
             })}
           </Panel>
 

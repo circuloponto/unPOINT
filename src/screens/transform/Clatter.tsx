@@ -1800,7 +1800,7 @@ export function ClatterView() {
   const [intrPct, setIntrPct] = useState(0);
   const [intrCut, setIntrCut] = useState(100);
   const [intrBack, setIntrBack] = useState(true);
-  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number; born?: number; endingAt?: number; ring?: Ring | null; place?: number; panAt?: (t: number) => number }[]>([]);
+  const act = useRef<{ duck: GainNode; src: AudioBufferSourceNode; end: number; born?: number; endingAt?: number; ring?: Ring | null; place?: number; panAt?: (t: number) => number; /** bank P or Q of the scene shown, or a scene sounding apart */ layer?: 'P' | 'Q' | 'apart' }[]>([]);
   /* depth cycle: the sounding voices take turns from front to back */
   const [cycOn, setCycOn] = useState(false);
   const [cycHow, setCycHow] = useState<'clock' | 'sound'>('clock');
@@ -2659,6 +2659,20 @@ export function ClatterView() {
   /* Travel: settings that move by themselves while Clatter plays */
   const [trav, setTrav] = useState<TravelSpec>(TRAVEL0);
   const [travGo, setTravGo] = useState(0);
+  /* built from Learning's gaps: an interruption that hits one layer only; a sound whose inside changes while it lasts; scenes apart whose rate and register are linked to the scene shown */
+  const [intrOnly, setIntrOnly] = useState<'all' | 'P' | 'Q' | 'own'>('all');
+  const [innOn, setInnOn] = useState(false);
+  const [innPct, setInnPct] = useState(50);
+  const [innOct, setInnOct] = useState(4);
+  const [innMin, setInnMin] = useState(3);
+  const [linkOn, setLinkOn] = useState(false);
+  const [linkHow, setLinkHow] = useState<'towards' | 'away'>('towards');
+  const [linkSecs, setLinkSecs] = useState(60);
+  const [linkGo, setLinkGo] = useState(0);
+  const newS = useRef({ intrOnly, innOn, innPct, innOct, innMin, linkOn, linkHow, linkSecs });
+  newS.current = { intrOnly, innOn, innPct, innOct, innMin, linkOn, linkHow, linkSecs };
+  /** what Clatter played lately (the last 400 sounds), so a performance kept for Learning carries its events */
+  const heardLog = useRef<{ at: number; name: string; secs: number; semis: number; path: string; layer: string; chain: string[]; processors: number; how: string }[]>([]);
   const engS = useRef(eng);
   engS.current = eng;
   const runS = useRef(running);
@@ -3054,13 +3068,15 @@ export function ClatterView() {
     if (plan.noise && l.intrPct > 0 && R() * 100 < l.intrPct) {
       const keep = 1 - l.intrCut / 100;
       const back = t0 + Math.max(0.15, plan.dur * 0.9);
-      for (const a of now0) {
+      const only = newS.current.intrOnly;
+      const hit = now0.filter((a) => only === 'all' || (only === 'own' ? (a.layer === 'apart') === !!lo : a.layer === only));
+      for (const a of hit) {
         a.duck.gain.cancelScheduledValues(t0);
         a.duck.gain.setTargetAtTime(keep, t0, 0.004);
         if (keep <= 0.001 && !l.intrBack) { try { a.src.stop(t0 + 0.03); } catch { /* already stopped */ } }
         else if (l.intrBack) a.duck.gain.setTargetAtTime(1, back, 0.25);
       }
-      if (now0.length) setMsg({ text: `noise interrupts ${now0.length} sound${now0.length > 1 ? 's' : ''} (${l.intrCut}%)` });
+      if (hit.length) setMsg({ text: `noise interrupts ${hit.length} sound${hit.length > 1 ? 's' : ''} (${l.intrCut}%)${hit.length < now0.length ? ` · ${now0.length - hit.length} left alone` : ''}` });
     }
     // Slow reading: this sound is read slowly with grains instead of played once
     if (l.mode === 'metastable' && !lo && l.slowOn && !sc && !isSyn && R() * 100 < l.slowChance) {
@@ -3072,10 +3088,30 @@ export function ClatterView() {
       setLast(`slow reading ×${l.readSpeed.toFixed(2)} · ${rp.item.name} · reverb ${Math.round(rp.wet * 100)}%${rp.fx.length ? ` · chain: ${rp.fx.map((f) => f.text).join(' → ')}` : ''}`);
       return;
     }
-    const v = playPlan(ctx, plan, t0, dest, conv, cyc.current.on, cyc.current.dop);
+    // change inside a sound: a share of the longer sounds passes a filter of its own that opens, closes, or opens and closes over its life
+    let out: AudioNode = dest;
+    const inn = newS.current;
+    if (inn.innOn && !sc && plan.dur >= inn.innMin && Math.random() * 100 < inn.innPct) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.Q.value = 1.2;
+      const top = 16000, low = Math.max(90, top / Math.pow(2, inn.innOct));
+      const way = Math.floor(Math.random() * 3);
+      const end = t0 + plan.dur;
+      f.frequency.setValueAtTime(way === 1 ? top : low, t0);
+      if (way === 2) { f.frequency.exponentialRampToValueAtTime(top, t0 + plan.dur * (0.3 + Math.random() * 0.4)); f.frequency.exponentialRampToValueAtTime(low, end); }
+      else f.frequency.exponentialRampToValueAtTime(way === 1 ? low : top, end);
+      f.connect(dest);
+      out = f;
+      window.setTimeout(() => f.disconnect(), (end - ctx.currentTime + plan.tail) * 1000 + 600);
+    }
+    const layer: 'P' | 'Q' | 'apart' = lo ? 'apart' : l.banks.Q.some((i) => i === plan!.item) ? 'Q' : 'P';
+    heardLog.current.push({ at: performance.now() + (t0 - ctx.currentTime) * 1000, name: plan.item.name, secs: Number(plan.dur.toFixed(2)), semis: Number(plan.semis.toFixed(1)), path: plan.kind, layer, chain: plan.fx.map((x) => x.text), processors: plan.mods.length, how: plan.obj?.how ?? plan.relation });
+    if (heardLog.current.length > 400) heardLog.current.splice(0, heardLog.current.length - 400);
+    const v = playPlan(ctx, plan, t0, out, conv, cyc.current.on, cyc.current.dop);
     if (l.mode === 'metastable' && !lo) hearAt(ctx, t0);
     // a new sound enters at the front (just in front of the others); with "each new sound" it pushes them one step back
-    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, born: t0, endingAt: plan.obj ? t0 + plan.dur - plan.obj.endSecs : undefined, ring: v.ring, place: -1, panAt: v.panAt }];
+    act.current = [...now0, { duck: v.duck, src: v.src, end: t0 + plan.dur, born: t0, endingAt: plan.obj ? t0 + plan.dur - plan.obj.endSecs : undefined, ring: v.ring, place: -1, panAt: v.panAt, layer }];
     fieldEnd.current = Math.max(fieldEnd.current, performance.now() + (t0 - ctx.currentTime + plan.dur) * 1000);
     if (cyc.current.on && cyc.current.how === 'sound') {
       cycle(t0, false);
@@ -3329,7 +3365,9 @@ export function ClatterView() {
     const w = await C.addWork(take.blob, { title: `Clatter ${new Date().toLocaleString()}`, composer: 'Clatter (generated)', duration: secs, channelCount: take.channels.length, sampleRate: take.sampleRate, licenceStatus: 'owned', sourceNotes: 'a performance generated by Clatter, kept for Learning', sourceFileName: '' });
     const seg = useCorpus.getState().addSegment(w.id, 0, secs);
     const act = useLearn.getState().active;
-    Lr.setItem(seg.id, { origin: 'generated', settings: JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])))) as Record<string, unknown>, ...(act ? { experimentOf: act.expId } : {}) });
+    const since = performance.now() - secs * 1000;
+    const made = { generator: 'clatter-learning 3', at: Date.now(), seconds: Number(secs.toFixed(1)), model: useLearn.getState().model?.version ?? null, seed: 'not seeded: Clatter draws from the browser\'s random numbers', events: heardLog.current.filter((e) => e.at >= since).map((e) => ({ ...e, at: Number(((e.at - since) / 1000).toFixed(2)) })) };
+    Lr.setItem(seg.id, { origin: 'generated', made, settings: JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])))) as Record<string, unknown>, ...(act ? { experimentOf: act.expId } : {}) });
     setMsg({ text: `the last ${secs.toFixed(0)} s are in Learning${act ? ', as a result of the experiment' : ''}: rate and compare them there` });
   };
   /** an experiment sent from Learning: only the settings it names change; "undo random" brings the ones before it back */
@@ -3570,6 +3608,7 @@ export function ClatterView() {
     binOn: [binOn, setBinOn], binAround: [binAround, setBinAround], cycOn: [cycOn, setCycOn], cycHow: [cycHow, setCycHow], cycSecs: [cycSecs, setCycSecs], cycGlide: [cycGlide, setCycGlide], cycFar: [cycFar, setCycFar], cycBack: [cycBack, setCycBack], cycStr: [cycStr, setCycStr], cycDop: [cycDop, setCycDop], cycRev: [cycRev, setCycRev], cycObj: [cycObj, setCycObj], cycObjDb: [cycObjDb, setCycObjDb],
     form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
     trav: [trav, (v: TravelSpec) => setTrav(cleanTravel(v))],
+    intrOnly: [intrOnly, setIntrOnly], innOn: [innOn, setInnOn], innPct: [innPct, setInnPct], innOct: [innOct, setInnOct], innMin: [innMin, setInnMin], linkOn: [linkOn, setLinkOn], linkHow: [linkHow, setLinkHow], linkSecs: [linkSecs, setLinkSecs],
   };
   /** all but the newest sounding voice stop at once (the reverb tail and the feedback network ring on) */
   const cutToOne = () => {
@@ -3626,6 +3665,9 @@ export function ClatterView() {
     if (!('eng' in s)) setEng(ENG0);
     if (!('objOn' in s)) setObjOn(false);
     if (!('trav' in s)) setTrav(TRAVEL0);
+    if (!('intrOnly' in s)) setIntrOnly('all');
+    if (!('innOn' in s)) setInnOn(false);
+    if (!('linkOn' in s)) setLinkOn(false);
     const tj = s.trajOn as Record<string, boolean> | undefined;
     if (tj && typeof tj === 'object' && !('current' in tj)) setTrajOn((c) => ({ ...c, current: false }));
   };
@@ -3815,19 +3857,27 @@ export function ClatterView() {
     if (!apartOn) return;
     let alive = true;
     const next: number[] = [];
+    const began = performance.now();
     const id = window.setInterval(() => {
       if (!alive) return;
       const now = performance.now();
       apartRef.current().forEach((st, k) => {
         if (next[k] === undefined) next[k] = now + Math.random() * (1000 / st.rate);
         if (now < next[k]) return;
-        void trigRef.current(undefined, undefined, undefined, undefined, st.l);
+        // link: the scene's rate and width of transposition move towards those of the scene shown (or start there and move away to its own)
+        const lk = newS.current;
+        const x0 = Math.max(0, Math.min(1, (now - began) / (lk.linkSecs * 1000)));
+        const x = lk.linkOn ? (lk.linkHow === 'towards' ? x0 : 1 - x0) : 0;
+        const mainRate = Math.max(0.01, rateRef.current);
+        const r = st.rate * Math.pow(mainRate / st.rate, x);
+        const lNow = x > 0 ? { ...st.l, pitch: st.l.pitch + (L.current.pitch - st.l.pitch) * x } : st.l;
+        void trigRef.current(undefined, undefined, undefined, undefined, lNow);
         const jit = 1 + ((Math.random() * 2 - 1) * st.loose) / 100 * 0.95;
-        next[k] = Math.max(now, next[k] + (1000 / st.rate) * jit);
+        next[k] = Math.max(now, next[k] + (1000 / r) * jit);
       });
     }, 15);
     return () => { alive = false; window.clearInterval(id); };
-  }, [apartOn]);
+  }, [apartOn, linkGo]);
   const switchRef = useRef(switchScene);
   switchRef.current = switchScene;
   useEffect(() => {
@@ -4222,6 +4272,15 @@ export function ClatterView() {
               <Button small onClick={() => setTravGo((n) => n + 1)}>start the travel again</Button>
               <Button small onClick={cutToOne} title="all but the newest sounding voice stop at once">cut to one voice now</Button>
             </div>
+            <div style={{ borderTop: '1px solid var(--line)', paddingTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="label">Scenes sounding apart</span>
+              <Button small active={linkOn} onClick={() => setLinkOn(!linkOn)}>{linkOn ? 'linked to the scene shown' : 'not linked'}</Button>
+              <Button small active={linkHow === 'towards'} onClick={() => setLinkHow('towards')} title="each scene apart starts at its own rate and transposition width and arrives at those of the scene shown">come together</Button>
+              <Button small active={linkHow === 'away'} onClick={() => setLinkHow('away')} title="each scene apart starts at the rate and transposition width of the scene shown and arrives at its own">drift apart</Button>
+              <Button small onClick={() => setLinkGo((n) => n + 1)}>start the link again</Button>
+            </div>
+            <Slider label="The link takes" value={linkSecs} min={5} max={600} step={5} format={(v) => `${v} s`} onChange={setLinkSecs} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The link needs two or more scenes selected to sound "apart" (in the scenes row at the top). It moves the rate and the width of transposition of the other scenes; their sounds, lengths and processing stay their own. The rates meet; the two pulses only fall together if both are also on the Grid.</span>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The band-pass centre only sounds with "Band-pass on everything" on, Grid snap with the Grid on, Continuity with Continuity on, entrances per minute with Sound objects on.</span>
           </Panel>
           <Panel title={`Presets · ${presets.length}`} aside={<span className="label">every setting, not the sounds in the banks</span>}>
@@ -4471,6 +4530,12 @@ export function ClatterView() {
             <Slider label={durOn ? 'Limit: longest portion' : 'Longest portion'} value={sliceMax} min={10} max={20000} step={5} format={(v) => (v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${v} ms`)} onChange={(v) => { setSliceMax(v); if (v < sliceMin) setSliceMin(v); }} />
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Each trigger plays a random piece of that length from a random place in the sound (short sounds play whole), with a tiny fade in and out.</span>
           </Panel>
+          <Panel title="Change inside a sound" aside={<Button small active={innOn} onClick={() => setInnOn(!innOn)}>{innOn ? 'on' : 'off'}</Button>}>
+            <Slider label="Share of the sounds" value={innPct} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setInnPct} />
+            <Slider label="Only sounds at least this long" value={innMin} min={0.5} max={20} step={0.5} format={(v) => `${v} s`} onChange={setInnMin} />
+            <Slider label="How far it travels" value={innOct} min={1} max={7} step={0.5} format={(v) => `${v} octaves`} onChange={setInnOct} />
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>A sound that gets it passes a low-pass filter of its own, which opens, closes, or opens and closes while the sound lasts (drawn at random per sound). It needs long sounds to be heard: raise the longest portion in "Duration". The sound's reverb is not filtered.</span>
+          </Panel>
           <Panel title="Continuity" aside={<Button small active={contOn} onClick={() => setContOn(!contOn)}>{contOn ? 'on' : 'off: as before'}</Button>}>
             <Slider label="Continuity" value={cont} min={0} max={100} step={1} format={(v) => `${v} · ${continuityName(v)}`} onChange={setCont} />
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>{contOn ? `Now: ${continuityText(cont)}. At the limit of overlapping sounds the oldest one gives way with a 40 ms fade, so a new sound is never dropped.` : 'Off: every sound plays its own length, and at the limit of overlapping sounds a new one is dropped.'} This acts on how long sounds live and how they give way, not on the reverb. 0 replace · 25 separate · 50 interlock · 75 sustain · 100 continuous.</span>
@@ -4528,6 +4593,10 @@ export function ClatterView() {
           <Panel title="Noise" aside={<span className="label">{noisePct}% of the sounds</span>}>
             <Slider label="Share of sounds that get noise (fine at the low end: the first quarter of the slider covers 0 to 1.6%)" value={Math.round(100 * Math.cbrt(noisePct / 100) * 2) / 2} min={0} max={100} step={0.5} format={(v) => { const q = Math.round(100 * Math.pow(v / 100, 3) * 100) / 100; return `${q}%`; }} onChange={(v) => setNoisePct(Math.round(100 * Math.pow(v / 100, 3) * 100) / 100)} />
             <Slider label="A noise sound interrupts the others: chance" value={intrPct} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={setIntrPct} />
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
+              <span className="label">it interrupts</span>
+              {([['all', 'everything'], ['P', 'only bank P'], ['Q', 'only bank Q'], ['own', 'only its own scene (scenes apart go on)']] as const).map(([v, text]) => <Button key={v} small active={intrOnly === v} onClick={() => setIntrOnly(v)}>{text}</Button>)}
+            </div>
             <Slider label="…how much it takes from them" value={intrCut} min={0} max={100} step={1} format={(v) => (v === 100 ? '100% (cut off)' : `${v}% quieter`)} onChange={setIntrCut} />
             <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}><input type="checkbox" checked={intrBack} onChange={(e) => setIntrBack(e.target.checked)} />the others come back when the noise is over (otherwise a 100% cut ends them for good)</label>
             <Slider label="Level of the noise (against the balanced level)" value={noiseDb} min={-36} max={6} step={0.5} format={(v) => `${v > 0 ? '+' : ''}${v} dB`} onChange={setNoiseDb} />

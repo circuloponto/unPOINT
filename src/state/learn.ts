@@ -28,10 +28,12 @@ export interface LearnItem {
   /** a generated excerpt: Clatter's settings when it was kept, and the experiment it belongs to */
   settings?: Record<string, unknown>;
   experimentOf?: string;
+  /** a generated excerpt: what made it (generator and model versions, and the sounds played in it with their times, paths and chains) */
+  made?: { generator: string; at: number; seconds: number; model: number | null; seed: string; events: Record<string, unknown>[] };
 }
 /** a development kept as knowledge, with the excerpts that show it; it stays whether or not Clatter can produce it */
 export interface Kept { id: string; name: string; createdAt: number; examples: string[]; dev: number[]; tendencies: Tendency[]; notes: string; analysisVersion: string }
-export interface Experiment { id: string; relId: string; at: number; patch: Record<string, unknown> }
+export interface Experiment { id: string; relId: string; at: number; patch: Record<string, unknown>; /** proposed, varied or unfamiliar */ kind?: string }
 
 /** the long form read from a whole work (by the work's id), and for each finding whether the composer hears it */
 export interface LongRead { lf: LongForm; heard: Record<string, boolean> }
@@ -50,7 +52,7 @@ interface LearnState extends Data {
   keep: (k: Omit<Kept, 'id' | 'createdAt'>) => void;
   updateKept: (id: string, p: Partial<Kept>) => void;
   removeKept: (id: string) => void;
-  tryIt: (relId: string, name: string, patch: Record<string, unknown>) => void;
+  tryIt: (relId: string, name: string, patch: Record<string, unknown>, kind?: string) => void;
   takePending: () => LearnState['pending'];
   setLong: (workId: string, lf: LongForm) => void;
   /** v: heard, not heard, or null to take the answer back */
@@ -80,8 +82,8 @@ export const useLearn = create<LearnState>((set, get) => {
     keep: (k) => upd((s) => ({ kept: [...s.kept, { ...k, id: uid(), createdAt: Date.now() }] })),
     updateKept: (id, p) => upd((s) => ({ kept: s.kept.map((x) => (x.id === id ? { ...x, ...p } : x)) })),
     removeKept: (id) => upd((s) => ({ kept: s.kept.filter((x) => x.id !== id) })),
-    tryIt(relId, name, patch) {
-      const exp: Experiment = { id: uid(), relId, at: Date.now(), patch };
+    tryIt(relId, name, patch, kind) {
+      const exp: Experiment = { id: uid(), relId, at: Date.now(), patch, kind };
       upd((s) => ({ experiments: [...s.experiments, exp] }));
       set({ pending: { relId, name, patch, expId: exp.id } });
     },

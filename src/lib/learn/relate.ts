@@ -142,3 +142,39 @@ export function groups(rows: number[][], k: number): number[] {
   }
   return lab;
 }
+
+/* ---------- what happens when: the events of an excerpt ---------- */
+
+const WORDS: [string, string][] = [['louder', 'quieter'], ['brighter', 'darker'], ['wider in spectrum', 'narrower in spectrum'], ['noisier', 'more pitched'], ['more restless', 'steadier'], ['more attacks', 'fewer attacks'], ['more low', 'less low'], ['more middle', 'less middle'], ['more high', 'less high'], ['wider in space', 'narrower in space']];
+/** what changed between two average rows, in words (the two largest differences) */
+export function changed(a: number[], b: number[]): string {
+  const d = b.map((v, i) => ({ i, v: v - a[i] })).filter((x) => Math.abs(x.v) > 0.04).sort((x, y) => Math.abs(y.v) - Math.abs(x.v)).slice(0, 2);
+  return d.length ? d.map((x) => WORDS[x.i][x.v > 0 ? 0 : 1]).join(', ') : 'nearly unchanged';
+}
+
+export interface Moment { at: number; text: string; conf: number }
+/** the moments where an excerpt changes most, each with what changes there and how sure the measurement is.
+    It is read from the mixed sound: it says that something enters, leaves or changes, not which layer did. */
+export function timeline(rep: Rep): Moment[] {
+  const n = rep.n;
+  const w = Math.max(2, Math.round(1.5 / rep.hop));
+  if (n < w * 2 + 1) return [];
+  const avg = (a: number, b: number) => { const out = new Array<number>(DIMS).fill(0); for (let i = a; i < b; i++) for (let c = 0; c < DIMS; c++) out[c] += rep.data[i * DIMS + c] / (b - a); return out; };
+  const nov: number[] = new Array<number>(n).fill(0);
+  for (let i = w; i <= n - w; i++) { const a = avg(i - w, i), b = avg(i, i + w); nov[i] = Math.sqrt(a.reduce((s, v, c) => s + (v - b[c]) * (v - b[c]), 0)); }
+  const live = nov.slice(w, n - w + 1);
+  const thr = mean(live) + 0.8 * sdev(live);
+  const top = Math.max(1e-6, ...live);
+  const out: Moment[] = [];
+  for (let i = w; i <= n - w; i++) {
+    if (nov[i] < thr || nov[i] < 0.05) continue;
+    let peak = true;
+    for (let j = Math.max(w, i - w); j <= Math.min(n - w, i + w); j++) if (nov[j] > nov[i] || (nov[j] === nov[i] && j < i)) { peak = false; break; }
+    if (!peak) continue;
+    const a = avg(i - w, i), b = avg(i, i + w);
+    const dl = b[0] - a[0];
+    const what = dl > 0.1 ? (b[5] > a[5] + 0.03 ? 'something enters with an attack' : 'something comes in without an attack') : dl < -0.1 ? 'something leaves' : 'what is sounding changes';
+    out.push({ at: i * rep.hop, text: `${what}: ${changed(a, b)}`, conf: c01(nov[i] / top) });
+  }
+  return out.slice(0, 16);
+}
