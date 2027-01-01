@@ -2065,7 +2065,7 @@ export function ClatterView() {
   const [tameChance, setTameChance] = useState(50);
   const [tameMin, setTameMin] = useState(3);
   const [tameMax, setTameMax] = useState(18);
-  const [presets, setPresets] = useState<{ name: string; at: number; s: Record<string, unknown>; /** the sounds that were in the banks when it was stored */ banks?: { P: BankRef[]; Q: BankRef[] } }[]>(() => {
+  const [presets, setPresets] = useState<{ name: string; at: number; s: Record<string, unknown>; /** the sounds that were in the banks when it was stored */ banks?: { P: BankRef[]; Q: BankRef[] }; /** the chain of Clatter's FX channel */ fx?: ModuleInstance[] }[]>(() => {
     try { const a = JSON.parse(localStorage.getItem('unpoint.clatter.presets') ?? '[]'); return Array.isArray(a) ? a : []; } catch { return []; }
   });
   const [presetName, setPresetName] = useState('');
@@ -3820,6 +3820,7 @@ export function ClatterView() {
     trav: [trav, (v: TravelSpec) => setTrav(cleanTravel(v))],
     intrOnly: [intrOnly, setIntrOnly], innOn: [innOn, setInnOn], innPct: [innPct, setInnPct], innOct: [innOct, setInnOct], innMin: [innMin, setInnMin], innKinds: [innKinds, (v: Record<InnerKind, boolean>) => setInnKinds(cleanInner(v))], innMany: [innMany, setInnMany], innMorph: [innMorph, setInnMorph], linkOn: [linkOn, setLinkOn], linkHow: [linkHow, setLinkHow], linkSecs: [linkSecs, setLinkSecs],
     dif: [dif, (v: DifSpec) => setDif(cleanDif(v))],
+    famOnly: [famOnly, setFamOnly], leanPct: [leanPct, setLean],
   };
   /** all but the newest sounding voice stop at once (the reverb tail and the feedback network ring on) */
   const cutToOne = () => {
@@ -3918,16 +3919,16 @@ export function ClatterView() {
     }
     setLoading(null);
   };
-  const savePreset = async () => {
-    const name = presetName.trim();
+  const savePreset = async (as?: string) => {
+    const name = (as ?? presetName).trim();
     if (!name) { setMsg({ text: 'give the preset a name first', error: true }); return; }
     let bk: { P: BankRef[]; Q: BankRef[] } | undefined;
     try { bk = await bankRefs(); } catch { bk = undefined; }
     // while the differential has the second state in the sliders, the preset still stores the first one
     const snap = { ...Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])), ...(difIn.current && difBase.current ? difBase.current : {}) };
-    keepPresets([...presets.filter((p) => p.name !== name), { name, at: Date.now(), s: snap, ...(bk ? { banks: bk } : {}) }].sort((a, b) => a.name.localeCompare(b.name)));
-    patchScene({ preset: name });
-    setMsg(bk ? { text: `preset "${name}" stored, with the ${bk.P.length + bk.Q.length} sounds in the banks` } : { text: `preset "${name}" stored, but its sounds could not be remembered (the browser's storage refused)`, error: true });
+    keepPresets([...presets.filter((p) => p.name !== name), { name, at: Date.now(), s: JSON.parse(JSON.stringify(snap)) as Record<string, unknown>, ...(bk ? { banks: bk } : {}), fx: JSON.parse(JSON.stringify(fxChannel('clatter').st.chain)) as ModuleInstance[] }].sort((a, b) => a.name.localeCompare(b.name)));
+    if (as === undefined) patchScene({ preset: name });
+    setMsg(bk ? { text: `preset "${name}" stored: every setting, the FX channel and the ${bk.P.length + bk.Q.length} sounds in the banks` } : { text: `preset "${name}" stored, but its sounds could not be remembered (the browser's storage refused)`, error: true });
   };
   /** bind: the preset becomes this scene's own (not when a scene switch recalls it) */
   /** settings saved before a feature existed leave it off: Weather, and the 'current' path */
@@ -3958,6 +3959,8 @@ export function ClatterView() {
     setPresetName(name);
     if (bind) patchScene({ preset: name });
     setMsg({ text: `preset "${name}" loaded` });
+    // a Load done by hand brings the whole scene back: the FX channel's chain and the sounds too
+    if (bind && p.fx) fxChannel('clatter').set({ chain: copyChain(p.fx) });
     if (bind && presetSounds) void soundsBack(name, true);
   };
   /** every setting drawn at random within its slider's range (output level, voices, loudness target and the form are left alone); undo brings the settings before it back */
@@ -4827,7 +4830,7 @@ export function ClatterView() {
           <Panel title={`Presets · ${presets.length}`} aside={<span className="label">every setting, and which sounds were in the banks</span>}>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <input value={presetName} onChange={(e) => setPresetName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && savePreset()} placeholder="preset name" style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '4px 8px' }} />
-              <Button small primary onClick={savePreset} title="stores the current settings under this name; an existing preset with the same name is replaced">Store</Button>
+              <Button small primary onClick={() => void savePreset()} title="stores the current settings under this name; an existing preset with the same name is replaced">Store</Button>
               <Button small disabled={!presets.some((p) => p.name === presetName.trim())} onClick={() => loadPreset(presetName.trim())}>Load</Button>
               <Button small disabled={!presets.some((p) => p.name === presetName.trim())} onClick={() => { keepPresets(presets.filter((p) => p.name !== presetName.trim())); setMsg({ text: `preset "${presetName.trim()}" deleted` }); }}>Delete</Button>
               <Button small disabled={!presets.length} onClick={exportPresets}>export presets</Button>
@@ -4853,7 +4856,7 @@ export function ClatterView() {
               <Button small disabled={presets.length < 2} onClick={mixPresets} title="one new state made from two presets drawn at random: numbers land between the two, switches and choices come from one or the other">Mix two presets</Button>
               <Button small active={jrOrder === 'random'} onClick={() => setJrOrder('random')}>random order</Button>
               <Button small active={jrOrder === 'listed'} onClick={() => setJrOrder('listed')}>as listed</Button>
-              {jrOn && <Button small onClick={() => { const name = `between ${new Date().toLocaleTimeString()}`; const snap = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])); keepPresets([...presets, { name, at: Date.now(), s: JSON.parse(JSON.stringify(snap)) as Record<string, unknown> }].sort((x, y) => x.name.localeCompare(y.name))); setJrSkip((q) => [...q, name]); setMsg({ text: `this moment is stored as preset "${name}" (left out of the journey)` }); }} title="stores the settings as they are right now, between two presets, as a new preset">✚ keep this moment as a preset</Button>}
+              {jrOn && <Button small onClick={() => { const name = `between ${new Date().toLocaleTimeString()}`; setJrSkip((q) => [...q, name]); void savePreset(name); }} title="stores the settings as they are right now, between two presets, as a new preset with the sounds in the banks (left out of the journey)">✚ keep this moment as a preset</Button>}
             </div>
             <Slider label="Journey: time from one preset to the next" value={jrLeg} min={5} max={300} step={5} format={(v) => `${v} s`} onChange={setJrLeg} />
             <Slider label="Journey: stay at each preset" value={jrHold} min={0} max={120} step={1} format={(v) => `${v} s`} onChange={setJrHold} />
