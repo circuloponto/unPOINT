@@ -69,6 +69,7 @@ import { TRAVEL0, TRAVEL_ENDS, TRAVEL_KEYS, TRAVEL_MAX, cleanTravel, laneAt, new
 import type { Lane, TravelEnd, TravelSpec } from './clatterTravel';
 import { INNER0, INNER_KINDS, cleanInner, makeInner } from './clatterInner';
 import type { InnerKind } from './clatterInner';
+import { drawTaste, groupsOf, learnTaste, logNo, noCount } from './clatterTaste';
 import { DUR_REGIONS, continuityName, continuityText, drawSpanMs, fadeOfRelease, meanSpanMs } from './clatterTime';
 
 /** every random choice in Clatter goes through R. Live it is Math.random; a capture swaps in a seeded generator for the
@@ -3869,6 +3870,16 @@ export function ClatterView() {
   /** presets left out of the journey and of the mixes */
   const [jrSkip, setJrSkip] = useState<string[]>([]);
   const [jrNow, setJrNow] = useState('');
+  /* Taste: what the presets switched on below have in common, against what the random draw makes */
+  const [tasteNear, setTasteNear] = useState(60);
+  const [tasteK, setTasteK] = useState(0);
+  const [tasteAll, setTasteAll] = useState(false);
+  const [noN, setNoN] = useState(() => noCount());
+  const taste = useMemo(() => learnTaste(presets.filter((x) => !jrSkip.includes(x.name))), [presets, jrSkip]);
+  const tasteGroups = useMemo(() => (tasteK ? groupsOf(presets, tasteK) : []), [presets, tasteK]);
+  /** when the last random draw was made: one replaced or undone within 15 s counts as passed over */
+  const drawAt = useRef(0);
+  const passedOver = () => { if (drawAt.current && Date.now() - drawAt.current < 15000) setNoN(logNo(snapNow())); drawAt.current = 0; };
   const jrS = useRef({ leg: jrLeg, hold: jrHold, order: jrOrder, pool: presets });
   jrS.current = { leg: jrLeg, hold: jrHold, order: jrOrder, pool: presets.filter((x) => !jrSkip.includes(x.name)) };
   const fbRef = useRef(fromBefore);
@@ -3926,6 +3937,7 @@ export function ClatterView() {
     if (!jrOn) {
       if (jrS.current.pool.length < 2) { setMsg({ text: 'the journey needs at least two presets', error: true }); return; }
       beforeRandom.current = snapNow();
+      drawAt.current = 0;
       fxBefore.current = null;
       patchScene({ preset: '' });
     }
@@ -3940,6 +3952,7 @@ export function ClatterView() {
     const b = rest[Math.floor(Math.random() * rest.length)];
     const lean = 0.25 + Math.random() * 0.5;
     beforeRandom.current = snapNow();
+    drawAt.current = 0;
     fxBefore.current = null;
     setJrOn(false);
     const pick = (va: unknown, vb: unknown): unknown => {
@@ -3965,6 +3978,8 @@ export function ClatterView() {
   useEffect(() => { try { localStorage.setItem('unpoint.clatter.randfx', randFx ? '1' : '0'); } catch { /* not kept */ } }, [randFx]);
   const fxBefore = useRef<ModuleInstance[] | null>(null);
   const randomizeAll = () => {
+    passedOver();
+    drawAt.current = Date.now();
     beforeRandom.current = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v]));
     const M = Math.random;
     const lin = (lo: number, hi: number, step: number) => Math.round((lo + M() * (hi - lo)) / step) * step;
@@ -4037,16 +4052,39 @@ export function ClatterView() {
   const undoRandom = () => {
     const b = beforeRandom.current;
     if (!b) return;
+    passedOver();
     for (const [k, v] of Object.entries(b)) if (k in settings && v !== undefined) settings[k][1](v as never);
     beforeRandom.current = null;
     if (fxBefore.current) { fxChannel('clatter').set({ chain: fxBefore.current }); fxBefore.current = null; }
     setMsg({ text: 'settings before the random draw are back' });
+  };
+  /** a random draw in the taste of the presets: a plain draw first, then the settings the presets agree on are drawn again from the presets */
+  const tasteRandom = () => {
+    if (taste.n < 4) { setMsg({ text: 'the taste needs at least four presets switched on in "in the journey and the mixes"', error: true }); return; }
+    randomizeAll();
+    const d = drawTaste(taste, tasteNear / 100);
+    for (const [k, v] of Object.entries(d.flat)) if (k in settings) settings[k][1](v as never);
+    const part = <T extends object>(c: T, p: Record<string, unknown> | undefined): T => {
+      if (!p) return c;
+      const n = { ...c } as Record<string, unknown>;
+      for (const [k, v] of Object.entries(p)) if (k in n && typeof v === 'boolean') n[k] = v;
+      // a group of switches keeps at least one on
+      return Object.values(n).some((v) => v === true) ? (n as T) : c;
+    };
+    setFxOn((c) => part(c, d.parts.fxOn));
+    setModTabs((c) => part(c, d.parts.modTabs));
+    setNoiseOn((c) => part(c, d.parts.noiseOn));
+    setTrajOn((c) => part(c, d.parts.trajOn));
+    setFurKinds((c) => part(c, d.parts.furKinds));
+    if (d.parts.rev) setRev(Object.fromEntries(Object.entries(d.parts.rev).filter(([k, v]) => k in REV0 && typeof v === 'number')) as Partial<RevP>);
+    setMsg({ text: `a random draw in the taste of ${taste.n} presets: ${d.used} settings taken from your presets, the rest drawn freely · "↶ undo random" brings the last ones back` });
   };
   /** a starting point sets rate, voices, duration, fades and continuity, and leaves the rest; "undo random" brings the settings before it back */
   const startFrom = (name: string) => {
     const st = STARTS[name];
     if (!st) return;
     beforeRandom.current = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v]));
+    drawAt.current = 0;
     fxBefore.current = null;
     for (const [k, v] of Object.entries(st.s)) if (k in settings) settings[k][1](v as never);
     patchScene({ preset: '' });
@@ -4354,6 +4392,7 @@ export function ClatterView() {
               {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
             </select>
             <Button onClick={randomizeAll} title="draws every setting at random within its range (output level, voices and loudness target stay). Grid, Furnace, Depth cycle and Binaural are switched on or off at random too; the Furnace keeps its Amount and Level">⚄ Random settings</Button>
+            <Button disabled={taste.n < 4} onClick={tasteRandom} title="a random draw that stays near what your presets have in common: the settings your presets agree on are drawn from your presets, the rest freely. How near is set in the Presets panel">⚄ in my taste</Button>
             <Button small active={randFx} onClick={() => setRandFx(!randFx)} title="the random draw also replaces the chain in the FX channel at the bottom: 1 to 3 processors from the families allowed in Random processors, with random settings. Everything Clatter plays passes that chain, so the change is large">FX channel too</Button>
             <Button small disabled={!beforeRandom.current} onClick={undoRandom} title="the settings from before the last random draw">↶ undo random</Button>
             <Button onClick={() => void toLearning()} title="hands the last 30 seconds heard to the Learning screen, with the settings that made them; they are not added to the library">✚ to Learning</Button>
@@ -4591,6 +4630,31 @@ export function ClatterView() {
               <Button small onClick={() => setJrSkip(presets.map((p) => p.name))}>none</Button>
             </div>}
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The journey moves every number of the settings smoothly; switches, modes and choices change half way. The sounds in the banks stay the same. Your settings before the journey come back with "↶ undo random".</span>
+            <div style={{ borderTop: '1px solid var(--line)', paddingTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="label">What my presets have in common</span>
+              <Button small primary disabled={taste.n < 4} onClick={tasteRandom} title="a plain random draw, then the settings your presets agree on are drawn again from your presets">⚄ Random in my taste</Button>
+              <Button small active={tasteAll} onClick={() => setTasteAll(!tasteAll)}>{tasteAll ? 'show the strongest' : 'show all'}</Button>
+              <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>learned from {taste.n} presets (those switched on above) · {noN} passed-over draws recorded</span>
+            </div>
+            <Slider label="Random in my taste: how near" value={tasteNear} min={0} max={100} step={5} format={(v) => (v === 0 ? 'plain random' : `${v}% · ${taste.finds.filter((f) => f.care >= 1 - v / 100).length} settings from my presets`)} onChange={setTasteNear} />
+            {taste.n < 4 ? <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Needs at least four presets.</span> : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'auto 60px 1fr', gap: '3px 10px', alignItems: 'center', fontSize: 12 }}>
+                {taste.finds.filter((f) => tasteAll || f.care >= 0.45).slice(0, tasteAll ? 400 : 18).map((f) => (
+                  <div key={f.id} style={{ display: 'contents' }}>
+                    <span style={{ opacity: f.care >= 1 - tasteNear / 100 ? 1 : 0.5 }}>{f.label}</span>
+                    <span title={`${Math.round(f.care * 100)}% agreement`} style={{ height: 6, background: 'var(--line)', display: 'block' }}><span style={{ display: 'block', height: 6, width: `${Math.round(f.care * 100)}%`, background: 'var(--fg)' }} /></span>
+                    <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>{f.text}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {taste.n >= 4 && <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The bar is how much your presets agree on a setting (full = always the same, empty = spread like a random draw). {taste.finds.filter((f) => f.care < 0.2).length} settings vary freely across your presets. Dimmed lines are not used at the nearness chosen. Only settings the random draw touches are read; a setting inside a module is read only from the presets that have the module on.</span>}
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="label">Find groups among the presets</span>
+              {[0, 2, 3, 4].map((k) => <Button key={k} small active={tasteK === k} onClick={() => setTasteK(k)}>{k || 'off'}</Button>)}
+              {tasteGroups.map((g, i) => <Button key={i} small onClick={() => setJrSkip(presets.map((p) => p.name).filter((n) => !g.includes(n)))} title={`learn from, journey through and mix only these: ${g.join(', ')}`}>group {i + 1} · {g.length}: {g.slice(0, 3).join(', ')}{g.length > 3 ? '…' : ''}</Button>)}
+              {tasteK > 0 && <Button small onClick={() => setJrSkip([])}>all presets</Button>}
+            </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
               <span className="label">Starting points</span>
               {Object.keys(STARTS).map((n) => <Button key={n} small onClick={() => startFrom(n)} title={STARTS[n].tip}>{n}</Button>)}
