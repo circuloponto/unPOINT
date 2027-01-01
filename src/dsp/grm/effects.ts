@@ -1,5 +1,5 @@
 /**
- * The GRM family as effects: Couvée grain streams, Hachoir fragment shuffler, Manège movement, Oblique spectral heads and Swarm freezer, each run offline over the
+ * The GRM family as effects: Couvée grain streams, Hachoir fragment shuffler, Manège movement, Oblique spectral heads, Evolution sampled timbres and Swarm freezer, each run offline over the
  * sound in the chain. They use the very same engines as the instruments (this folder's *-engine.js files), so a setting
  * that sounds right in the instrument sounds the same here. Each render is different, because the engines choose at random.
  */
@@ -7,6 +7,7 @@ import type { Audio, Channels, ModuleDef, NumParam, SelParam, Values } from '../
 import { Engine as Couvee } from './couvee-engine';
 import { FACT as CFACT, FACT_NAMES, P as CP, cloneC, mk as cmk, show as cshow } from './couvee-state';
 import type { CKey } from './couvee-state';
+import { Engine as Evolution } from './evolution-engine';
 import { Engine as Hachoir } from './hachoir-engine';
 import { Engine as Manege } from './manege-engine';
 import { Engine as Oblique } from './oblique-engine';
@@ -230,6 +231,50 @@ const oblique: ModuleDef = {
   },
 };
 
+// ---------------------------------------------------------------- Evolution
+const evolution: ModuleDef = {
+  id: 'grm-evolution',
+  tab: 'grm',
+  name: 'Evolution sampled timbres',
+  blurb: 'the timbre is sampled at intervals and the output glides from one to the next',
+  about: 'The timbre of the sound is sampled every Interval, and the output glides from the last sampled timbre to the new one: the colour of the sound stays and its attacks go. Irregular interval makes the samples come unevenly. Transition is how much of the interval the glide takes (0 % jumps from one timbre to the next). Integration is how much of the time before a sample goes into it. Bands is how fine the picture of the timbre is. Scale moves every frequency by the same interval, so it is the pitch control; Shift adds the same number of hertz to all of them, which bends the harmony. Purity keeps only the strongest partials; Grain shakes the level and frequency of each. Agitation makes the interval, scale, purity and grain wander. It is the same engine as the Evolution instrument.',
+  params: [
+    P('interval', 'Interval', 0.02, 20, 0.01, 0.6, (v) => msf(v * 1000)),
+    P('random', 'Irregular interval', 0, 1, 0.01, 0.2, pct),
+    P('glide', 'Transition', 0, 1, 0.01, 0.8, pct),
+    P('integ', 'Integration', 0, 1, 0.01, 0.5, pct),
+    SEL('bands', 'Bands', '512', [['128', '128'], ['256', '256'], ['512', '512'], ['1024', '1024'], ['2048', '2048']]),
+    P('scale', 'Scale (pitch)', -24, 24, 0.1, 0, st),
+    P('shift', 'Shift', -2000, 2000, 1, 0, (v) => `${sg(v, 0)} Hz`),
+    P('purity', 'Purity', 0, 1, 0.01, 0, pct),
+    P('grain', 'Grain', 0, 1, 0.01, 0, pct),
+    P('mix', 'Mix', 0, 1, 0.01, 1, pct),
+    P('agit', 'Agitation amount', 0, 1, 0.01, 0, pct),
+    P('agitspd', 'Agitation speed', 0, 1, 0.01, 0.4, pct),
+    P('out', 'Output level', -36, 6, 0.5, 0, dB),
+    P('tail', 'Tail after the sound', 0, 20, 0.5, 2, sec),
+  ],
+  summary: (v) => [`every ${msf(num(v, 'interval') * 1000)}`, num(v, 'scale') !== 0 ? `scale ${st(num(v, 'scale'))}` : 'pitch as it is', ...(num(v, 'purity') > 0 ? [`purity ${pct(num(v, 'purity'))}`] : [])],
+  process(a, v) {
+    const agit = num(v, 'agit');
+    const sh = num(v, 'shift') / 2000;
+    const n: Record<string, number> = {
+      interval: clamp(Math.log(num(v, 'interval') / 0.02) / Math.log(1000), 0, 1), random: num(v, 'random'), glide: num(v, 'glide'), integ: num(v, 'integ'),
+      bands: (Math.round(Math.log2(Number(str(v, 'bands')) / 128)) + 0.5) / 5,
+      scale: (num(v, 'scale') + 24) / 48, shift: 0.5 + 0.5 * Math.sign(sh) * Math.cbrt(Math.abs(sh)),
+      purity: num(v, 'purity'), grain: num(v, 'grain'), mix: num(v, 'mix'),
+    };
+    const p: Record<string, { n: number; on: boolean; g: number }> = {};
+    for (const k of Object.keys(n)) p[k] = { n: n[k], on: agit > 0 && (k === 'interval' || k === 'scale' || k === 'purity' || k === 'grain'), g: 0 };
+    const groups = [0, 1, 2, 3].map(() => ({ amp: agit, spd: num(v, 'agitspd') }));
+    const e = new Evolution(a.sr);
+    e.msg({ t: 'state', s: { p, groups, run: agit > 0, out: num(v, 'out'), hold: false } });
+    e.msg({ t: 'rec', mode: 'live' });
+    const ch = pump(a, total(a, num(v, 'tail')), (iL, iR, oL, oR, n2) => e.process(iL, iR, oL, oR, n2));
+    return { ch, sr: a.sr, notes: [`Evolution: ${str(v, 'bands')} bands`] };
+  },
+};
+
 // ---------------------------------------------------------------- Swarm
 const swarm: ModuleDef = {
   id: 'grm-swarm',
@@ -306,4 +351,4 @@ function FACT_SWARM_NAMES(): string[] {
   return SFACT.map((_, i) => `memory ${i + 1}${i < 10 ? ['', ' (narrow)', ' (octaves)', ' (wide)', ' (random pitch)', ' (grains)', ' (frozen instant)', ' (both layers)', ' (loops up high)', ' (dense grain cloud)'][i] : ''}`);
 }
 
-export const GRM_MODULES: ModuleDef[] = [couvee, hachoir, manege, oblique, swarm];
+export const GRM_MODULES: ModuleDef[] = [couvee, hachoir, manege, oblique, evolution, swarm];

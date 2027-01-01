@@ -18,6 +18,7 @@ import { BreathView } from './transform/Breath';
 import { HachoirView } from './transform/Hachoir';
 import { ManegeView } from './transform/Manege';
 import { ObliqueView } from './transform/Oblique';
+import { EvolutionView } from './transform/Evolution';
 import { LoopsView } from './transform/Loops';
 import { SwarmView } from './transform/Swarm';
 import { SpeakView } from './transform/Speak';
@@ -362,6 +363,7 @@ export function Transform() {
   if (view === 'hachoir') return <HachoirView />;
   if (view === 'manege') return <ManegeView />;
   if (view === 'oblique') return <ObliqueView />;
+  if (view === 'evolution') return <EvolutionView />;
   const inst = INSTRUMENT_VIEWS[view];
   if (inst) {
     const V = inst[1];
