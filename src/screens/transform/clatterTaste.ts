@@ -330,3 +330,55 @@ export function logNo(s: S): number {
     return kept.length;
   } catch { return 0; }
 }
+
+/** a whole state in the taste of the presets: every setting the presets say anything about is drawn from them, the rest stays as in `cur` */
+export function tasteState(t: Taste, cur: S, rnd: () => number = Math.random): S {
+  const d = drawTaste(t, 1, rnd);
+  const out: S = { ...(JSON.parse(JSON.stringify(cur)) as S), ...d.flat };
+  for (const [k, p] of Object.entries(d.parts)) {
+    const base = out[k];
+    if (!base || typeof base !== 'object' || Array.isArray(base)) continue;
+    const n: S = { ...(base as S) };
+    for (const [sub, v] of Object.entries(p)) if (sub in n && typeof v === typeof n[sub]) n[sub] = v;
+    // a group of switches keeps at least one on
+    const sw = Object.values(n).filter((v) => typeof v === 'boolean');
+    if (sw.length && !sw.some((v) => v === true)) continue;
+    out[k] = n;
+  }
+  return out;
+}
+/** the state at the other end: every number goes as far from the middle of its range on the other side; switches and choices stay */
+export function oppositeOf(cur: S): S {
+  const out = JSON.parse(JSON.stringify(cur)) as S;
+  for (const d of NUMS) {
+    const v = get(cur, d.key);
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    const w = fromU(d, 1 - toU(d, v));
+    const [a, b] = d.key.split('.');
+    if (b === undefined) out[a] = w;
+    else if (out[a] && typeof out[a] === 'object') (out[a] as S)[b] = w;
+  }
+  for (const [a, b] of PAIRS) {
+    const x = get(out, a), y = get(out, b);
+    if (typeof x !== 'number' || typeof y !== 'number' || x <= y) continue;
+    const set = (key: string, v: number) => { const [p, q] = key.split('.'); if (q === undefined) out[p] = v; else (out[p] as S)[q] = v; };
+    set(a, y); set(b, x);
+  }
+  return out;
+}
+/** how far apart two states are over the settings read here (0 = the same) */
+function apart(a: S, b: S): number {
+  let sum = 0;
+  for (const d of NUMS) {
+    const x = get(a, d.key), y = get(b, d.key);
+    if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) sum += (toU(d, x) - toU(d, y)) ** 2;
+  }
+  for (const d of BOOLS) { const x = a[d.key], y = b[d.key]; if (typeof x === 'boolean' && typeof y === 'boolean' && x !== y) sum += 1; }
+  return sum;
+}
+/** the preset that differs most from `cur` */
+export function farthest(cur: S, list: TasteItem[]): TasteItem | null {
+  let best: TasteItem | null = null, far = -1;
+  for (const p of list) { const d = apart(cur, p.s); if (d > far) { far = d; best = p; } }
+  return best;
+}

@@ -69,7 +69,9 @@ import { TRAVEL0, TRAVEL_ENDS, TRAVEL_KEYS, TRAVEL_MAX, cleanTravel, laneAt, new
 import type { Lane, TravelEnd, TravelSpec } from './clatterTravel';
 import { INNER0, INNER_KINDS, cleanInner, makeInner } from './clatterInner';
 import type { InnerKind } from './clatterInner';
-import { drawTaste, groupsOf, learnTaste, logNo, noCount } from './clatterTaste';
+import { drawTaste, farthest, groupsOf, learnTaste, logNo, noCount, oppositeOf, tasteState } from './clatterTaste';
+import { DIF0, DIF_DIMS, cleanDif, difKeys, difPart } from './clatterDif';
+import type { DifSpec } from './clatterDif';
 import { DUR_REGIONS, continuityName, continuityText, drawSpanMs, fadeOfRelease, meanSpanMs } from './clatterTime';
 
 /** every random choice in Clatter goes through R. Live it is Math.random; a capture swaps in a seeded generator for the
@@ -2740,6 +2742,32 @@ export function ClatterView() {
   /* Travel: settings that move by themselves while Clatter plays */
   const [trav, setTrav] = useState<TravelSpec>(TRAVEL0);
   const [travGo, setTravGo] = useState(0);
+  /* Differential: a second state held inside the preset; Clatter moves between the two by itself, or makes single sounds in the second one */
+  const [dif, setDif] = useState<DifSpec>(DIF0);
+  const [difGo, setDifGo] = useState(0);
+  const [difNow, setDifNow] = useState<'A' | 'B'>('A');
+  /** the first state, kept while the second one is in the sliders */
+  const difBase = useRef<Record<string, unknown> | null>(null);
+  /** true while the sliders hold the second state, or are on the way */
+  const difIn = useRef(false);
+  /** set to go to the other state at once */
+  const difJump = useRef(false);
+  /** settings were replaced from outside (a preset, a random draw, an undo): the differential starts again from them, and does not put the old first state back */
+  const difReset = () => { difBase.current = null; difIn.current = false; setDifGo((n) => n + 1); };
+  const difOver = useMemo(() => {
+    if (!dif.on || dif.how !== 'sound' || !dif.other) return null;
+    const o: Record<string, unknown> = {};
+    for (const k of difKeys(dif)) if (dif.other[k] !== undefined) o[k] = dif.other[k];
+    return o;
+  }, [dif]);
+  /** per sound: the settings of the second state for this one sound, or nothing */
+  const difPick = useRef<() => typeof L.current | undefined>(() => undefined);
+  difPick.current = () => {
+    if (!difOver || L.current.plain || Math.random() * 100 >= dif.share) return undefined;
+    const o = { ...L.current } as unknown as Record<string, unknown>;
+    for (const [k, v] of Object.entries(difOver)) if (k in o) o[k] = v;
+    return o as unknown as typeof L.current;
+  };
   /* built from Learning's gaps: an interruption that hits one layer only; a sound whose inside changes while it lasts; scenes apart whose rate and register are linked to the scene shown */
   const [intrOnly, setIntrOnly] = useState<'all' | 'P' | 'Q' | 'own'>('all');
   const [innOn, setInnOn] = useState(false);
@@ -2990,7 +3018,9 @@ export function ClatterView() {
   };
   /** lo: the settings of a scene that sounds apart from the one shown (no memory, no slow reading, no network there) */
   const trigger = async (y = R(), sc?: Score, forced?: Plan, tip?: string, lo?: typeof L.current) => {
-    const l = lo ?? L.current;
+    // Differential, per sound: this sound may be made with the settings of the second state
+    const ld = lo ?? (!forced && !sc ? difPick.current() : undefined);
+    const l = ld ?? L.current;
     // sound objects, policy "wait": a new object does not enter before the ones sounding have reached their ending; it enters right then
     const asObj = objS.current.on && !forced && !sc && !lo;
     if (asObj && objS.current.pol === 'wait' && act.current.length) {
@@ -3019,7 +3049,7 @@ export function ClatterView() {
         for (let k = 1; k <= a.burst; k++) extra(k * a.gap);
       }
     }
-    const draw = (yy: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }) => drawWith(yy, opt, lo);
+    const draw = (yy: number, opt?: { item?: Item; semis?: number; fx?: FxSpec[] }) => drawWith(yy, opt, ld);
     let plan: Plan | null = null;
     let recurOf: { plan: Plan; n: number; done: boolean } | null = null;
     let fav: LikedChain | null = null;
@@ -3089,8 +3119,8 @@ export function ClatterView() {
     if (l.plain && (plan.fx.length || plan.noise)) plan = { ...plan, fx: [], noise: undefined, squash: undefined };
     if (tip) plan = { ...plan, tip };
     // a returning sound keeps its identity: it is not re-processed at random
-    if (fav) { if (fav.mods.length) plan = await bake(plan, lo, fav.mods); }
-    else if (!forced && plan.relation === 'first' && l.modChance > 0 && R() * 100 < l.modChance && (plan.kind !== 'journey' || R() * 100 < l.journeyFx)) plan = await bake(plan, lo);
+    if (fav) { if (fav.mods.length) plan = await bake(plan, ld, fav.mods); }
+    else if (!forced && plan.relation === 'first' && l.modChance > 0 && R() * 100 < l.modChance && (plan.kind !== 'journey' || R() * 100 < l.journeyFx)) plan = await bake(plan, ld);
     // sounds with an effect chain can be set back too, by half as much
     if (!plan.depth && l.depthOn && l.depthFx && plan.fx.length) plan = { ...plan, depth: l.depth / 200, depthDb: l.depthDb / 2, depthRev: l.depthRev / 200 };
     if (sc) plan = fitToScore(plan, sc);
@@ -3787,6 +3817,7 @@ export function ClatterView() {
     form: [form, (v: FormSpec) => setForm(cleanSpec(v))],
     trav: [trav, (v: TravelSpec) => setTrav(cleanTravel(v))],
     intrOnly: [intrOnly, setIntrOnly], innOn: [innOn, setInnOn], innPct: [innPct, setInnPct], innOct: [innOct, setInnOct], innMin: [innMin, setInnMin], innKinds: [innKinds, (v: Record<InnerKind, boolean>) => setInnKinds(cleanInner(v))], innMany: [innMany, setInnMany], innMorph: [innMorph, setInnMorph], linkOn: [linkOn, setLinkOn], linkHow: [linkHow, setLinkHow], linkSecs: [linkSecs, setLinkSecs],
+    dif: [dif, (v: DifSpec) => setDif(cleanDif(v))],
   };
   /** all but the newest sounding voice stop at once (the reverb tail and the feedback network ring on) */
   const cutToOne = () => {
@@ -3827,7 +3858,8 @@ export function ClatterView() {
   const savePreset = () => {
     const name = presetName.trim();
     if (!name) { setMsg({ text: 'give the preset a name first', error: true }); return; }
-    const snap = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v]));
+    // while the differential has the second state in the sliders, the preset still stores the first one
+    const snap = { ...Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v])), ...(difIn.current && difBase.current ? difBase.current : {}) };
     keepPresets([...presets.filter((p) => p.name !== name), { name, at: Date.now(), s: snap }].sort((a, b) => a.name.localeCompare(b.name)));
     patchScene({ preset: name });
     setMsg({ text: `preset "${name}" stored` });
@@ -3848,12 +3880,14 @@ export function ClatterView() {
     if (!('innKinds' in s)) { setInnKinds(INNER0); setInnMany(1); }
     if (!('innMorph' in s)) setInnMorph(0);
     if (!('linkOn' in s)) setLinkOn(false);
+    if (!('dif' in s)) setDif(DIF0);
     const tj = s.trajOn as Record<string, boolean> | undefined;
     if (tj && typeof tj === 'object' && !('current' in tj)) setTrajOn((c) => ({ ...c, current: false }));
   };
   const loadPreset = (name: string, bind = true) => {
     const p = presets.find((x) => x.name === name);
     if (!p) return;
+    difReset();
     for (const [k, v] of Object.entries(p.s)) if (k in settings && v !== undefined) settings[k][1](v as never);
     fromBefore(p.s);
     setPresetName(name);
@@ -3933,6 +3967,68 @@ export function ClatterView() {
     }, 300);
     return () => window.clearInterval(id);
   }, [jrOn]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Differential, cut or glide: while Clatter plays, the settings of the switched-on dimensions go to the second state and back (not during a journey)
+  useEffect(() => {
+    const other = dif.other;
+    if (!running || jrOn || !dif.on || !other || dif.how === 'sound') return;
+    const copy = (v: unknown) => JSON.parse(JSON.stringify(v)) as unknown;
+    const keys = difKeys(dif).filter((k) => other[k] !== undefined && k in setRef.current && setRef.current[k][0] !== undefined);
+    if (!keys.length) return;
+    const readA = () => Object.fromEntries(keys.map((k) => [k, copy(setRef.current[k][0])])) as Record<string, unknown>;
+    let A = readA();
+    const B = Object.fromEntries(keys.map((k) => [k, copy(other[k])])) as Record<string, unknown>;
+    const last = new Map<string, string>();
+    const apply = (from: Record<string, unknown>, to: Record<string, unknown>, x: number) => {
+      for (const k of keys) {
+        const v = x >= 1 ? to[k] : mixVal(from[k], to[k], x);
+        const sig = JSON.stringify(v);
+        if (last.get(k) === sig) continue;
+        last.set(k, sig);
+        setRef.current[k]?.[1](copy(v) as never);
+      }
+    };
+    const span = (secs: number) => secs * 1000 * Math.max(0.1, 1 + (dif.irr / 100) * (Math.random() * 2 - 1) * 0.9);
+    let inB = false;
+    let glideAt = -1;
+    let next = performance.now() + span(dif.a);
+    setDifNow('A');
+    const id = window.setInterval(() => {
+      const t = performance.now();
+      if (glideAt >= 0) {
+        const x = Math.min(1, (t - glideAt) / (dif.glide * 1000));
+        apply(inB ? A : B, inB ? B : A, x);
+        if (x >= 1) { glideAt = -1; if (!inB) difIn.current = false; }
+        return;
+      }
+      const jump = difJump.current;
+      if (!jump && t < next) return;
+      difJump.current = false;
+      if (!jump && Math.random() * 100 < dif.skip) { next = t + span(inB ? dif.b : dif.a); return; }
+      // leaving the first state: it is read again, so what was changed by hand meanwhile is kept
+      if (!inB) { A = readA(); difBase.current = A; difIn.current = true; }
+      inB = !inB;
+      setDifNow(inB ? 'B' : 'A');
+      last.clear();
+      if (dif.how === 'cut') {
+        apply(inB ? A : B, inB ? B : A, 1);
+        if (dif.hush) cutRef.current();
+        if (!inB) difIn.current = false;
+        next = t + span(inB ? dif.b : dif.a);
+      } else {
+        glideAt = t;
+        next = t + dif.glide * 1000 + span(inB ? dif.b : dif.a);
+      }
+    }, 200);
+    return () => {
+      window.clearInterval(id);
+      // the first state comes back, unless the settings were replaced from outside meanwhile
+      const base = difBase.current;
+      if (base && difIn.current) for (const k of keys) if (base[k] !== undefined) setRef.current[k]?.[1](copy(base[k]) as never);
+      difBase.current = null;
+      difIn.current = false;
+      setDifNow('A');
+    };
+  }, [running, jrOn, dif, difGo]); // eslint-disable-line react-hooks/exhaustive-deps
   const journeyToggle = () => {
     if (!jrOn) {
       if (jrS.current.pool.length < 2) { setMsg({ text: 'the journey needs at least two presets', error: true }); return; }
@@ -3953,6 +4049,7 @@ export function ClatterView() {
     const lean = 0.25 + Math.random() * 0.5;
     beforeRandom.current = snapNow();
     drawAt.current = 0;
+    difReset();
     fxBefore.current = null;
     setJrOn(false);
     const pick = (va: unknown, vb: unknown): unknown => {
@@ -3979,6 +4076,7 @@ export function ClatterView() {
   const fxBefore = useRef<ModuleInstance[] | null>(null);
   const randomizeAll = () => {
     passedOver();
+    difReset();
     drawAt.current = Date.now();
     beforeRandom.current = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v]));
     const M = Math.random;
@@ -4053,6 +4151,7 @@ export function ClatterView() {
     const b = beforeRandom.current;
     if (!b) return;
     passedOver();
+    difReset();
     for (const [k, v] of Object.entries(b)) if (k in settings && v !== undefined) settings[k][1](v as never);
     beforeRandom.current = null;
     if (fxBefore.current) { fxChannel('clatter').set({ chain: fxBefore.current }); fxBefore.current = null; }
@@ -4079,12 +4178,32 @@ export function ClatterView() {
     if (d.parts.rev) setRev(Object.fromEntries(Object.entries(d.parts.rev).filter(([k, v]) => k in REV0 && typeof v === 'number')) as Partial<RevP>);
     setMsg({ text: `a random draw in the taste of ${taste.n} presets: ${d.used} settings taken from your presets, the rest drawn freely · "↶ undo random" brings the last ones back` });
   };
+  /** a new second state for the differential (only the settings its dimensions can move are kept) */
+  const setOther = (st: Record<string, unknown>, name: string) => {
+    // heard at once when the second state was sounding
+    if (difNow === 'B') difJump.current = true;
+    setDif({ ...dif, other: difPart(st), name, on: true });
+    setMsg({ text: `Differential: the second state is now ${name}` });
+  };
+  /** the second state goes into the sliders, to be heard and edited by hand; "undo random" brings the settings before it back */
+  const loadOther = () => {
+    const o = dif.other;
+    if (!o) return;
+    beforeRandom.current = snapNow();
+    drawAt.current = 0;
+    fxBefore.current = null;
+    difReset();
+    setDif({ ...dif, on: false });
+    for (const [k, v] of Object.entries(o)) if (k in settings && v !== undefined) settings[k][1](JSON.parse(JSON.stringify(v)) as never);
+    setMsg({ text: 'the second state is in the sliders and the Differential is off: change it, press "keep the settings now", then "↶ undo random" brings your first state back' });
+  };
   /** a starting point sets rate, voices, duration, fades and continuity, and leaves the rest; "undo random" brings the settings before it back */
   const startFrom = (name: string) => {
     const st = STARTS[name];
     if (!st) return;
     beforeRandom.current = Object.fromEntries(Object.entries(settings).map(([k, [v]]) => [k, v]));
     drawAt.current = 0;
+    difReset();
     fxBefore.current = null;
     for (const [k, v] of Object.entries(st.s)) if (k in settings) settings[k][1](v as never);
     patchScene({ preset: '' });
@@ -4297,6 +4416,7 @@ export function ClatterView() {
         for (const b of ['P', 'Q'] as const) for (const r of sc.banks[b] ?? []) { const it = await toItem(r); if (it) bk[b].push(it); else missing++; }
         out.push({ name: sc.name, preset: sc.preset ?? '', banks: bk });
       }
+      difReset();
       for (const [k, v] of Object.entries(rec.s ?? {})) if (k in settings && v !== undefined) settings[k][1](v as never);
       fromBefore(rec.s ?? {});
       const idx = Math.min(Math.max(0, rec.idx ?? 0), out.length - 1);
@@ -4600,6 +4720,43 @@ export function ClatterView() {
             <Slider label="The link takes" value={linkSecs} min={5} max={600} step={5} format={(v) => `${v} s`} onChange={setLinkSecs} />
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The link needs two or more scenes selected to sound "apart" (in the scenes row at the top). It moves the rate and the width of transposition of the other scenes; their sounds, lengths and processing stay their own. The rates meet; the two pulses only fall together if both are also on the Grid.</span>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>The band-pass centre only sounds with "Band-pass on everything" on, Grid snap with the Grid on, Continuity with Continuity on, entrances per minute with Sound objects on.</span>
+          </Panel>
+          <Panel title="Differential · a second state inside this preset" aside={<Button small active={dif.on} disabled={!dif.other} onClick={() => setDif({ ...dif, on: !dif.on })}>{dif.on ? 'on' : 'off'}</Button>}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="label">Second state</span>
+              <Button small primary disabled={taste.n < 4} onClick={() => setOther(tasteState(taste, snapNow()), `a random draw in my taste (${new Date().toLocaleTimeString()})`)} title="a state drawn from what your presets have in common: press again for another">⚄ random in my taste</Button>
+              <select value="" onChange={(e) => { const p = presets.find((x) => x.name === e.target.value); if (p) setOther(p.s, `preset "${p.name}"`); }} aria-label="second state from a preset" style={{ background: '#000', color: 'var(--fg)', border: '1px solid var(--line-strong)', padding: '4px 8px' }}>
+                <option value="">from a preset…</option>
+                {presets.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+              </select>
+              <Button small disabled={!presets.length} onClick={() => { const p = farthest(snapNow(), presets); if (p) setOther(p.s, `preset "${p.name}" (the farthest from these settings)`); }} title="the preset that differs most from the settings now">farthest preset</Button>
+              <Button small onClick={() => setOther(oppositeOf(snapNow()), 'the opposite of these settings')} title="every number goes to the other side of its range; switches and choices stay">make an opposite</Button>
+              <Button small onClick={() => setOther(snapNow(), `the settings as they were at ${new Date().toLocaleTimeString()}`)} title="the settings as they are right now become the second state">keep the settings now</Button>
+              <Button small disabled={!dif.other} onClick={loadOther} title="puts the second state into the sliders so you can hear and change it">load it into the sliders</Button>
+            </div>
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>{dif.other ? `Second state: ${dif.name || 'stored'}${running && dif.on && dif.how !== 'sound' && !jrOn ? ` · now in the ${difNow === 'B' ? 'second' : 'first'} state` : ''}` : 'No second state yet: choose one above. It is copied into this preset when you store it.'}</span>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="label">What differs</span>
+              {DIF_DIMS.map(([k, label, tip]) => <Button key={k} small active={dif.dims[k]} onClick={() => setDif({ ...dif, dims: { ...dif.dims, [k]: !dif.dims[k] } })} title={tip}>{label}</Button>)}
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="label">How</span>
+              <Button small active={dif.how === 'cut'} onClick={() => setDif({ ...dif, how: 'cut' })} title="the settings change at once">cut</Button>
+              <Button small active={dif.how === 'glide'} onClick={() => setDif({ ...dif, how: 'glide' })} title="the settings move over a set time">glide</Button>
+              <Button small active={dif.how === 'sound'} onClick={() => setDif({ ...dif, how: 'sound' })} title="each new sound is made in one state or the other, so the two are heard together">per sound</Button>
+              {dif.how === 'cut' && <Button small active={dif.hush} onClick={() => setDif({ ...dif, hush: !dif.hush })} title="at a cut, the sounds that are playing stop (the newest stays)">the cut stops what sounds</Button>}
+              {dif.how !== 'sound' && <Button small disabled={!running || !dif.on || !dif.other} onClick={() => { difJump.current = true; }} title="does not wait for the time to pass">go to the other state now</Button>}
+            </div>
+            {dif.how === 'sound' ? <Slider label="Sounds made in the second state" value={dif.share} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => setDif({ ...dif, share: v })} /> : (
+              <>
+                <Slider label="Time in the first state" value={dif.a} min={1} max={300} step={1} format={(v) => `${v} s`} onChange={(v) => setDif({ ...dif, a: v })} />
+                <Slider label="Time in the second state" value={dif.b} min={1} max={300} step={1} format={(v) => `${v} s`} onChange={(v) => setDif({ ...dif, b: v })} />
+                {dif.how === 'glide' && <Slider label="A glide takes" value={dif.glide} min={0.5} max={60} step={0.5} format={(v) => `${v} s`} onChange={(v) => setDif({ ...dif, glide: v })} />}
+                <Slider label="Uneven times" value={dif.irr} min={0} max={100} step={1} format={(v) => `${v}%`} onChange={(v) => setDif({ ...dif, irr: v })} />
+                <Slider label="Chance that a change is skipped" value={dif.skip} min={0} max={90} step={1} format={(v) => `${v}%`} onChange={(v) => setDif({ ...dif, skip: v })} />
+              </>
+            )}
+            <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>Cut and glide move the sliders themselves while Clatter plays, and put the first state back when Clatter stops or the Differential is switched off. Per sound leaves the sliders alone; it cannot change the rate, the number of voices, the band-pass, the Furnace or the reverb's shape, which belong to everything at once. The sounds in the banks are the same in both states. It rests during a journey through the presets.</span>
           </Panel>
           <Panel title={`Presets · ${presets.length}`} aside={<span className="label">every setting, not the sounds in the banks</span>}>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
