@@ -64,7 +64,7 @@ export function ManegeView() {
             src="/manege.html"
             title="Manège"
             allow="microphone; autoplay"
-            style={{ width: '100%', height: 'calc(100vh - 190px)', minHeight: 900, border: '1px solid var(--line-strong)', background: '#ffcf4a' }}
+            style={{ width: '100%', height: 'calc(100vh - 190px)', minHeight: 900, border: '1px solid var(--line-strong)', background: '#000' }}
           />
           <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
             Manège has its own sound engine: it does not pass through unPOINT's master or FX channels. Use its "Record output" button to put what it plays into the library (Transform tab). Its settings and memories are remembered by the browser; the sound you send is not, so send it again after a reload.

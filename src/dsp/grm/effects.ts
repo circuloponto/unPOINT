@@ -1,5 +1,5 @@
 /**
- * The GRM family as effects: Couvée grain streams, Hachoir fragment shuffler, Manège movement and Swarm freezer, each run offline over the
+ * The GRM family as effects: Couvée grain streams, Hachoir fragment shuffler, Manège movement, Oblique spectral heads and Swarm freezer, each run offline over the
  * sound in the chain. They use the very same engines as the instruments (this folder's *-engine.js files), so a setting
  * that sounds right in the instrument sounds the same here. Each render is different, because the engines choose at random.
  */
@@ -9,6 +9,7 @@ import { FACT as CFACT, FACT_NAMES, P as CP, cloneC, mk as cmk, show as cshow } 
 import type { CKey } from './couvee-state';
 import { Engine as Hachoir } from './hachoir-engine';
 import { Engine as Manege } from './manege-engine';
+import { Engine as Oblique } from './oblique-engine';
 import { FACT as SFACT, clone as sclone, reg as sreg } from './swarm-state';
 import { Engine as Swarm } from './swarm-engine';
 
@@ -160,6 +161,75 @@ const manege: ModuleDef = {
   },
 };
 
+// ---------------------------------------------------------------- Oblique
+interface OHead { on: boolean; mute: boolean; delay: number; freq: number; len: number; ang: number; amp: number; fb: number; pan: number }
+const OFY = Math.log(500 / 30) / Math.log(600);
+const OHD: OHead = { on: true, mute: false, delay: 0.1, freq: OFY, len: 0.35, ang: 0.5, amp: 60 / 72, fb: 0, pan: 0.5 };
+/** the page's first eight memories: the heads, then the smoothness each was made with */
+const OMEM: { name: string; smooth: number; heads: Partial<OHead>[] }[] = [
+  { name: 'three tilted heads', smooth: 0.4, heads: [{ delay: 0.12, freq: 0.7, len: 0.3, ang: 0.62, pan: 0.25, fb: 0.3 }, { delay: 0.24, freq: 0.35, len: 0.4, ang: 0.38, pan: 0.75, fb: 0.3 }, { delay: 0.45, freq: 0.55, len: 0.6, ang: 0.8 }] },
+  { name: 'one upright echo', smooth: 0.1, heads: [{ delay: 0.1, len: 0.71 }] },
+  { name: 'two long crossed glides', smooth: 0.7, heads: [{ delay: 0.35, freq: 0.5, len: 0.85, ang: 0.9 }, { delay: 0.55, freq: 0.5, len: 0.85, ang: 0.1, pan: 0.3 }] },
+  { name: 'eight narrow bands, falling', smooth: 0.4, heads: Array.from({ length: 8 }, (_, i) => ({ delay: 0.02 + i * 0.035, freq: 0.95 - i * 0.12, len: 0.09, pan: (i % 2) * 0.8 + 0.1, fb: 0.45 })) },
+  { name: 'two short resonant glides', smooth: 0.9, heads: [{ delay: 0.05, freq: 0.6, len: 0.5, ang: 0.7, fb: 0.85 }, { delay: 0.08, freq: 0.4, len: 0.5, ang: 0.3, fb: 0.6, pan: 0.7 }] },
+  { name: 'three ringing bands', smooth: 0.4, heads: [{ delay: 0.03, freq: 0.8, len: 0.1, fb: 0.8, pan: 0.1 }, { delay: 0.045, freq: 0.55, len: 0.1, fb: 0.8, pan: 0.9 }, { delay: 0.06, freq: 0.3, len: 0.1, fb: 0.8 }] },
+  { name: 'one full sweep, five seconds back', smooth: 1, heads: [{ delay: 0.5, freq: 0.5, len: 1, ang: 0.85, fb: 0.5 }] },
+  { name: 'a fan of five', smooth: 0.4, heads: Array.from({ length: 5 }, (_, i) => ({ delay: 0.15 + i * 0.15, freq: 0.5, len: 0.7 - i * 0.12, ang: 0.5 + (i % 2 ? -1 : 1) * i * 0.09, pan: i / 4 })) },
+];
+const oblique: ModuleDef = {
+  id: 'grm-oblique',
+  tab: 'grm',
+  name: 'Oblique spectral heads',
+  blurb: 'tilted reading heads over the spectrum: filtered echoes that smear into glides',
+  about: 'Up to eight reading heads lie over the last ten seconds of the sound\'s spectrum. Each head is a delay and a band of frequencies. An upright head is a filtered echo; a tilted one reads high and low frequencies at different times, so sounds smear into glides. "Heads from" takes one of the instrument\'s arrangements, or draws new heads at random on every render. Delay scales how far back the heads read, Tilt how much they lean, Length how wide a band each takes, and Feedback sends what the heads read back in. Agitation makes every head wander on its own path. It is the same engine as the Oblique instrument.',
+  params: [
+    SEL('memory', 'Heads from', '0', [['-1', 'random heads (new on every render)'], ...OMEM.map((m, i): [string, string] => [String(i), `memory ${i + 1}: ${m.name}`])]),
+    P('count', 'Heads (when random)', 1, 8, 1, 4),
+    P('delay', 'Delay', 0.05, 2, 0.01, 1, (v) => `× ${v.toFixed(2)}`),
+    P('tilt', 'Tilt', 0, 2, 0.01, 1, (v) => `× ${v.toFixed(2)}`),
+    P('len', 'Length', 0.2, 2, 0.01, 1, (v) => `× ${v.toFixed(2)}`),
+    P('fb', 'Feedback', 0, 1.5, 0.01, 1, (v) => `× ${v.toFixed(2)}`),
+    P('smooth', 'Smoothness (as the memory below 0)', -0.01, 1, 0.01, -0.01, (v) => (v < 0 ? 'as the memory' : pct(v))),
+    P('width', 'Stereo width', 0, 1, 0.01, 1, pct),
+    P('mix', 'Mix', 0, 1, 0.01, 0.7, pct),
+    P('agit', 'Agitation amount', 0, 1, 0.01, 0, pct),
+    P('agitspd', 'Agitation speed', 0, 1, 0.01, 0.4, pct),
+    P('out', 'Output level', -36, 6, 0.5, 0, dB),
+    P('tail', 'Tail after the sound', 0, 20, 0.5, 3, sec),
+  ],
+  summary: (v) => [Number(str(v, 'memory')) >= 0 ? OMEM[Number(str(v, 'memory'))].name : `${Math.round(num(v, 'count'))} random heads`, num(v, 'agit') > 0 ? `agitation ${pct(num(v, 'agit'))}` : 'steady'],
+  process(a, v) {
+    const mem = Number(str(v, 'memory'));
+    const r = Math.random;
+    const count = Math.round(num(v, 'count'));
+    const from: Partial<OHead>[] = mem >= 0
+      ? OMEM[mem].heads
+      : Array.from({ length: count }, () => ({ delay: r() * r(), freq: 0.15 + r() * 0.75, len: 0.05 + r() * 0.6, ang: r() < 0.3 ? 0.5 : r(), amp: 60 / 72 - r() * 0.1, fb: r() * r() * 0.8, pan: r() }));
+    const heads: OHead[] = Array.from({ length: 8 }, (_, i) => {
+      const h: OHead = { ...OHD, ...from[i], on: i < from.length };
+      h.delay = clamp(h.delay * num(v, 'delay'), 0.002, 1);
+      h.ang = clamp(0.5 + (h.ang - 0.5) * num(v, 'tilt'), 0, 1);
+      h.len = clamp(h.len * num(v, 'len'), 0.02, 1);
+      h.fb = clamp(h.fb * num(v, 'fb'), 0, 0.9);
+      return h;
+    });
+    const agit = num(v, 'agit');
+    const smooth = num(v, 'smooth') < 0 ? (mem >= 0 ? OMEM[mem].smooth : r()) : num(v, 'smooth');
+    const p: Record<string, { n: number; on: boolean; g: number }> = {};
+    for (const k of ['delay', 'freq', 'len', 'ang', 'amp', 'fb', 'pan']) p[k] = { n: 0, on: agit > 0 && (k === 'delay' || k === 'freq' || k === 'ang'), g: 0 };
+    p.smooth = { n: smooth, on: false, g: 0 };
+    p.width = { n: num(v, 'width'), on: false, g: 0 };
+    p.mix = { n: num(v, 'mix'), on: false, g: 0 };
+    p.gain = { n: clamp((num(v, 'out') + 96) / 120, 0, 1), on: false, g: 0 };
+    const groups = [0, 1, 2, 3].map(() => ({ amp: agit, spd: num(v, 'agitspd') }));
+    const e = new Oblique(a.sr);
+    e.msg({ t: 'state', s: { p, heads, sel: 0, groups, run: agit > 0 } });
+    e.msg({ t: 'rec', mode: 'live' });
+    const ch = pump(a, total(a, num(v, 'tail')), (iL, iR, oL, oR, n) => e.process(iL, iR, oL, oR, n));
+    return { ch, sr: a.sr, notes: [`Oblique: ${heads.filter((h) => h.on).length} heads`] };
+  },
+};
+
 // ---------------------------------------------------------------- Swarm
 const swarm: ModuleDef = {
   id: 'grm-swarm',
@@ -236,4 +306,4 @@ function FACT_SWARM_NAMES(): string[] {
   return SFACT.map((_, i) => `memory ${i + 1}${i < 10 ? ['', ' (narrow)', ' (octaves)', ' (wide)', ' (random pitch)', ' (grains)', ' (frozen instant)', ' (both layers)', ' (loops up high)', ' (dense grain cloud)'][i] : ''}`);
 }
 
-export const GRM_MODULES: ModuleDef[] = [couvee, hachoir, manege, swarm];
+export const GRM_MODULES: ModuleDef[] = [couvee, hachoir, manege, oblique, swarm];

@@ -17,6 +17,7 @@ import { LpgView } from './transform/LowPassGate';
 import { BreathView } from './transform/Breath';
 import { HachoirView } from './transform/Hachoir';
 import { ManegeView } from './transform/Manege';
+import { ObliqueView } from './transform/Oblique';
 import { LoopsView } from './transform/Loops';
 import { SwarmView } from './transform/Swarm';
 import { SpeakView } from './transform/Speak';
@@ -360,6 +361,7 @@ export function Transform() {
   if (view === 'particle') return <ParticleEngine />;
   if (view === 'hachoir') return <HachoirView />;
   if (view === 'manege') return <ManegeView />;
+  if (view === 'oblique') return <ObliqueView />;
   const inst = INSTRUMENT_VIEWS[view];
   if (inst) {
     const V = inst[1];

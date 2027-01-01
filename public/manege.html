@@ -5,43 +5,45 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Manège doppler</title>
 <meta name="claude:search" content="A browser audio effect that moves a sound around the listener. Drag a ball on a round field and the two channels follow it, orbit it, and change pitch and loudness as they pass. Has circling up to 100 Hz, agitation in four groups, sixteen memories, microphone recording and WAV output. Yellow page with a plum field. Also: doppler effect, sound movement, vibrato and rotary speaker, musique concrète tool.">
-<link href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;500;600;700&display=swap" rel="stylesheet">
-<style>
-:root{color-scheme:light;--bg:#ffcf4a;--deep:#f2b51f;--ink:#33102f;--soft:#5a3040;--line:#dda11a;--pink:#ec5b8c;--dark:#33102f;--say:#8c1443}
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>:root{color-scheme:dark;--bg:#000;--raised:#050505;--accent:#00ff9c;--accent-dim:rgba(0,255,156,.07);--thumb:#0a7cff;--ink:#e8e8e8;--soft:#8a8a8a;--faint:#4a4a4a;--line:#1c1c1c;--line-strong:#2e2e2e;--dark:#000;
+  --deep:#050505;--pink:#00ff9c}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 Lexend,system-ui,sans-serif;overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 'IBM Plex Mono',ui-monospace,Menlo,monospace;overflow-x:clip}
 header,main,footer{padding-inline:max(16px,calc((100% - 1200px)/2))}
-h1{font-size:36px;line-height:1.05;margin:0 auto 0 0;font-weight:800}h2{font-size:21px;margin:0 0 8px;font-weight:600}p{margin:0;color:var(--soft)}
-button,select{font-family:inherit;font-size:16px;font-weight:600;color:var(--ink);background:var(--deep);border:0;border-radius:8px;min-height:44px;padding:0 15px;cursor:pointer}
-button:hover,select:hover{background:#e6a60f}button[aria-pressed=true]{background:var(--pink);color:var(--dark)}button.main,button.main:hover{background:#4a1645;color:#fff}button:disabled{opacity:.5}
-:focus-visible{outline:3px solid #4a1645;outline-offset:2px}
+h1{font-size:20px;line-height:1.05;margin:0 auto 0 0;font-weight:600;letter-spacing:.14em;text-transform:uppercase}h2{font-size:12px;margin:0 0 8px;font-weight:500;letter-spacing:.14em;text-transform:uppercase;color:var(--soft)}p{margin:0;color:var(--soft)}
+button,select{font-family:inherit;font-size:12px;font-weight:400;letter-spacing:.14em;text-transform:uppercase;color:var(--ink);background:transparent;border:1px solid var(--line-strong);border-radius:0;min-height:40px;padding:0 14px;cursor:pointer}
+button:hover,select:hover{border-color:var(--soft)}button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:var(--accent-dim)}button.main{border-color:var(--accent);color:var(--accent)}button:disabled{opacity:.4;cursor:default}
+select option{background:#000;color:var(--ink)}
+:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
 input[type=range]{appearance:none;-webkit-appearance:none;width:100%;height:34px;margin:0;background:transparent;cursor:pointer}
-input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:var(--deep)}input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:var(--deep)}
-input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;margin-top:-8px;border-radius:50%;background:#4a1645}input[type=range]::-moz-range-thumb{width:22px;height:22px;border:0;border-radius:50%;background:#4a1645}
-output{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+input[type=range]::-webkit-slider-runnable-track{height:1px;background:var(--line-strong)}input[type=range]::-moz-range-track{height:1px;background:var(--line-strong)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;margin-top:-8px;border-radius:50%;background:var(--thumb)}input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radius:50%;background:var(--thumb)}
+output{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right;color:var(--soft);font-size:12px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 <style>
 header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding-block:18px 10px}
-#msg{flex-basis:100%;min-height:1.4em;color:var(--say)}
-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:22px clamp(20px,3.5vw,48px);padding-block:4px 30px}
-#pad{display:block;width:100%;aspect-ratio:1;max-height:600px;background:#4a1645;border-radius:10px;touch-action:none;cursor:grab}
-.row{display:grid;grid-template-columns:116px minmax(0,1fr) 78px 44px 40px;gap:0 10px;align-items:center;min-height:46px;border-bottom:1px solid var(--line)}
-.sl{position:relative}.sl canvas{position:absolute;left:11px;width:calc(100% - 22px);bottom:1px;height:5px;pointer-events:none}
-.row button{padding:0;min-height:44px;background:transparent;display:grid;place-items:center}.row .on::before{content:"";width:18px;height:18px;border-radius:50%;border:2px solid var(--say)}.row .on[aria-pressed=true]::before{background:var(--pink)}.row .on[aria-pressed=true]{background:transparent}
-.row .g{color:var(--say)}
+#msg{flex-basis:100%;min-height:1.4em;color:var(--accent);font-size:13px}
+.row{display:grid;grid-template-columns:150px minmax(0,1fr) 78px 44px 40px;gap:0 10px;align-items:center;min-height:46px;border-bottom:1px solid var(--line)}
+.row label{font-size:12px;color:var(--soft);letter-spacing:.06em}
+.sl{position:relative}.sl canvas{position:absolute;left:8px;width:calc(100% - 16px);bottom:1px;height:5px;pointer-events:none}
+.row button{padding:0;min-height:44px;background:transparent;border:0;display:grid;place-items:center}.row .on::before{content:"";width:14px;height:14px;border-radius:50%;border:1px solid var(--accent)}.row .on[aria-pressed=true]::before{background:var(--accent)}.row .on[aria-pressed=true]{background:transparent}
+.row .g{color:var(--accent)}
 #under{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-#ag,#mem{background:var(--deep);border-radius:10px;padding:16px}#ag input::-webkit-slider-runnable-track,#mem input::-webkit-slider-runnable-track{background:var(--line)}#ag input::-moz-range-track,#mem input::-moz-range-track{background:var(--line)}
-#ag button,#mem button,#mem select{background:var(--bg)}#ag button[aria-pressed=true],#mem button[aria-pressed=true]{background:var(--pink)}
-.two{display:grid;grid-template-columns:90px minmax(0,1fr) 72px;gap:10px;align-items:center;min-height:44px}
+#ag,#mem{background:var(--raised);border:1px solid var(--line-strong);padding:16px}
+#ag button[aria-pressed=true],#mem button[aria-pressed=true]{border-color:var(--accent)}
+.two{display:grid;grid-template-columns:90px minmax(0,1fr) 72px;gap:10px;align-items:center;min-height:44px}.two label{font-size:12px;color:var(--soft)}
 #gs{display:flex;gap:8px;margin-bottom:8px}#gs button{flex:1;padding:0 6px}
 #slots{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px;margin-bottom:8px}#slots button{padding:0}
 #mo{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center}
-footer{background:var(--deep);padding-block:20px;font-size:15px}footer p{max-width:80ch}
+footer{background:var(--raised);border-top:1px solid var(--line);padding-block:20px;font-size:12px;color:var(--soft)}footer p{max-width:80ch}
+@media(max-width:480px){.row{grid-template-columns:96px minmax(0,1fr) 66px 34px 30px;gap:0 6px}}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:22px clamp(20px,3.5vw,48px);padding-block:4px 30px}
+#pad{display:block;width:100%;aspect-ratio:1;max-height:600px;background:#050505;border:1px solid var(--line-strong);touch-action:none;cursor:grab}
 @media(max-width:760px){main{grid-template-columns:minmax(0,1fr)}#pad{max-height:none}}
-@media(max-width:480px){.row{grid-template-columns:84px minmax(0,1fr) 66px 34px 30px;gap:0 6px}}
 </style>
 <header><h1>Manège</h1>
 <button id="play" class="main">Play</button><button id="rec" aria-pressed="false">Record input</button><button id="live" aria-pressed="false">Live input</button><button id="open">Open a sound</button><input id="file" type="file" accept="audio/*" hidden><button id="cap" aria-pressed="false">Record output</button>
@@ -167,19 +169,19 @@ pad.onpointerdown=e=>{mark();drag=true;pad.setPointerCapture(e.pointerId);toPad(
 pad.onkeydown=e=>{const d={ArrowLeft:['x',-1],ArrowRight:['x',1],ArrowUp:['y',1],ArrowDown:['y',-1]}[e.key];if(!d)return;e.preventDefault();if(!e.repeat)mark();setV(d[0],S.p[d[0]].n+d[1]*(e.shiftKey?.002:.01));push()};
 const fit=c=>{const d=Math.min(2,devicePixelRatio||1),w=c.clientWidth,h=c.clientHeight;if(c.width!==Math.round(w*d)||c.height!==Math.round(h*d)){c.width=Math.round(w*d);c.height=Math.round(h*d)}const g=c.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);return[g,w,h]};
 function draw(){const[g,w,h]=fit(pad),q=Math.min(w,h)/2/SP,X=v=>w/2+v*q,Y=v=>h/2-v*q,on=playing||mode==='live',dot=(x,y,r,c)=>{g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()};
-  ['#5a2154','#6b2b63','#7d3771'].forEach((c,i)=>dot(w/2,h/2,q*(1.2-i*.4),c));
+  ['#0b0b0b','#111111','#181818'].forEach((c,i)=>dot(w/2,h/2,q*(1.2-i*.4),c));
   // listener: head, nose and ears from above
-  g.fillStyle='#ffcf4a';for(const d of[-1,1]){g.beginPath();g.ellipse(w/2+d*15,h/2,4,7,0,0,7);g.fill()}g.beginPath();g.moveTo(w/2-5,h/2-12);g.lineTo(w/2,h/2-22);g.lineTo(w/2+5,h/2-12);g.fill();dot(w/2,h/2,15,'#ffcf4a');dot(w/2,h/2+2,11,'#33102f');
+  g.fillStyle='#e8e8e8';for(const d of[-1,1]){g.beginPath();g.ellipse(w/2+d*15,h/2,4,7,0,0,7);g.fill()}g.beginPath();g.moveTo(w/2-5,h/2-12);g.lineTo(w/2,h/2-22);g.lineTo(w/2+5,h/2-12);g.fill();dot(w/2,h/2,15,'#e8e8e8');dot(w/2,h/2+2,11,'#000000');
   const bx=X(S.p.x.n*2-1),by=Y(S.p.y.n*2-1),x=drag?bx:X((D.x??S.p.x.n)*2-1),y=drag?by:Y((D.y??S.p.y.n)*2-1),cr=Engine.map('circ',D.circ??S.p.circ.n)*q,sp=Engine.map('sep',D.sep??S.p.sep.n)/2*q;
-  g.lineWidth=1.5;g.setLineDash([4,6]);g.strokeStyle='#d9a7cf';for(const d of[-1,1]){if(cr>2){g.beginPath();g.arc(x+d*sp,y,cr,0,7);g.stroke()}}g.setLineDash([]);
-  if(Math.hypot(x-bx,y-by)>2){g.strokeStyle='#ec5b8c';g.lineWidth=2;g.beginPath();g.arc(bx,by,10,0,7);g.stroke();g.beginPath();g.moveTo(bx,by);g.lineTo(x,y);g.stroke()}
-  dot(x,y,16,'#ec5b8c');dot(x-5,y-5,4,'#ffd3e2');
-  if(on&&V.f.length===8)[0,1].forEach(c=>{const[a,b,,v]=V.f.slice(c*4),px=X(a),py=Y(b),T=tr[c],col=c?'#ffffff':'#ffb35c',L=T[T.length-1];if(!L||L[0]!==a||L[1]!==b){T.push([a,b]);if(T.length>30)T.shift()}
+  g.lineWidth=1.5;g.setLineDash([4,6]);g.strokeStyle='#6a6a6a';for(const d of[-1,1]){if(cr>2){g.beginPath();g.arc(x+d*sp,y,cr,0,7);g.stroke()}}g.setLineDash([]);
+  if(Math.hypot(x-bx,y-by)>2){g.strokeStyle='#00ff9c';g.lineWidth=2;g.beginPath();g.arc(bx,by,10,0,7);g.stroke();g.beginPath();g.moveTo(bx,by);g.lineTo(x,y);g.stroke()}
+  dot(x,y,16,'#00ff9c');dot(x-5,y-5,4,'#d9fff0');
+  if(on&&V.f.length===8)[0,1].forEach(c=>{const[a,b,,v]=V.f.slice(c*4),px=X(a),py=Y(b),T=tr[c],col=c?'#e8e8e8':'#0a7cff',L=T[T.length-1];if(!L||L[0]!==a||L[1]!==b){T.push([a,b]);if(T.length>30)T.shift()}
     g.strokeStyle=col;g.lineWidth=2;for(let i=1;i<T.length;i++){g.globalAlpha=i/T.length*.6;g.beginPath();g.moveTo(X(T[i-1][0]),Y(T[i-1][1]));g.lineTo(X(T[i][0]),Y(T[i][1]));g.stroke()}g.globalAlpha=1;
-    dot(px,py,10+v*7,col);g.fillStyle='#33102f';g.font='700 13px Lexend,sans-serif';g.textAlign='center';g.fillText(c?'R':'L',px,py+4.5);g.textAlign='left'});else tr[0].length=tr[1].length=0;
-  g.font='13px Lexend,sans-serif';g.fillStyle='#ffe3a0';g.fillText('Front',14,22);
+    dot(px,py,10+v*7,col);g.fillStyle='#000000';g.font="600 12px 'IBM Plex Mono',monospace";g.textAlign='center';g.fillText(c?'R':'L',px,py+4.5);g.textAlign='left'});else tr[0].length=tr[1].length=0;
+  g.font="12px 'IBM Plex Mono',monospace";g.fillStyle='#8a8a8a';g.fillText('Front',14,22);
   if(on&&V.f.length===8){g.fillText('Pitch bend, L '+sg(V.f[2],1)+' st',14,h-14);g.textAlign='right';g.fillText('R '+sg(V.f[6],1)+' st',w-14,h-14);g.textAlign='left'}
-  for(const[k]of P){const[c,cw]=fit($('l-'+k));if(D[k]!==undefined){c.fillStyle='#8c1443';c.fillRect(S.p[k].n*(cw-8),0,8,5)}}}
+  for(const[k]of P){const[c,cw]=fit($('l-'+k));if(D[k]!==undefined){c.fillStyle='#00ff9c';c.fillRect(S.p[k].n*(cw-8),0,8,5)}}}
 // Agitated sliders ride on the live value; the small mark stays on the set value.
 let held=null;const D={},moving=k=>S.run&&S.p[k].on&&(playing||mode==='live')&&V.n[k]!==undefined;
 function ride(){for(const[k]of P){const q=S.p[k];if(!moving(k)){if(D[k]!==undefined){delete D[k];lab(k)}continue}
