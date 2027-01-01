@@ -2713,6 +2713,30 @@ export function ClatterView() {
     return p;
   };
   /** plays one phase of the chosen bank sound, or a whole object made from it, so the proposed boundaries can be heard */
+  /** one sound heard on its own, as it is (not through Clatter's chain); pressing its button again stops it */
+  const [hearing, setHearing] = useState('');
+  const hearSrc = useRef<AudioBufferSourceNode | null>(null);
+  const hearBuf = async (id: string, get: () => AudioBuffer | null | Promise<AudioBuffer | null>, gain = 1) => {
+    const old = hearSrc.current;
+    hearSrc.current = null;
+    if (old) { try { old.stop(); } catch { /* already ended */ } }
+    if (hearing === id) { setHearing(''); return; }
+    setHearing(id);
+    try {
+      const buf = await get();
+      const ctx = await engine.ensure();
+      if (!buf) { setHearing(''); setMsg({ text: 'that sound could not be read', error: true }); return; }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const g = ctx.createGain();
+      g.gain.value = gain;
+      src.connect(g).connect(engine.input ?? ctx.destination);
+      live.current.add(src);
+      src.onended = () => { live.current.delete(src); g.disconnect(); if (hearSrc.current === src) { hearSrc.current = null; setHearing(''); } };
+      hearSrc.current = src;
+      src.start();
+    } catch { setHearing(''); }
+  };
   const audition = async (part: 'attack' | 'continuation' | 'ending' | 'object') => {
     const it = [...playBanks.P, ...playBanks.Q].find((i) => keyOf(i) === objPick);
     if (!it) return;
@@ -3783,6 +3807,7 @@ export function ClatterView() {
               const setGain = (v: number) => setBanks((x) => ({ ...x, [b]: x[b].map((o, j) => (j === k ? { ...o, gain: v } : o)) }));
               return (
                 <div key={`${it.sourceId}:${k}`} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <Button small active={hearing === `bank:${b}:${k}`} onClick={() => void hearBuf(`bank:${b}:${k}`, () => it.buf, itemGain(it) || 1)} title={`hear ${it.name} on its own, at its level in the bank; press again to stop`}>{hearing === `bank:${b}:${k}` ? '■' : '▶'}</Button>
                   <span style={{ flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: (it.gain ?? 0) <= -40 ? 0.45 : 1 }} title={it.name}>{it.cut ? '✂ ' : ''}{it.name} · {it.buf.duration.toFixed(1)} s</span>
                   <input type="range" min={-40} max={6} step={1} value={it.gain ?? 0} onChange={(e) => setGain(Number(e.target.value))} onDoubleClick={() => setGain(0)} style={{ width: 130 }} aria-label={`level of ${it.name}`} />
                   <span style={{ width: 48, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{(it.gain ?? 0) <= -40 ? 'off' : `${(it.gain ?? 0) > 0 ? '+' : ''}${it.gain ?? 0} dB`}</span>
@@ -4662,9 +4687,12 @@ export function ClatterView() {
             </div>
             <div style={{ maxHeight: 160, overflow: 'auto', fontSize: 12, lineHeight: 1.7 }}>
               {sounds.filter((x) => x.name.toLowerCase().includes(filter.toLowerCase())).map((x) => (
-                <label key={x.id} style={{ display: 'block', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={picked.has(x.id)} onChange={() => setPicked((p) => { const n = new Set(p); if (n.has(x.id)) n.delete(x.id); else n.add(x.id); return n; })} /> {x.name} <span className="label">{x.kind}</span>
-                </label>
+                <div key={x.id} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <button type="button" onClick={() => void hearBuf(`lib:${x.id}`, () => getBuffer(x.id))} title={`hear ${x.name}; press again to stop`} aria-label={`play ${x.name}`} style={{ background: hearing === `lib:${x.id}` ? 'var(--fg)' : 'transparent', color: hearing === `lib:${x.id}` ? '#000' : 'var(--fg)', border: '1px solid var(--line-strong)', padding: '0 6px', cursor: 'pointer', font: 'inherit', lineHeight: 1.4 }}>{hearing === `lib:${x.id}` ? '■' : '▶'}</button>
+                  <label style={{ cursor: 'pointer', flex: '1 1 0', minWidth: 0 }}>
+                    <input type="checkbox" checked={picked.has(x.id)} onChange={() => setPicked((p) => { const n = new Set(p); if (n.has(x.id)) n.delete(x.id); else n.add(x.id); return n; })} /> {x.name} <span className="label">{x.kind}</span>
+                  </label>
+                </div>
               ))}
             </div>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>Tick sounds here, then press "+ ticked library sounds" in bank P or Q.</span>
