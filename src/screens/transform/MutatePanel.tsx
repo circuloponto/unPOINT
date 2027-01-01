@@ -9,6 +9,7 @@ import { useApp } from '../../state/store';
 const FAMILIES: { id: string; label: string }[] = [
   { id: 'time', label: 'Time' }, { id: 'granular', label: 'Granular' }, { id: 'pitch', label: 'Pitch' }, { id: 'spectral', label: 'Spectral' }, { id: 'filter', label: 'Filter' },
   { id: 'space', label: 'Space' }, { id: 'distort', label: 'Distort' }, { id: 'dynamics', label: 'Dynamics' }, { id: 'mod', label: 'Mod' }, { id: 'recipes', label: 'Recipes' },
+  { id: 'tradition', label: 'Tape & Concrete' }, { id: 'beast', label: 'BEAST' }, { id: 'grm', label: 'GRM' }, { id: 'modules', label: 'Devices' },
 ];
 
 /** modules whose length or cost can explode when their settings are randomised */

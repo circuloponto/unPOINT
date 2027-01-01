@@ -1,5 +1,5 @@
 /**
- * The GRM family as effects: Couvée grain streams, Hachoir fragment shuffler and Swarm freezer, each run offline over the
+ * The GRM family as effects: Couvée grain streams, Hachoir fragment shuffler, Manège movement and Swarm freezer, each run offline over the
  * sound in the chain. They use the very same engines as the instruments (this folder's *-engine.js files), so a setting
  * that sounds right in the instrument sounds the same here. Each render is different, because the engines choose at random.
  */
@@ -8,6 +8,7 @@ import { Engine as Couvee } from './couvee-engine';
 import { FACT as CFACT, FACT_NAMES, P as CP, cloneC, mk as cmk, show as cshow } from './couvee-state';
 import type { CKey } from './couvee-state';
 import { Engine as Hachoir } from './hachoir-engine';
+import { Engine as Manege } from './manege-engine';
 import { FACT as SFACT, clone as sclone, reg as sreg } from './swarm-state';
 import { Engine as Swarm } from './swarm-engine';
 
@@ -122,6 +123,43 @@ const hachoir: ModuleDef = {
   },
 };
 
+// ---------------------------------------------------------------- Manège
+const sg = (v: number, d: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(d)}`;
+const MSLIDERS: [string, string, number, (v: number) => string][] = [
+  ['x', 'X position', 0.5, (v) => sg(v * 2 - 1, 2)], ['y', 'Y position', 0.62, (v) => sg(v * 2 - 1, 2)],
+  ['amp', 'Amplitude variation', 0.6, pct], ['dop', 'Doppler variation', 1, pct], ['follow', 'Following time', 0.45, (v) => msf(v * v * v * 10000)],
+  ['circ', 'Circle amplitude', 0.6, (v) => (v * v * 1.5).toFixed(2)], ['freq', 'Circle frequency', 0.65, (v) => `${sg(Manege.map('freq', v), 2)} Hz`],
+  ['sep', 'Channel separation', 0.15, (v) => (v * 2).toFixed(2)], ['phase', 'Channel phase', 0.5, (v) => `${sg(v * 360 - 180, 0)}°`], ['mix', 'Mix', 1, pct],
+];
+const manege: ModuleDef = {
+  id: 'grm-manege',
+  tab: 'grm',
+  name: 'Manège movement and Doppler',
+  blurb: 'moves the sound around the listener: circling, distance, Doppler',
+  about: 'The two channels of the sound are placed on a round field with the listener at the centre, and turn around a point. X and Y place that point; Circle amplitude is the size of the circle and Circle frequency how fast it turns (left of the middle turns the other way). Distance makes the sound softer (Amplitude variation) and changes its pitch as it comes and goes (Doppler variation). Following time is how slowly the sound reaches a new place. Agitation makes the position, the circle and its speed wander by themselves. It is the same engine as the Manège instrument.',
+  params: [
+    ...MSLIDERS.map(([k, label, def, fmt]) => P(k, label, 0, 1, 0.001, def, fmt)),
+    P('agit', 'Agitation amount', 0, 1, 0.01, 0, pct),
+    P('agitspd', 'Agitation speed', 0, 1, 0.01, 0.4, pct),
+    P('out', 'Output level', -36, 6, 0.5, -3, dB),
+    P('tail', 'Tail after the sound', 0, 5, 0.1, 0.5, sec),
+  ],
+  summary: (v) => [`circle ${(num(v, 'circ') ** 2 * 1.5).toFixed(2)} at ${sg(Manege.map('freq', num(v, 'freq')), 2)} Hz`, num(v, 'agit') > 0 ? `agitation ${pct(num(v, 'agit'))}` : 'steady'],
+  process(a, v) {
+    const p: Record<string, { n: number; on: boolean; g: number }> = {};
+    for (const [k] of MSLIDERS) p[k] = { n: num(v, k), on: false, g: 0 };
+    p.gain = { n: 96 / 108, on: false, g: 0 };
+    const agit = num(v, 'agit');
+    for (const k of ['x', 'y', 'circ', 'freq']) p[k].on = agit > 0;
+    const groups = [0, 1, 2, 3].map(() => ({ amp: agit, spd: num(v, 'agitspd') }));
+    const e = new Manege(a.sr);
+    e.msg({ t: 'state', s: { p, groups, run: agit > 0, out: num(v, 'out') } });
+    e.msg({ t: 'rec', mode: 'live' });
+    const ch = pump(a, total(a, num(v, 'tail')), (iL, iR, oL, oR, n) => e.process(iL, iR, oL, oR, n));
+    return { ch, sr: a.sr, notes: ['Manège'] };
+  },
+};
+
 // ---------------------------------------------------------------- Swarm
 const swarm: ModuleDef = {
   id: 'grm-swarm',
@@ -198,4 +236,4 @@ function FACT_SWARM_NAMES(): string[] {
   return SFACT.map((_, i) => `memory ${i + 1}${i < 10 ? ['', ' (narrow)', ' (octaves)', ' (wide)', ' (random pitch)', ' (grains)', ' (frozen instant)', ' (both layers)', ' (loops up high)', ' (dense grain cloud)'][i] : ''}`);
 }
 
-export const GRM_MODULES: ModuleDef[] = [couvee, hachoir, swarm];
+export const GRM_MODULES: ModuleDef[] = [couvee, hachoir, manege, swarm];
