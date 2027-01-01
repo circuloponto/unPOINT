@@ -115,6 +115,7 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
             <Button small onClick={() => setView('couvee')} title="up to 32 streams give birth to grains, from slow pulses to audible notes; every value has its own modulator">Instrument · Couvée (grain streams) →</Button>
             <Button small onClick={() => setView('swarm')} title="freeze a sound and play it with up to 256 loops and 16 dense grain heads at once, every value agitated, with sixteen memories">Instrument · Swarm freezer (loops + grains) →</Button>
             <Button small onClick={() => setView('hachoir')} title="chops the last three seconds into fragments replayed at random delays: several sounds, per-fragment EQ, agitation, memories">Instrument · Hachoir (fragment shuffler) →</Button>
+            <Button small onClick={() => setView('manege')} title="drag a ball on a round field and the sound follows it around the listener: circling up to 100 Hz, Doppler pitch and loudness, agitation, sixteen memories">Instrument · Manège (movement and Doppler) →</Button>
           </>
         )}
         {tab === 'generate' && (

@@ -16,6 +16,7 @@ import { MorphView } from './transform/Morph';
 import { LpgView } from './transform/LowPassGate';
 import { BreathView } from './transform/Breath';
 import { HachoirView } from './transform/Hachoir';
+import { ManegeView } from './transform/Manege';
 import { LoopsView } from './transform/Loops';
 import { SwarmView } from './transform/Swarm';
 import { SpeakView } from './transform/Speak';
@@ -358,6 +359,7 @@ export function Transform() {
   if (view === 'texture') return <TextureEngine />;
   if (view === 'particle') return <ParticleEngine />;
   if (view === 'hachoir') return <HachoirView />;
+  if (view === 'manege') return <ManegeView />;
   const inst = INSTRUMENT_VIEWS[view];
   if (inst) {
     const V = inst[1];
