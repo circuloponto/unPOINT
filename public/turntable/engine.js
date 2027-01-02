@@ -29,18 +29,18 @@ const MATS = [
 const SEG = 96, RNG = 10, R0 = .12, R1 = .9, TN = 65536;
 
 /* what lies under a point; zones come from the page, platter first */
-function under(z, cells, ang, x, y) {
+function under(z, T, x, y) {
   for (const q of z) {
     const dx = x - q.x, dy = y - q.y;
     if (q.w) { if (Math.abs(dx) < q.w && Math.abs(dy) < q.h) return { m: q.m, d: Math.max(Math.abs(dx) / q.w, Math.abs(dy) / q.h), z: q }; continue; }
     const d = Math.sqrt(dx * dx + dy * dy) / q.r;
     if (d > (q.m < 0 ? 1.03 : 1)) continue;
     if (q.m >= 0) return { m: q.m, d, z: q };
-    let a = ang - Math.atan2(dy, dx) / 6.283185307; a -= Math.floor(a);
-    if (d < .06) return { m: 19, d, on: 1, a, z: q };
-    if (d > .93) return { m: 18, d, on: 1, a, z: q };
-    if (d < R0 || d > R1) return { m: 0, d, on: 1, a, z: q };
-    return { m: cells[Math.min(RNG - 1, Math.floor((d - R0) / (R1 - R0) * RNG)) * SEG + Math.min(SEG - 1, Math.floor(a * SEG))], d, on: 1, a, z: q };
+    const t = T[q.pl || 0], cells = t.cells; let a = t.ang - Math.atan2(dy, dx) / 6.283185307; a -= Math.floor(a);
+    if (d < .06) return { m: 19, d, on: 1, a, z: q, t };
+    if (d > .93) return { m: 18, d, on: 1, a, z: q, t };
+    if (d < R0 || d > R1) return { m: 0, d, on: 1, a, z: q, t };
+    return { m: cells[Math.min(RNG - 1, Math.floor((d - R0) / (R1 - R0) * RNG)) * SEG + Math.min(SEG - 1, Math.floor(a * SEG))], d, on: 1, a, z: q, t };
   }
   return { m: 11, d: 0 };
 }
@@ -52,9 +52,11 @@ function makeBench(sr, post) {
     tex[0][i] = b * 1.6; tex[1][i] = n * Math.abs(n) * (rnd() > .4 ? 1.3 : .3); tex[2][i] = rnd() > .985 ? n * 2.4 : n * .05; tex[3][i] = c * 3.2;
     tex[4][i] = i % 620 < 26 ? Math.sin(i % 620 / 26 * 3.1416) * (1.5 + n * .3) : 0; tex[5][i] = i % 97 < 9 ? n * 1.7 : n * .12; } }
   const rings = MATS.map(m => m.rings.map(([f, t, g]) => { const r = Math.exp(-6.9 / (t * sr)), w = 6.283185 * Math.min(f, sr * .45) / sr; return { a: 2 * r * Math.cos(w), b: r * r, g: g * Math.sin(w) * 1.5 * Math.sqrt(1 - r) }; }));
-  let zones = [], cells = new Uint8Array(SEG * RNG), vin = [null, null, null], ang = 0, w = 0, tgt = .5556, power = false, run = false, hand = false, handV = 0, drag = 0, hum = .25, master = .8, rot = 0, mains = 0, cnt = 0, pc = 0, gate = 0, rec = null, ri = 0;
+  /* the platters: each has its own pieces, angle, speed, motor and hand */
+  const T = Array.from({ length: 2 }, () => ({ cells: new Uint8Array(SEG * RNG), ang: 0, w: 0, tgt: .5556, power: false, hand: false, handV: 0, load: 1 }));
+  let zones = [], vin = [null, null, null], mw = 0, power = false, run = false, drag = 0, hum = .25, master = .8, rot = 0, mains = 0, cnt = 0, pc = 0, gate = 0, rec = null, ri = 0;
   const P = Array.from({ length: 4 }, (_, i) => ({ i, x: 0, y: 0, tx: 0, ty: 0, on: false, lift: 0, press: .5, gain: .15, ps: .5, gn: .15, bk: 0, kp: 0, kd: 0, kg: 0, kt: 0, ko: 0, kf: 0, kb: null, kq: null, kn: 0, kv: [{ b: null, q: 0, r: 1, g: 0 }, { b: null, q: 0, r: 1, g: 0 }], tone: .7, low: .1, fb: 0, pan: [.3, .7, .15, .85][i], m: 11, d: 0, u: i * 9173, v: 0, hv: 0, vp: -1, dv: 0, vg: 0, hit: 0, hs: 0, sq: 0, sf: 0, dt: 0, path: null, pt: 0, lvl: 0,
-    st: MATS.map(m => new Float64Array(m.rings.length * 2)), en: new Float32Array(MATS.length), fbuf: new Float32Array(4096), fp: 0, dl: 200, hp: 0, lp: 0, lp2: 0, dc: 0, seg: -1, sp: 0, plat: false }));
+    st: MATS.map(m => new Float64Array(m.rings.length * 2)), en: new Float32Array(MATS.length), fbuf: new Float32Array(4096), fp: 0, dl: 200, hp: 0, lp: 0, lp2: 0, dc: 0, seg: -1, sp: 0, plat: false, t: T[0], w: 0 }));
   /* tilt: every value runs from -1 to 1 and glides, so a hand's shake doesn't zip */
   const MO = { spd: 0, pit: 0, fil: 0, dt: 0, da: 0, drv: 0, fb: 0, prs: 0, sx: 0, sy: 0 }, MT = { ...MO }, FX = { pit: 0, fil: 0, dt: .35, da: 0, df: .5 };
   /* on the finished mix: pitch shifter, one-knob filter, tape-style delay */
@@ -81,14 +83,14 @@ function makeBench(sr, post) {
     const ox = p.x, oy = p.y, k = 1 - Math.exp(-dt / .008), Wd = zones.W || 1000, Hd = zones.H || 640, gx = MO.sx ? lim(p.tx + MO.sx * Wd * .45, 6, Wd - 6) : p.tx, gy = MO.sy ? lim(p.ty + MO.sy * Hd * .45, 12, Hd - 12) : p.ty; p.x += (gx - p.x) * k; p.y += (gy - p.y) * k;
     p.ps = lim(p.press + MO.prs, 0, 1); p.gn = lim(p.gain + MO.drv, 0, 1); p.bk = lim(p.fb + MO.fb, 0, 1);
     const hv = Math.hypot(p.x - ox, p.y - oy) / dt; p.hv += (hv - p.hv) * .3; if (p.hv < .5) p.hv = 0;
-    const o = under(zones, cells, ang, p.x, p.y), M = MATS[o.m], R = zones[0] ? zones[0].r : 240; p.d = o.d;
+    const o = under(zones, T, p.x, p.y), M = MATS[o.m], R = o.on ? o.z.r : zones[0] ? zones[0].r : 240, w = o.on ? o.t.w : 0, ang = o.on ? o.t.ang : 0; p.d = o.d; if (o.on) p.t = o.t; p.w = w;
     /* speed of contact, 1 = the middle of a platter at 33 */
     const v = (p.hv + (o.on ? Math.abs(w) * 6.283 * o.d * R : 0)) / (.5556 * 6.283 * .5 * R); p.v = v; p.plat = !!o.on;
     if (o.m !== p.m) { if (p.on && v > .01) { const up = M.h >= MATS[p.m].h, a = Math.abs(M.h - MATS[p.m].h); strike(p, up ? o.m : p.m, a * (.45 + p.ps) * Math.min(1.5, .3 + v * .8) * (up ? 1 : .5), o.on ? Math.floor((o.a || 0) * SEG) * 5 + Math.floor(o.d * 10) : (Math.random() * 99) | 0); }
       const dh = Math.abs(M.h - MATS[p.m].h), s = Math.min(1.6, .15 + v * .8); if (p.on && v > .01) { p.hit += dh * (.4 + p.press) * s * 1.1; p.hs = Math.max(2, 18 - 10 * p.press) | 0; } p.m = o.m; }
     const vb = o.on ? smp[o.m] || (M.vinyl && vin[M.vinyl]) : null; if (vb) { const g = Math.floor(o.d * 60), len = vb.length, at = ((60 - g) * 1.8 * sr + o.a * 1.8 * sr) % len; let e = at - p.vp; if (e > len / 2) e -= len; if (e < -len / 2) e += len; if (Math.abs(e) > 40) p.vp = at; p.dv = w * 1.8; } else p.dv = 0;
     { const K = KT[o.m === 2 ? 1 : o.m], b = K && K.f; if (b !== p.kb) { p.kq = p.kb; p.ko = p.kp; p.kf = 1; p.kb = b || null; p.kp = b ? Math.random() * (b.length - 2) : 0; }
-      let g = 0; if (b) { const L = b.length - 1; if (M.motor) { p.kd = Math.min(3, Math.abs(w) / .5556); g = (1 - o.d * .8) * Math.min(1, Math.abs(w) * 3) * (.5 + p.ps); } else if (M.buzz) { p.kd = 1; g = (1 - o.d) * (.45 + p.ps); }
+      let g = 0; if (b) { const L = b.length - 1; if (M.motor) { p.kd = Math.min(3, mw / .5556); g = (1 - o.d * .8) * Math.min(1, mw * 3) * (.5 + p.ps); } else if (M.buzz) { p.kd = 1; g = (1 - o.d) * (.45 + p.ps); }
         else { g = Math.min(1.5, Math.sqrt(v)) * (.25 + p.ps * 1.1); if (v < .004) g = 0; if (o.on && p.hv < 40) { p.kd = w * 1.8; const at = ((o.a * 1.8 + Math.floor(o.d * 40) * .47) * sr) % L; let e = at - p.kp; if (e > L / 2) e -= L; if (e < -L / 2) e += L; if (Math.abs(e) > 90) { p.kq = b; p.ko = p.kp; p.kf = 1; p.kp = at; } } else p.kd = Math.min(2.6, .35 + .8 * Math.sqrt(v)); }
         g *= (KL[o.m] || 1); } p.kt = g; }
     if (M.spin) { const a = Math.floor(ang * 2); if (a !== p.seg) { p.seg = a; if (p.on) { p.hit += .5 * p.press; p.hs = 14; strike(p, 19, .7 * p.ps, a); } } }
@@ -96,7 +98,7 @@ function makeBench(sr, post) {
     for (let j = 0; j < MATS.length; j++) p.en[j] *= .97;
   };
   const one = p => {
-    p.lift += ((p.on ? 1 : 0) - p.lift) * .002; const M = MATS[p.m], pr = .25 + p.ps * 1.1, rl = KT[p.m === 2 ? 1 : p.m] ? real : 0, sy = 1 - .92 * rl;
+    p.lift += ((p.on ? 1 : 0) - p.lift) * .002; const ang = p.t.ang, w = p.w, M = MATS[p.m], pr = .25 + p.ps * 1.1, rl = KT[p.m === 2 ? 1 : p.m] ? real : 0, sy = 1 - .92 * rl;
     let ex = 0, dry = 0; const v = p.v;
     if (p.lift > 1e-4) {
       if (v > .004 && !M.air) { p.u += Math.min(6, v * (M.tex === 4 ? 1.4 : 1)); if (p.u >= TN - 2) p.u -= TN - 2; const j = p.u | 0, f = p.u - j, t = tex[M.tex]; ex += (t[j] * (1 - f) + t[j + 1] * f) * M.rough * sy * pr * Math.min(1.5, Math.sqrt(v)) * p.lift; }
@@ -105,7 +107,7 @@ function makeBench(sr, post) {
         if (M.worn) z = z * .35 + z * Math.abs(ex / sy) * 5; if (M.melt) { p.lp2 += (z - p.lp2) * (.05 + .04 * Math.sin(p.vp * .0004)); z = p.lp2 * 1.6; } dry += z * (smp[p.m] ? .25 + p.ps * .8 : .42) * Math.min(1, Math.abs(p.dv) * 5); }
       if (M.dots) { const q = ang * 180 % 1, e = Math.abs(w) * 180 / sr; if (q < p.dt) ex += (w ? .55 : 0) * pr; p.dt = q; dry += (q < .5 ? 1 : -1) * .05 * p.ps * Math.min(1, e * 800) * (1 - .5 * rl); }
       if (M.buzz) { const q = mains * 2 % 1; dry += ((q < .08 ? 1 : 0) - .08 + .25 * Math.sin(mains * 6.2832)) * (1 - p.d) * (.25 + p.ps) * .7 * (1 - .8 * rl); if (p.hv > 5 && rnd() > .9985) { p.hit += .9; strike(p, 16, .6 + p.ps * .4, (Math.random() * 99) | 0); } }
-      if (M.motor) { const n = 1 - p.d, q = rot % 1, spd = Math.min(1, Math.abs(w) * 3); dry += (Math.sin(rot * 6.2832) * .4 + Math.sin(rot * 12.566) * .25 + (q < .06 ? .8 : 0) - .05) * n * .4 * spd * (1 - .75 * rl) + (power ? Math.sin(mains * 12.566) * n * .14 : 0); ex += rnd() * n * .1 * spd * pr;
+      if (M.motor) { const n = 1 - p.d, q = rot % 1, spd = Math.min(1, mw * 3); dry += (Math.sin(rot * 6.2832) * .4 + Math.sin(rot * 12.566) * .25 + (q < .06 ? .8 : 0) - .05) * n * .4 * spd * (1 - .75 * rl) + (power ? Math.sin(mains * 12.566) * n * .14 : 0); ex += rnd() * n * .1 * spd * pr;
         if (p.ps > .45 && q < p.sp && rnd() > .55 - p.ps * 1.3) { p.hit += (p.ps - .3) * 1.1 * n * spd; p.hs = 9; if (Math.random() < .5) strike(p, 17, (p.ps - .25) * 1.1 * n * spd, (Math.random() * 99) | 0); } p.sp = q; }
       dry += (Math.sin(rot * 6.2832) * .5 + Math.sin(mains * 12.566) * .5) * .006 * (power ? 1 : 0) + Math.sin(mains * 6.2832) * hum * .03 * (1 + .4 * Math.sin(mains * 18.85));
     }
@@ -128,27 +130,28 @@ function makeBench(sr, post) {
   return {
     msg(m) {
       if (m.t === 'geo') { zones = m.z; zones.W = m.w; zones.H = m.h; for (const p of P) { p.path = null; } }
-      else if (m.t === 'cells') cells = m.c; else if (m.t === 'vinyl') vin[m.i] = m.b; else if (m.t === 'samp') { if (m.b && m.b.length > 64) smp[m.m] = m.b; else delete smp[m.m]; }
+      else if (m.t === 'cells') T[m.d || 0].cells = m.c; else if (m.t === 'vinyl') vin[m.i] = m.b; else if (m.t === 'samp') { if (m.b && m.b.length > 64) smp[m.m] = m.b; else delete smp[m.m]; }
       else if (m.t === 'pick') { const p = P[m.i], was = p.on; Object.assign(p, m.p); if (m.jump) { p.x = p.tx; p.y = p.ty; } if (p.on !== was) { strike(p, p.m, p.on ? .5 + p.press * .4 : .25, (Math.random() * 99) | 0); p.hit += .9 * (.3 + p.press); p.hs = 26; } }
       else if (m.t === 'path') { P[m.i].path = m.a ? { a: m.a, dur: m.dur } : null; P[m.i].pt = 0; }
-      else if (m.t === 'set') { tgt = m.rpm / 60; power = m.power; run = m.run; hum = m.hum; master = m.master; }
+      else if (m.t === 'set') { m.k.forEach((q, i) => { if (T[i]) { T[i].tgt = q.rpm / 60; T[i].power = q.power; } }); power = T.some(t => t.power); run = m.run; hum = m.hum; master = m.master; }
       else if (m.t === 'kit') { if (m.f || m.h) KT[m.m] = { f: m.f, h: m.h }; else delete KT[m.m]; }
       else if (m.t === 'real') real = m.v; else if (m.t === 'mod') Object.assign(MT, m.v); else if (m.t === 'fx') Object.assign(FX, m.v);
       else if (m.t === 'knock') for (const p of P) { if (p.on) { strike(p, p.m, m.v * .8, (Math.random() * 99) | 0); p.hit += m.v * (.5 + Math.random()); p.hs = 20 + Math.random() * 30 | 0; } }
-      else if (m.t === 'hand') { hand = m.on; handV = m.v || 0; }
+      else if (m.t === 'hand') { const t = T[m.d || 0]; t.hand = m.on; t.handV = m.v || 0; }
       else if (m.t === 'rec') { if (m.on) { rec = new Float32Array(8192); ri = 0; } else if (rec) { post({ t: 'rec', b: rec.slice(0, ri), end: true }); rec = null; } }
     },
     run(l, r) {
       for (let k = 0; k < l.length; k++) {
-        if (--cnt <= 0) { cnt = 16; ctl(); const dt = 16 / sr; let load = 1; for (const p of P) if (p.on && MATS[p.m].motor) load *= 1 - .45 * p.press * p.press; else if (p.on && p.plat) load *= 1 - .05 * p.press;
-          if (hand) w += (handV - w) * .06; else { const g = power ? tgt * load * 2 ** (2.5 * MO.spd) : 0; w += (g - w) * (power ? .0012 : .00022); if (!power && Math.abs(w) < .003) w = 0; }
+        if (--cnt <= 0) { cnt = 16; ctl(); const dt = 16 / sr; let load = 1; for (const t of T) t.load = 1; for (const p of P) if (p.on && MATS[p.m].motor) load *= 1 - .45 * p.press * p.press; else if (p.on && p.plat) p.t.load *= 1 - .05 * p.press;
+          for (const t of T) { if (t.hand) t.w += (t.handV - t.w) * .06; else { const g = t.power ? t.tgt * load * t.load * 2 ** (2.5 * MO.spd) : 0; t.w += (g - t.w) * (t.power ? .0012 : .00022); if (!t.power && Math.abs(t.w) < .003) t.w = 0; } }
+          mw = Math.max(Math.abs(T[0].w), Math.abs(T[1].w));
           for (const p of P) look(p, dt); }
-        ang += w / sr; if (ang > 1e6 || ang < -1e6) ang %= 1; rot += (Math.abs(w) * 45) / sr; if (rot > 1e4) rot -= 1e4; mains += 50 / sr; if (mains >= 1000) mains -= 1000;
+        for (const t of T) { t.ang += t.w / sr; if (t.ang > 1e6 || t.ang < -1e6) t.ang %= 1; } rot += (mw * 45) / sr; if (rot > 1e4) rot -= 1e4; mains += 50 / sr; if (mains >= 1000) mains -= 1000;
         gate += ((run ? 1 : 0) - gate) * .001; let x = 0, y = 0;
         if (gate > 1e-4) for (const p of P) { const z = one(p); x += z * (1 - p.pan); y += z * p.pan; }
         chain(x * gate, y * gate); l[k] = Math.tanh(out[0] * master * 1.5); r[k] = Math.tanh(out[1] * master * 1.5);
         if (rec) { rec[ri++] = l[k]; rec[ri++] = r[k]; if (ri >= 8192) { post({ t: 'rec', b: rec }); rec = new Float32Array(8192); ri = 0; } }
-        if (++pc >= 1024) { pc = 0; post({ t: 'pos', ang, w, p: P.map(p => [p.x, p.y, p.m, p.lvl]) }); }
+        if (++pc >= 1024) { pc = 0; post({ t: 'pos', ang: T[0].ang, w: T[0].w, a: T.map(t => t.ang), ws: T.map(t => t.w), p: P.map(p => [p.x, p.y, p.m, p.lvl]) }); }
       }
     }
   };

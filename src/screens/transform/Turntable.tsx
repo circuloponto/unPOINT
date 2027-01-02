@@ -1,5 +1,5 @@
 /**
- * Bare turntable: a turntable with the music taken away. Four pickups are dragged over a spinning platter, its motor and
+ * Bare turntable: a turntable with the music taken away. Four pickups are dragged over two spinning platters, the motor and
  * the things on the bench; the platter is prepared with pieces of material. It runs as its own page
  * (public/turntable/index.html) inside this screen, but it plays in unPOINT's own audio: its sound goes into the FX channel
  * of this screen (the dock in the corner), so it can be processed and recorded like any other instrument.
@@ -111,7 +111,7 @@ export function TurntableView() {
   return (
     <ScreenFrame
       title="Bare turntable"
-      subtitle="instrument · four pickups over a prepared platter that carries your sounds"
+      subtitle="instrument · four pickups over two prepared platters that carry your sounds and turn against each other"
       main={
         <>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -130,7 +130,7 @@ export function TurntableView() {
             style={{ width: '100%', height: 'calc(100vh - 190px)', minHeight: 1100, border: '1px solid var(--line-strong)', background: '#000' }}
           />
           <span className="label" style={{ textTransform: 'none', letterSpacing: 0, lineHeight: 1.5 }}>
-            A piece of material that carries one of your sounds plays it when it passes under a pickup: the platter's speed and direction set the pitch, the pickup's Pressure sets how loud, and turning the platter by hand scrubs it. Where the piece lies decides which part of the sound is heard. The instrument plays through this screen's FX channel (the dock in the corner): put effects or a random chain there, and record takes to the library from it.
+            There are two platters, each with its own speed, direction and pieces; the hold pads (keys Q W E R and U I O P) stop, reverse, halve or double one of them while held, and scenes keep whole setups to jump between. Click inside the instrument before using its keys. A piece of material that carries one of your sounds plays it when it passes under a pickup: the platter's speed and direction set the pitch, the pickup's Pressure sets how loud, and turning the platter by hand scrubs it. Where the piece lies decides which part of the sound is heard. The instrument plays through this screen's FX channel (the dock in the corner): put effects or a random chain there, and record takes to the library from it.
           </span>
         </>
       }

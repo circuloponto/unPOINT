@@ -28,12 +28,22 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;heigh
 #mats{display:flex;flex-wrap:wrap;gap:6px}#mats button{display:flex;align-items:center;gap:8px;padding:0 12px 0 8px;text-transform:none;letter-spacing:.04em}#mats i{flex:none;width:18px;height:18px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}
 </style>
 <div class="band" style="padding-bottom:26px"><div class="in">
-<div class="top"><div><h1>Bare turntable</h1><p>No music on it. Drag a pickup onto anything. Pieces on the platter play your own sounds when they pass under a pickup.</p></div>
+<div class="top"><div><h1>Bare turntable</h1><p>No music on it. Two platters turn against each other. Drag a pickup onto anything. Pieces on a platter play your own sounds when they pass under a pickup.</p></div>
 <div class="row"><button id="go">Start</button><select id="pre" aria-label="Load a setup"></select><button id="dice">Surprise me</button><button id="rec">Record</button></div></div>
 <div id="take" hidden style="margin-top:10px"><div class="row"><b>Last take</b><audio id="tkA" controls style="height:44px;flex:1 1 240px;max-width:420px"></audio><button id="svM">Save MP3</button><button id="svZ">Save WAV in a ZIP</button></div></div>
 <p id="msg" role="status"></p>
 <canvas id="stage" aria-label="A dismantled turntable seen from above. Drag the four numbered pickups; drag the platter to turn it by hand."></canvas>
-<div class="row" style="margin-top:14px"><button id="pw" aria-pressed="true">Motor on</button><div class="row" id="rp" role="group" aria-label="Speed"></div><button id="rev" aria-pressed="false">Reverse</button><label class="s" style="flex:1 1 220px"><span>Speed <output id="rpO"></output></span><input id="rpm" type="range" min="0" max="120" step=".5"></label></div>
+<div class="row" style="margin-top:14px"><div class="row" id="dkS" role="group" aria-label="Platter the speed controls act on"><button data-d="0">Platter A</button><button data-d="1">Platter B</button></div><button id="pw" aria-pressed="true">Motor on</button><div class="row" id="rp" role="group" aria-label="Speed"></div><button id="rev" aria-pressed="false">Reverse</button><label class="s" style="flex:1 1 220px"><span>Speed <output id="rpO"></output></span><input id="rpm" type="range" min="0" max="120" step=".5"></label></div>
+<style>
+#hp{display:grid;gap:8px;margin-top:10px}#hp b{min-width:96px;font-weight:500;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--soft)}#hp button,#scn button{touch-action:none;user-select:none;-webkit-user-select:none}
+kbd{font:inherit;color:var(--soft);border:1px solid var(--line);padding:0 5px;margin-left:6px}#scn [data-s]{min-width:44px}
+</style>
+<div class="top" style="margin-top:20px;align-items:center"><h2>Hold pads</h2></div>
+<p style="margin:4px 0 0;font-size:13px">They act while the key or the button is held. With Latch a pad stays until you press it again.</p>
+<div id="hp"></div>
+<div class="top" style="margin-top:20px;align-items:center"><h2>Scenes</h2></div>
+<p style="margin:4px 0 10px;font-size:13px">Eight whole setups to jump between. Click an empty number to keep the setup there, a filled one to go to it. Left and right arrows step through them.</p>
+<div class="row" id="scn"></div>
 <style>
 #tl{background:var(--d);border:1px solid var(--strong);padding:16px;margin-top:20px}.tg{display:grid;grid-template-columns:230px minmax(0,1fr);gap:22px;margin-top:12px;align-items:start}#pad{width:100%;aspect-ratio:1;display:block;touch-action:none;cursor:crosshair}
 #as{display:grid;gap:10px}.ax{display:grid;grid-template-columns:132px minmax(0,220px) minmax(0,1fr);gap:4px 12px;align-items:center;font-size:12px;color:var(--soft)}.ax select{width:100%}.ax i{grid-column:1/-1;height:3px;background:var(--line);position:relative}.ax i b{position:absolute;top:0;bottom:0;left:50%;width:50%;background:var(--accent);transform:scaleX(0);transform-origin:left}
@@ -58,7 +68,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;heigh
 <div class="two"><label class="s"><span>Master level <output id="maO"></output></span><input id="ma" type="range" min="0" max="1.5" step=".01"></label><label class="s"><span>Sound of the surfaces <output id="reO"></output></span><input id="re" type="range" min="0" max="1" step=".01"></label><label class="s"><span>Bad earth, mains hum <output id="huO"></output></span><input id="hu" type="range" min="0" max="1" step=".01"></label></div>
 <h2 style="margin-top:30px">Put your own sounds on the surfaces</h2><div class="row" style="margin-top:10px"><select id="swS" aria-label="Surface"></select><button id="swB">Load recordings or a ZIP</button><button id="swR">Back to the original</button><input id="pack" type="file" accept="audio/*,.zip,application/zip" multiple hidden></div><p style="font-size:13px;margin-top:8px">Pick one sound, many, or a whole sample pack as a ZIP. Long steady sounds become friction and short ones become knocks.</p>
 <p id="kitN" style="margin-top:20px;font-size:13px">Surfaces use real recordings, all released to the public domain (CC0): Ben Burnes and NazdyNate (abstractionmusic.com), rubberduck (opengameart.org), and the Versilian Community Sample Library.</p>
-<p style="margin-top:12px;font-size:13px">Keys: 1–4 drop or lift a pickup, M switches the motor, D surprises you, space starts and stops. On a touch screen you can move several pickups at once.</p></div></div>
+<p style="margin-top:12px;font-size:13px">Keys: 1–4 drop or lift a pickup, T changes platter, M switches its motor, D surprises you, space starts and stops. Held: Q W E R stop, reverse, halve and double platter A, U I O P the same on platter B. K knocks the bench, L latches the pads, left and right arrows change scene. On a touch screen you can move several pickups at once.</p></div></div>
 <script src="engine.js"></script>
 <script>
 {
@@ -74,8 +84,9 @@ const ORGAN=()=>{const b=buf(9.6),R=[48,53,55,48],M=[[72,76,79],[77,76,74],[71,7
 const VOICE=()=>{const b=buf(10),V=[[700,1150,2500],[400,900,2400],[300,2200,2900],[500,1750,2450],[350,700,2400]];[[0,1.1,57],[1.2,.5,60],[1.75,1.6,64],[3.7,.6,62],[4.35,.6,60],[5,1.7,57],[7,.7,55],[7.75,1.9,60]].forEach(([t,d,m],q)=>{const z=[0,0,0,0,0,0],F=V[q%5],E=V[(q+2)%5];let ph=0;add(b,t,d,x=>{const f=hz(m-12)*(1+.018*Math.sin(TAU*5.4*x)*Math.min(1,x*2))*(1-.08*Math.exp(-x*12));ph=(ph+f/SR)%1;const src=(ph<.12?1-ph/.12:0)-.06+rnd()*.012;let s=0;for(let i=0;i<3;i++){const c=F[i]+(E[i]-F[i])*Math.min(1,x/d),r=1-(60+40*i)*Math.PI/SR,y=src*(1-r)*4+2*r*Math.cos(TAU*c/SR)*z[i*2]-r*r*z[i*2+1];z[i*2+1]=z[i*2];z[i*2]=y;s+=y/(i+1)}return s*Math.min(1,x*18)*Math.min(1,(d-x)*9)})});return b};
 const store=(fn,db='bare-own')=>new Promise(res=>{try{const o=indexedDB.open(db,1);o.onupgradeneeded=()=>o.result.createObjectStore('s');o.onerror=()=>res(null);o.onsuccess=()=>{try{const t=o.result.transaction('s','readwrite'),v=fn(t.objectStore('s'));t.oncomplete=()=>{res(v&&v.result);o.result.close()};t.onerror=t.onabort=()=>{res(null);o.result.close()}}catch(e){res(null)}}}catch(e){res(null)}});
 /* ---------- layout: the same bench, wide or tall ---------- */
-const LAY={wide:{W:1000,H:640,z:[{m:-1,x:318,y:322,r:290},{m:17,x:742,y:128,r:88},{m:12,x:770,y:288,w:150,h:28},{m:14,x:716,y:398,w:92,h:34},{m:13,x:910,y:408,r:60},{m:15,x:728,y:538,w:100,h:36},{m:16,x:910,y:554,r:56}]},
- tall:{W:640,H:930,z:[{m:-1,x:320,y:300,r:285},{m:17,x:112,y:700,r:88},{m:12,x:400,y:640,w:160,h:28},{m:14,x:334,y:742,w:92,h:34},{m:13,x:544,y:748,r:60},{m:15,x:334,y:858,w:100,h:36},{m:16,x:548,y:868,r:50}]}};
+const LAY={wide:{W:1560,H:640,z:[{m:-1,x:300,y:322,r:280},{m:17,x:780,y:118,r:88},{m:12,x:780,y:278,w:150,h:28},{m:14,x:700,y:398,w:92,h:34},{m:13,x:884,y:408,r:60},{m:15,x:692,y:538,w:100,h:36},{m:16,x:870,y:554,r:56},{m:-1,pl:1,x:1260,y:322,r:280}]},
+ tall:{W:640,H:1540,z:[{m:-1,x:320,y:300,r:285},{m:17,x:112,y:700,r:88},{m:12,x:400,y:640,w:160,h:28},{m:14,x:334,y:742,w:92,h:34},{m:13,x:544,y:748,r:60},{m:15,x:334,y:858,w:100,h:36},{m:16,x:548,y:868,r:50},{m:-1,pl:1,x:320,y:1240,r:285}]}};
+const plats=()=>lay.z.filter(z=>z.m<0),platAt=(x,y)=>{const P=plats();for(let i=0;i<P.length;i++)if(Math.hypot(x-P[i].x,y-P[i].y)<P[i].r)return i;return -1};
 let lay=null,Lk='';
 const abs=q=>{const z=lay.z[q[0]];return z?[z.x+q[1]*(z.r||z.w),z.y+q[2]*(z.r||z.h)]:[q[1]*lay.W,q[2]*lay.H]};
 const rel=(x,y)=>{let b=null;lay.z.forEach((z,i)=>{const d=z.r?Math.hypot(x-z.x,y-z.y)/z.r:Math.max(Math.abs(x-z.x)/z.w,Math.abs(y-z.y)/z.h);if(d<1.03&&!b)b=[i,(x-z.x)/(z.r||z.w),(y-z.y)/(z.r||z.h)]});return b||[-1,x/lay.W,y/lay.H]};
@@ -90,22 +101,25 @@ const PRE={
  'Speaker too close':()=>({c:prep([7,0,10,.3,.36],[9,5,8,.7,.73]),rpm:16,p:[PK([4,.1,.1],{fb:.72,gain:.4,pan:.3}),PK([0,.45,.3],{fb:.62,gain:.35,pan:.7,press:.7}),PK([1,.6,.3],{on:false}),PK([2,0,0],{on:false})]}),
  'Almost nothing':()=>({c:prep([7,8,10,.5,.53]),rpm:16,p:[PK([0,.02,.01],{press:.9,pan:.4,gain:.3}),PK([6,.75,.2],{press:.2,pan:.75,tone:.4}),PK([0,.8,0],{press:.4,pan:.3}),PK([-1,.62,.9],{on:false})]})};
 const FX0={pit:0,fil:0,dt:.35,da:.15,df:.55},AX0=[{k:'lr',to:'pit',a:50},{k:'fb',to:'fil',a:90},{k:'tw',to:'spd',a:70},{k:'sh',to:'da',a:80}];
-const fresh=()=>{const q=PRE['Sanded and scraped']();return{c:q.c,p:q.p,rpm:q.rpm,rev:false,pw:true,ma:.8,hu:.25,re:1,sz:3,mode:-1,fx:{...FX0},ax:AX0.map(a=>({...a}))}};
+const deckB=()=>({c:prep([2,1,9,0,1],[6,5,9,.1,.2,.55,.6],[9,2,5,.7,.74],[10,0,3,.3,.42]),rpm:45,rev:true,pw:true});
+const fresh=()=>{const q=PRE['Sanded and scraped']();return{c:q.c,p:q.p,rpm:q.rpm,rev:false,pw:true,b:deckB(),cur:0,ma:.8,hu:.25,re:1,sz:3,mode:-1,fx:{...FX0},ax:AX0.map(a=>({...a}))}};
+/* H: what the hold pads are doing to each platter right now; K: the platter the speed controls act on */
+const H=[{},{}],discs=[],enc=c=>[...c].map(v=>v.toString(36)).join(''),K=()=>S.cur?S.b:S,fix=()=>{if(!S.b||!(S.b.c instanceof Uint8Array)||S.b.c.length!==N)S.b=deckB();S.cur=S.cur===1?1:0};
 let S,ctx=null,eng=null,running=false,disc,dirty=true,pos={ang:0,w:0,p:null},T0=0,chunks=[],recOn=false,wav=null,DL=null,own=[null,null,null];
-const S0=[],hist=[],flat=()=>JSON.stringify({c:[...S.c].map(v=>v.toString(36)).join(''),p:S.p,rpm:S.rpm,rev:S.rev,pw:S.pw,ma:S.ma,hu:S.hu,re:S.re,sz:S.sz,fx:S.fx,ax:S.ax}),keep=()=>{try{localStorage.setItem(KEY,flat())}catch(e){}};
-const back=t=>{const o=JSON.parse(t);o.c=Uint8Array.from(o.c,v=>parseInt(v,36));return o};
+const S0=[],hist=[],flat=()=>JSON.stringify({c:enc(S.c),b:{c:enc(S.b.c),rpm:S.b.rpm,rev:S.b.rev,pw:S.b.pw},cur:S.cur,p:S.p,rpm:S.rpm,rev:S.rev,pw:S.pw,ma:S.ma,hu:S.hu,re:S.re,sz:S.sz,fx:S.fx,ax:S.ax}),keep=()=>{try{localStorage.setItem(KEY,flat())}catch(e){}};
+const back=t=>{const o=JSON.parse(t);o.c=Uint8Array.from(o.c,v=>parseInt(v,36));if(o.b&&typeof o.b.c==='string')o.b.c=Uint8Array.from(o.b.c,v=>parseInt(v,36));else delete o.b;return o};
 const snap=()=>{hist.push(flat());if(hist.length>60)hist.shift();$('undo').disabled=false};
-const send=m=>eng&&eng(m),sendP=(i,jump)=>{const p=S.p[i],[x,y]=abs(p.q);send({t:'pick',i,jump,p:{tx:x,ty:y,on:p.on,press:p.press,gain:p.gain,tone:p.tone,low:p.low,fb:p.fb,pan:p.pan}})},sendS=()=>send({t:'set',rpm:S.rpm*(S.rev?-1:1),power:S.pw,run:running,hum:S.hu,master:S.ma}),sendC=()=>send({t:'cells',c:S.c.slice()});
+const send=m=>eng&&eng(m),sendP=(i,jump)=>{const p=S.p[i],[x,y]=abs(p.q);send({t:'pick',i,jump,p:{tx:x,ty:y,on:p.on,press:p.press,gain:p.gain,tone:p.tone,low:p.low,fb:p.fb,pan:p.pan}})},sendS=()=>send({t:'set',k:[S,S.b].map((d,i)=>({rpm:d.rpm*(!!d.rev!==!!H[i].rev?-1:1)*(H[i].dbl?2:1)*(H[i].half?.5:1),power:d.pw})),run:running,hum:S.hu,master:S.ma}),sendC=()=>{send({t:'cells',d:0,c:S.c.slice()});send({t:'cells',d:1,c:S.b.c.slice()})};
 const sendF=()=>send({t:'fx',v:{pit:S.fx.pit,fil:S.fx.fil,dt:S.fx.dt,da:S.fx.da,df:S.fx.df}});
 const sendAll=()=>{send({t:'geo',z:lay.z,w:lay.W,h:lay.H});sendC();sendS();sendF();send({t:'real',v:S.re});for(let i=0;i<4;i++)sendP(i,true)};
 /* ---------- drawing ---------- */
 const cv=$('stage'),g=cv.getContext('2d');let k=1;
-function paintDisc(){dirty=false;const R=600;disc=disc||document.createElement('canvas');disc.width=disc.height=R*2;const c=disc.getContext('2d');c.translate(R,R);
+function paintDisc(di){const R=600,C=(di?S.b:S).c,disc=discs[di]=discs[di]||document.createElement('canvas');disc.width=disc.height=R*2;const c=disc.getContext('2d');c.translate(R,R);
   const al=c.createLinearGradient(-R,-R,R,R);al.addColorStop(0,'#d9dcdd');al.addColorStop(.5,'#aeb4b6');al.addColorStop(1,'#cfd3d4');c.fillStyle=al;c.beginPath();c.arc(0,0,R*.985,0,TAU);c.fill();
   c.fillStyle='#2b2724';for(let i=0;i<180;i++){const a=i/180*TAU;c.beginPath();c.arc(Math.cos(a)*R*.957,Math.sin(a)*R*.957,R*.0075,0,TAU);c.fill()}
   c.strokeStyle='rgba(23,18,15,.1)';c.lineWidth=2;for(let r=.14;r<.92;r+=.022){c.beginPath();c.arc(0,0,R*r,0,TAU);c.stroke()}
   let sd=7;const rn=()=>(sd=Math.imul(sd,48271)%2147483647,Math.abs(sd)/2147483647);
-  for(let r=0;r<RNG;r++)for(let s=0;s<SEG;){const m=S.c[r*SEG+s];let e=s;while(e<SEG&&S.c[r*SEG+e]===m)e++;if(m){const M=MATS[m],a0=-e/SEG*TAU,a1=-s/SEG*TAU,q0=(R0+(R1-R0)*r/RNG)*R,q1=(R0+(R1-R0)*(r+1)/RNG)*R+1;
+  for(let r=0;r<RNG;r++)for(let s=0;s<SEG;){const m=C[r*SEG+s];let e=s;while(e<SEG&&C[r*SEG+e]===m)e++;if(m){const M=MATS[m],a0=-e/SEG*TAU,a1=-s/SEG*TAU,q0=(R0+(R1-R0)*r/RNG)*R,q1=(R0+(R1-R0)*(r+1)/RNG)*R+1;
     c.fillStyle=M.c||'#000';c.beginPath();c.arc(0,0,q1,a0-.002,a1+.002);c.arc(0,0,q0,a1+.002,a0-.002,true);c.fill();
     if(M.vinyl){c.lineWidth=1.5;for(let j=0;j<6;j++){c.strokeStyle=j%3?'rgba(255,255,255,.12)':'rgba(255,255,255,.26)';c.beginPath();c.arc(0,0,q0+(q1-q0)*(j+.5)/6+(M.melt?Math.sin(s+j)*3:0),a0,a1);c.stroke()}}
     const n=(e-s)*(m===5||m===3?26:m===6?5:0);for(let j=0;j<n;j++){const a=a0+(a1-a0)*rn(),q=q0+(q1-q0)*rn(),x=Math.cos(a)*q,y=Math.sin(a)*q;if(m===6){c.fillStyle=rn()>.5?'rgba(120,140,150,.45)':'#fff';c.beginPath();c.moveTo(x,y);c.lineTo(x+rn()*26-13,y+rn()*26-13);c.lineTo(x+rn()*26-13,y+rn()*26-13);c.fill()}else{c.fillStyle=rn()>.5?'rgba(255,240,215,.55)':'rgba(40,20,5,.5)';c.fillRect(x,y,3,3)}}
@@ -114,9 +128,9 @@ function paintDisc(){dirty=false;const R=600;disc=disc||document.createElement('
   c.fillStyle='#8d9396';c.beginPath();c.arc(0,0,R*.075,0,TAU);c.fill();c.fillStyle='#f3f5f5';c.beginPath();c.arc(-5,-6,R*.036,0,TAU);c.fill()}
 const lab=(t,x,y)=>{g.fillStyle='#8a8a8a';g.font='500 '+Math.max(13,12/k)+"px 'IBM Plex Mono',monospace";g.textAlign='center';g.fillText(t,x,y)};
 const box=(x,y,w,h,r)=>{g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath()};
-const still=matchMedia('(prefers-reduced-motion:reduce)').matches;let rotA=0;
+const still=matchMedia('(prefers-reduced-motion:reduce)').matches;let rotA=[0,0];
 function thing(z,ang){const {x,y,m}=z,sh=()=>{g.fillStyle='#0d0d0d'};
-  if(m===17){const P=lay.z[0],a=Math.atan2(y-P.y,x-P.x),nx=-Math.sin(a),ny=Math.cos(a);g.strokeStyle='#3a3a3a';g.lineWidth=7;g.beginPath();for(const s of[1,-1]){g.moveTo(P.x+nx*P.r*.97*s,P.y+ny*P.r*.97*s);g.lineTo(x+nx*24*s,y+ny*24*s)}g.stroke()}
+  if(m===17){g.strokeStyle='#3a3a3a';g.lineWidth=7;g.beginPath();for(const P of plats()){const a=Math.atan2(y-P.y,x-P.x),nx=-Math.sin(a),ny=Math.cos(a);for(const s of[1,-1]){g.moveTo(P.x+nx*P.r*.97*s,P.y+ny*P.r*.97*s);g.lineTo(x+nx*24*s,y+ny*24*s)}}g.stroke()}
   else if(m===12){sh();g.fillRect(x-z.w+8,y-14,z.w*2,34);g.lineWidth=7;for(let p=0;p<2;p++){g.strokeStyle=p?'#eef1f1':'#7d868a';g.beginPath();for(let i=0;i<22;i++){const u=x-z.w+10+i*(z.w*2-20)/21;if(p){g.moveTo(u-5,y+20);g.lineTo(u+5,y-20)}else if(i<21){g.moveTo(u+5,y-20);g.lineTo(u+9,y+20)}}g.stroke()}}
   else if(m===14){sh();box(x-z.w+7,y-z.h+8,z.w*2,z.h*2,8);g.fill();g.fillStyle='#1b4fd1';box(x-z.w,y-z.h,z.w*2,24,8);g.fill();for(let i=0;i<19;i++)g.fillRect(x-z.w+4+i*(z.w*2-12)/18,y-z.h+16,5,z.h*2-18)}
   else if(m===13){sh();g.beginPath();g.arc(x+8,y+9,z.r,0,TAU);g.fill();g.fillStyle='#cfe9ee';g.beginPath();g.arc(x,y,z.r,0,TAU);g.fill();g.fillStyle='#a5d3dc';g.beginPath();g.arc(x+4,y+5,z.r*.74,0,TAU);g.fill();g.strokeStyle='#fff';g.lineWidth=7;g.lineCap='round';g.beginPath();g.arc(x,y,z.r*.86,3.5,4.6);g.stroke()}
@@ -126,10 +140,10 @@ function thing(z,ang){const {x,y,m}=z,sh=()=>{g.fillStyle='#0d0d0d'};
   lab(MATS[m].n,x,y+(z.r||z.h)+(m===16?-4:24))}
 function draw(now){const w=cv.clientWidth,key=w<620?'tall':'wide';if(key!==Lk){Lk=key;lay=LAY[key];sendAll();pos.p=null}
   const dpr=Math.min(2,devicePixelRatio||1),W=Math.round(w*dpr);if(cv.width!==W){cv.width=W;cv.height=Math.round(W*lay.H/lay.W);cv.style.aspectRatio=lay.W+'/'+lay.H}k=w/lay.W;
-  g.setTransform(W/lay.W,0,0,W/lay.W,0,0);g.clearRect(0,0,lay.W,lay.H);if(dirty)paintDisc();
-  const D=lay.z[0],ang=pos.ang+(running?pos.w*Math.min(.1,(now-T0)/1000):0);rotA=still?0:ang;
-  g.fillStyle='#0d0d0d';g.beginPath();g.arc(D.x+13,D.y+16,D.r,0,TAU);g.fill();for(const z of lay.z)if(z.m>=0)thing(z,ang);
-  g.save();g.translate(D.x,D.y);g.rotate((rotA%1)*TAU);g.drawImage(disc,-D.r,-D.r,D.r*2,D.r*2);g.restore();
+  g.setTransform(W/lay.W,0,0,W/lay.W,0,0);g.clearRect(0,0,lay.W,lay.H);if(dirty||!discs[1]){dirty=false;paintDisc(0);paintDisc(1)}
+  const PL=plats(),el=running?Math.min(.1,(now-T0)/1000):0,angs=PL.map((_,i)=>(pos.a?pos.a[i]:0)+(pos.ws?pos.ws[i]:0)*el),ang=angs[0];rotA=angs.map(a=>still?0:a);
+  g.fillStyle='#0d0d0d';for(const D of PL){g.beginPath();g.arc(D.x+13,D.y+16,D.r,0,TAU);g.fill()}for(const z of lay.z)if(z.m>=0)thing(z,ang);
+  PL.forEach((D,i)=>{g.save();g.translate(D.x,D.y);g.rotate((rotA[i]%1)*TAU);g.drawImage(discs[i],-D.r,-D.r,D.r*2,D.r*2);g.restore();if(i===S.cur){g.strokeStyle='#00ff9c';g.lineWidth=2;g.beginPath();g.arc(D.x,D.y,D.r+5,0,TAU);g.stroke()}lab('Platter '+'AB'[i],D.x-D.r+40,D.y-D.r+16)});
   S.p.forEach((p,i)=>{let [x,y]=abs(p.q);if((p.path||sliding)&&pos.p){x=pos.p[i][0];y=pos.p[i][1]}p.sx=x;p.sy=y;const u=p.on?0:-9,ex=lay.W*(.2+.2*i);
     g.lineCap='round';g.strokeStyle='rgba(23,18,15,.22)';g.lineWidth=6;g.beginPath();g.moveTo(x+6,y+34-u);g.bezierCurveTo(x+6,y+170,ex,lay.H-90,ex,lay.H+10);g.stroke();
     g.strokeStyle=COL[i];g.lineWidth=5;g.beginPath();g.moveTo(x,y+26+u);g.bezierCurveTo(x,y+150,ex,lay.H-110,ex,lay.H+10);g.stroke();
@@ -142,14 +156,14 @@ function draw(now){const w=cv.clientWidth,key=w<620?'tall':'wide';if(key!==Lk){L
 let sliding=false;const LB=['','','',''];
 /* ---------- hands on the bench ---------- */
 const touch=new Map(),at=e=>{const b=cv.getBoundingClientRect();return[(e.clientX-b.left)/b.width*lay.W,(e.clientY-b.top)/b.height*lay.H]};
-const cellAt=(x,y)=>{const D=lay.z[0],d=Math.hypot(x-D.x,y-D.y)/D.r;if(d<R0||d>R1)return null;let a=rotA-Math.atan2(y-D.y,x-D.x)/TAU;a-=Math.floor(a);return[Math.min(RNG-1,Math.floor((d-R0)/(R1-R0)*RNG)),Math.floor(a*SEG)]};
-function lay1(x,y){const q=cellAt(x,y);if(!q)return;const n=S.sz,h=Math.max(1,Math.round(n/2));let ch=false;for(let r=0;r<h;r++)for(let s=0;s<n;s++){const R=q[0]-(h>>1)+r,j=(q[1]-(n>>1)+s+SEG*2)%SEG;if(R<0||R>=RNG)continue;const i=R*SEG+j;if(S.c[i]!==S.mode){S.c[i]=S.mode;ch=true}}if(ch){dirty=true;sendC()}}
-cv.onpointerdown=e=>{const [x,y]=at(e);cv.setPointerCapture(e.pointerId);const D=lay.z[0];
-  if(S.mode>=0){if(Math.hypot(x-D.x,y-D.y)<D.r){snap();lay1(x,y);const q={x,y,tick(){lay1(q.x,q.y)},move(a,b){const n=Math.ceil(Math.hypot(a-q.x,b-q.y)/12);for(let i=1;i<=n;i++)lay1(q.x+(a-q.x)*i/n,q.y+(b-q.y)*i/n);q.x=a;q.y=b},up:keep};touch.set(e.pointerId,q)}else say('Draw on the platter, or choose Pickups to move things.');return}
+const cellAt=(x,y,di)=>{const D=plats()[di],d=Math.hypot(x-D.x,y-D.y)/D.r;if(d<R0||d>R1)return null;let a=rotA[di]-Math.atan2(y-D.y,x-D.x)/TAU;a-=Math.floor(a);return[Math.min(RNG-1,Math.floor((d-R0)/(R1-R0)*RNG)),Math.floor(a*SEG)]};
+function lay1(x,y,di){const q=cellAt(x,y,di);if(!q)return;const C=(di?S.b:S).c,n=S.sz,h=Math.max(1,Math.round(n/2));let ch=false;for(let r=0;r<h;r++)for(let s=0;s<n;s++){const R=q[0]-(h>>1)+r,j=(q[1]-(n>>1)+s+SEG*2)%SEG;if(R<0||R>=RNG)continue;const i=R*SEG+j;if(C[i]!==S.mode){C[i]=S.mode;ch=true}}if(ch){paintDisc(di);sendC()}}
+cv.onpointerdown=e=>{const [x,y]=at(e);cv.setPointerCapture(e.pointerId);const di=platAt(x,y),D=di>=0?plats()[di]:null;if(D&&S.cur!==di){S.cur=di;ui()}
+  if(S.mode>=0){if(D){snap();lay1(x,y,di);const q={x,y,tick(){lay1(q.x,q.y,di)},move(a,b){const n=Math.ceil(Math.hypot(a-q.x,b-q.y)/12);for(let i=1;i<=n;i++)lay1(q.x+(a-q.x)*i/n,q.y+(b-q.y)*i/n,di);q.x=a;q.y=b},up:keep};touch.set(e.pointerId,q)}else say('Draw on the platter, or choose Pickups to move things.');return}
   let b=-1,bd=Math.max(46,30/k);S.p.forEach((p,i)=>{if([...touch.values()].some(t=>t.i===i))return;const d=Math.hypot(x-p.sx,y-(p.sy+18));if(d<bd){bd=d;b=i}});
   if(b>=0){const p=S.p[b];snap();const ox=p.sx-x,oy=p.sy-y,t0=performance.now(),pts=[],put=(X,Y)=>{p.q=rel(Math.max(4,Math.min(lay.W-4,X+ox)),Math.max(12,Math.min(lay.H-46,Y+oy)));const [a,c]=abs(p.q);pts.push((performance.now()-t0)/1000,a,c);sendP(b)};p.path=null;send({t:'path',i:b});p.on=true;
     let lx=x,ly=y;const q={i:b,move(a,c){lx=a;ly=c;put(a,c)},tick(){if(p.loop&&pts.length&&(performance.now()-t0)/1000-pts[pts.length-3]>.05)put(lx,ly)},up(){const d=(performance.now()-t0)/1000;if(p.loop&&d>.15&&pts.length>8){p.path=pts;send({t:'path',i:b,a:pts,dur:d});say(`Pickup ${b+1} keeps repeating that movement. Touch it to stop.`)}keep();ui()}};put(x,y);touch.set(e.pointerId,q);ui();return}
-  if(Math.hypot(x-D.x,y-D.y)<D.r){let la=Math.atan2(y-D.y,x-D.x),lt=performance.now(),mv=lt;send({t:'hand',on:true,v:0});touch.set(e.pointerId,{move(a,c){const n=Math.atan2(c-D.y,a-D.x),t=performance.now();let d=n-la;if(d>Math.PI)d-=TAU;if(d<-Math.PI)d+=TAU;const dt=Math.max(4,t-lt)/1000;la=n;lt=mv=t;send({t:'hand',on:true,v:d/TAU/dt});if(!eng)pos.ang+=d/TAU},tick(){if(performance.now()-mv>45){mv=1e15;send({t:'hand',on:true,v:0})}},up(){send({t:'hand',on:false})}})}};
+  if(D){let la=Math.atan2(y-D.y,x-D.x),lt=performance.now(),mv=lt;send({t:'hand',d:di,on:true,v:0});touch.set(e.pointerId,{move(a,c){const n=Math.atan2(c-D.y,a-D.x),t=performance.now();let d=n-la;if(d>Math.PI)d-=TAU;if(d<-Math.PI)d+=TAU;const dt=Math.max(4,t-lt)/1000;la=n;lt=mv=t;send({t:'hand',d:di,on:true,v:d/TAU/dt});if(!eng){pos.a=pos.a||[0,0];pos.a[di]+=d/TAU}},tick(){if(performance.now()-mv>45){mv=1e15;send({t:'hand',d:di,on:true,v:0})}},up(){send({t:'hand',d:di,on:false})}})}};
 cv.onpointermove=e=>{const q=touch.get(e.pointerId);if(q)q.move(...at(e))};cv.onpointerup=cv.onpointercancel=e=>{const q=touch.get(e.pointerId);if(q){touch.delete(e.pointerId);q.up()}};
 /* ---------- tilt: phone or pad, four movements, each steering one thing ---------- */
 const TO={none:'Nothing',spd:'Speed',pit:'Pitch',fil:'Filter',dt:'Delay time',da:'Delay amount',drv:'Drive',fb:'Feedback',prs:'Pressure',sx:'Slide pickups across',sy:'Slide pickups up and down'},NM={lr:'Left, right',fb:'Forward, back',tw:'Twist',sh:'Shake'},src={lr:0,fb:0,tw:0,sh:0},raw={lr:0,fb:0,tw:0,sh:0},z0={lr:0,fb:0,tw:0};
@@ -187,22 +201,22 @@ $('ps').innerHTML=COL.map((c,i)=>`<div class="p" data-i="${i}" style="--c:${c}">
 $('mats').innerHTML=`<button data-m="-1"><i style="background:linear-gradient(90deg,${COL[0]} 50%,${COL[1]} 50%)"></i>Pickups</button>`+MATS.slice(0,11).map((m,i)=>`<button data-m="${i}"><i style="background:${m.c||'#000'}"></i>${m.n}</button>`).join('');
 $('rp').innerHTML=[16,33,45,78].map(r=>`<button data-r="${r}">${r}</button>`).join('');$('pre').innerHTML='<option value="">Load a setup</option>'+Object.keys(PRE).map(n=>`<option>${n}</option>`).join('');
 function ui(){S.p.forEach((p,i)=>{const e=$('ps').children[i],d=e.querySelector('.dn'),l=e.querySelector('.lp');d.textContent=p.on?'Lift':'Drop';d.setAttribute('aria-pressed',p.on);d.setAttribute('aria-label',(p.on?'Lift':'Drop')+' pickup '+(i+1));l.setAttribute('aria-pressed',p.loop);for(const k in F){const x=$(`p${i}-${k}`);x.value=p[k];x.parentNode.querySelector('output').textContent=F[k][1](p[k])}});
-  document.querySelectorAll('#mats button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.m===S.mode));document.querySelectorAll('#rp button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.r===S.rpm));cv.style.cursor=S.mode<0?'grab':'crosshair';
-  $('pw').setAttribute('aria-pressed',S.pw);$('pw').textContent=S.pw?'Motor on':'Motor off';$('rev').setAttribute('aria-pressed',S.rev);$('rpm').value=S.rpm;$('rpO').textContent=S.rpm+' rpm';$('sz').value=S.sz;$('szO').textContent=['','Sliver','Small','Medium','Large','Wide','Huge'][S.sz];$('ma').value=S.ma;$('maO').textContent=pc(S.ma);$('hu').value=S.hu;$('huO').textContent=pc(S.hu);$('re').value=S.re;$('reO').textContent=S.re>.98?'Recorded':S.re<.02?'Modelled':pc(S.re)+' recorded';$('undo').disabled=!hist.length;$('go').textContent=running?'Stop':'Start';tiltUi()}
+  document.querySelectorAll('#mats button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.m===S.mode));document.querySelectorAll('#rp button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.r===K().rpm));document.querySelectorAll('#dkS button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.d===S.cur));padUi();scUi();cv.style.cursor=S.mode<0?'grab':'crosshair';
+  $('pw').setAttribute('aria-pressed',K().pw);$('pw').textContent=K().pw?'Motor on':'Motor off';$('rev').setAttribute('aria-pressed',K().rev);$('rpm').value=K().rpm;$('rpO').textContent=K().rpm+' rpm';$('sz').value=S.sz;$('szO').textContent=['','Sliver','Small','Medium','Large','Wide','Huge'][S.sz];$('ma').value=S.ma;$('maO').textContent=pc(S.ma);$('hu').value=S.hu;$('huO').textContent=pc(S.hu);$('re').value=S.re;$('reO').textContent=S.re>.98?'Recorded':S.re<.02?'Modelled':pc(S.re)+' recorded';$('undo').disabled=!hist.length;$('go').textContent=running?'Stop':'Start';tiltUi()}
 const apply=()=>{dirty=true;S.p.forEach((p,i)=>{p.path=null;send({t:'path',i})});sendC();sendS();for(let i=0;i<4;i++)sendP(i,true);ui();keep()};
 $('ps').oninput=e=>{const i=+e.target.closest('.p').dataset.i,k=e.target.dataset.k;S.p[i][k]=+e.target.value;e.target.parentNode.querySelector('output').textContent=F[k][1](S.p[i][k]);sendP(i);keep()};
 const lift=i=>{S.p[i].on=!S.p[i].on;sendP(i);ui();keep()};
 $('ps').onclick=e=>{if(!e.target.matches('button'))return;const i=+e.target.closest('.p').dataset.i,p=S.p[i];if(e.target.className==='dn')return lift(i);p.loop=!p.loop;if(!p.loop&&p.path){p.path=null;send({t:'path',i});sendP(i)}ui();keep();say(p.loop?`Drag pickup ${i+1} on the bench. When you let go, it repeats what you did.`:'')};
 $('mats').onclick=e=>{const b=e.target.closest('button');if(b){S.mode=+b.dataset.m;ui()}};
-$('rp').onclick=e=>{if(e.target.dataset.r){S.rpm=+e.target.dataset.r;sendS();ui();keep()}};$('rpm').oninput=e=>{S.rpm=+e.target.value;sendS();ui();keep()};$('rev').onclick=()=>{S.rev=!S.rev;sendS();ui();keep()};$('pw').onclick=()=>{S.pw=!S.pw;sendS();ui();keep();if(!S.pw)say('Power cut. The platter coasts down; turn it by hand.')};
+$('dkS').onclick=e=>{if(e.target.dataset.d){S.cur=+e.target.dataset.d;ui();keep()}};$('rp').onclick=e=>{if(e.target.dataset.r){K().rpm=+e.target.dataset.r;sendS();ui();keep()}};$('rpm').oninput=e=>{K().rpm=+e.target.value;sendS();ui();keep()};$('rev').onclick=()=>{K().rev=!K().rev;sendS();ui();keep()};$('pw').onclick=()=>{K().pw=!K().pw;sendS();ui();keep();if(!K().pw)say('Power cut. The platter coasts down; turn it by hand.')};
 $('sz').oninput=e=>{S.sz=+e.target.value;ui();keep()};$('ma').oninput=e=>{S.ma=+e.target.value;sendS();ui();keep()};$('hu').oninput=e=>{S.hu=+e.target.value;sendS();ui();keep()};
 $('re').oninput=e=>{S.re=+e.target.value;send({t:'real',v:S.re});ui();keep()};
-$('strip').onclick=()=>{snap();S.c=new Uint8Array(N);dirty=true;sendC();ui();keep()};$('undo').onclick=()=>{if(hist.length){Object.assign(S,back(hist.pop()));apply()}};
+$('strip').onclick=()=>{snap();K().c=new Uint8Array(N);dirty=true;sendC();ui();keep()};$('undo').onclick=()=>{if(hist.length){Object.assign(S,back(hist.pop()));fix();apply()}};
 $('pre').onchange=e=>{const f=PRE[e.target.value];e.target.value='';if(f){snap();Object.assign(S,f(),{rev:false,pw:true});apply()}};
 const R=Math.random,one=a=>a[Math.floor(R()*a.length)];
-$('dice').onclick=()=>{snap();const a=[];if(R()<.6)a.push([one([1,2,3,4]),0,10,0,1]);for(let i=0,n=3+R()*7;i<n;i++){const r0=Math.floor(R()*8),s=R(),l=one([.02,.03,.06,.12,.25]);a.push([1+Math.floor(R()*10),r0,Math.min(10,r0+2+Math.floor(R()*5)),s,Math.min(1,s+l)])}
-  const spot=()=>R()<.55?[0,(.15+R()*.8)*(R()<.5?-1:1),(R()-.5)*.25]:[1+Math.floor(R()*6),(R()-.5)*1.1,(R()-.5)*.9];
-  Object.assign(S,{c:prep(...a),rpm:one([8,16,16,33,33,45,78]),rev:R()<.2,pw:true,p:[0,1,2,3].map(i=>PK(spot(),{on:i<1||R()<.5,press:+(.2+R()*.8).toFixed(2),gain:+(R()*R()*.7).toFixed(2),tone:+(.35+R()*.65).toFixed(2),low:+(R()*.3).toFixed(2),fb:R()<.35?+(.3+R()*.5).toFixed(2):0,pan:+(.15+R()*.7).toFixed(2)}))});apply();if(!running)$('go').click()};
+$('dice').onclick=()=>{snap();const mk=()=>{const a=[];if(R()<.6)a.push([one([1,2,3,4]),0,10,0,1]);for(let i=0,n=3+R()*7;i<n;i++){const r0=Math.floor(R()*8),s=R(),l=one([.02,.03,.06,.12,.25]);a.push([1+Math.floor(R()*10),r0,Math.min(10,r0+2+Math.floor(R()*5)),s,Math.min(1,s+l)])}return prep(...a)},sp=()=>one([8,16,16,33,33,45,78]),rv=R()<.2;
+  const spot=i=>R()<.7?[i%2?7:0,(.15+R()*.8)*(R()<.5?-1:1),(R()-.5)*.25]:[1+Math.floor(R()*6),(R()-.5)*1.1,(R()-.5)*.9];
+  Object.assign(S,{c:mk(),rpm:sp(),rev:rv,pw:true,b:{c:mk(),rpm:sp(),rev:R()<.65?!rv:rv,pw:true},p:[0,1,2,3].map(i=>PK(spot(i),{on:i<2||R()<.5,press:+(.2+R()*.8).toFixed(2),gain:+(R()*R()*.7).toFixed(2),tone:+(.35+R()*.65).toFixed(2),low:+(R()*.3).toFixed(2),fb:R()<.35?+(.3+R()*.5).toFixed(2):0,pan:+(.15+R()*.7).toFixed(2)}))});apply();if(!running)$('go').click()};
 /* ---------- sound ---------- */
 const got=m=>{if(m.t==='pos'){pos=m;T0=performance.now()}else if(m.t==='rec'){chunks.push(m.b);if(m.end)finish();else if(chunks.length>=6460&&recOn)$('rec').click()}};
 let booting=null;const power=()=>booting||(booting=(async()=>{if(HOST){ctx=await HOST.ensure();SR=ctx.sampleRate}else{ctx=new (window.AudioContext||window.webkitAudioContext)({sampleRate:SR});ctx.resume()}
@@ -260,7 +274,25 @@ async function saveTake(kind){if(saving||!wav)return;if(!DL)return say('Saving i
 $('svM').onclick=()=>saveTake('mp3');$('svZ').onclick=()=>saveTake('zip');
 store(t=>t.get('last'),'bare-take').then(b=>{if(b&&!wav&&!recOn){wav=b;showTake()}});
 window.claude?.use?.('downloads').then(d=>{DL=d}).catch(()=>{});
-addEventListener('keydown',e=>{if(e.target.matches('select')||e.repeat)return;const k=e.key.toLowerCase();if((e.ctrlKey||e.metaKey)&&k==='z'){e.preventDefault();return $('undo').click()}if(e.ctrlKey||e.metaKey||e.altKey)return;const i='1234'.indexOf(k);if(i>=0)lift(i);else if(k==='m')$('pw').click();else if(k==='d')$('dice').click();else if(k===' '&&!e.target.matches('button,input')){e.preventDefault();$('go').click()}});
+addEventListener('keydown',e=>{if(e.target.matches('select')||e.repeat)return;const k=e.key.toLowerCase();if((e.ctrlKey||e.metaKey)&&k==='z'){e.preventDefault();return $('undo').click()}if(e.ctrlKey||e.metaKey||e.altKey)return;if(HK[k])return padDn(HK[k][0],HK[k][1]);if(k==='k')return $('knk').click();if(k==='l')return $('latch').click();if(k==='t'){S.cur^=1;ui();keep();return}if((k==='arrowleft'||k==='arrowright')&&!e.target.matches('input')){e.preventDefault();return stepScene(k==='arrowright'?1:-1)}const i='1234'.indexOf(k);if(i>=0)lift(i);else if(k==='m')$('pw').click();else if(k==='d')$('dice').click();else if(k===' '&&!e.target.matches('button,input')){e.preventDefault();$('go').click()}});
+/* ---------- hold pads: they act while a key or a finger is down; with Latch they stay until pressed again ---------- */
+const HK={q:[0,'stop'],w:[0,'rev'],e:[0,'half'],r:[0,'dbl'],u:[1,'stop'],i:[1,'rev'],o:[1,'half'],p:[1,'dbl']},HN={stop:'Stop',rev:'Reverse',half:'Half speed',dbl:'Double'};let latch=false;
+const padUi=()=>{document.querySelectorAll('#hp [data-k]').forEach(b=>b.setAttribute('aria-pressed',!!H[+b.dataset.d][b.dataset.k]));$('latch').setAttribute('aria-pressed',latch)};
+const hold1=(d,k,on)=>{if(!!H[d][k]===on)return;H[d][k]=on;if(k==='stop')send({t:'hand',d,on,v:0});else sendS();padUi()};
+const padDn=(d,k)=>hold1(d,k,latch?!H[d][k]:true),padUp=(d,k)=>{if(!latch)hold1(d,k,false)},padOff=()=>{for(const d of[0,1])for(const k in HN)hold1(d,k,false)};
+$('hp').innerHTML=[0,1].map(d=>`<div class="row"><b>Platter ${'AB'[d]}</b>${Object.entries(HK).filter(([,v])=>v[0]===d).map(([key,v])=>`<button data-d="${d}" data-k="${v[1]}" aria-pressed="false">${HN[v[1]]}<kbd>${key.toUpperCase()}</kbd></button>`).join('')}</div>`).join('')+'<div class="row"><b>Bench</b><button id="knk">Knock<kbd>K</kbd></button><button id="latch" aria-pressed="false">Latch<kbd>L</kbd></button></div>';
+$('hp').onpointerdown=e=>{const b=e.target.closest('[data-k]');if(b){try{b.setPointerCapture(e.pointerId)}catch(x){}padDn(+b.dataset.d,b.dataset.k)}};
+$('hp').onpointerup=$('hp').onpointercancel=e=>{const b=e.target.closest('[data-k]');if(b)padUp(+b.dataset.d,b.dataset.k)};
+$('knk').onclick=()=>send({t:'knock',v:1});$('latch').onclick=()=>{latch=!latch;if(!latch)padOff();padUi()};
+addEventListener('keyup',e=>{const q=HK[e.key.toLowerCase()];if(q)padUp(q[0],q[1])});addEventListener('blur',()=>{if(!latch)padOff()});
+/* ---------- scenes: eight whole setups to jump between while playing ---------- */
+const SK='bare-scenes';let SC=[],scAt=-1,scArm=false;try{const a=JSON.parse(localStorage.getItem(SK)||'[]');if(Array.isArray(a))SC=a.slice(0,8)}catch(e){}
+$('scn').innerHTML=Array.from({length:8},(_,i)=>`<button data-s="${i}" aria-pressed="false">${i+1}</button>`).join('')+'<button id="scSv" aria-pressed="false">Keep this setup in…</button><button id="scCl">Empty this scene</button>';
+const scKeep=()=>{try{localStorage.setItem(SK,JSON.stringify(SC))}catch(e){}};
+const scUi=()=>{$('scn').querySelectorAll('[data-s]').forEach((b,i)=>{b.setAttribute('aria-pressed',i===scAt);b.style.opacity=SC[i]?1:.45});$('scSv').setAttribute('aria-pressed',scArm);$('scCl').disabled=scAt<0||!SC[scAt]};
+const scGo=i=>{if(scArm||!SC[i]){SC[i]=flat();scArm=false;scAt=i;scKeep();scUi();return say(`This setup is kept in scene ${i+1}.`)}snap();const cur=S.cur;try{Object.assign(S,back(SC[i]))}catch(e){return say('That scene could not be read.')}fix();S.cur=cur;scAt=i;apply();scUi();say(`Scene ${i+1}.`)};
+const stepScene=d=>{const f=[];SC.forEach((s,i)=>{if(s)f.push(i)});if(!f.length)return say('No scene is kept yet. Click a scene number to keep this setup in it.');const at=f.indexOf(scAt);scGo(f[((at<0?(d>0?-1:0):at)+d+f.length)%f.length])};
+$('scn').onclick=e=>{const b=e.target.closest('[data-s]');if(b)scGo(+b.dataset.s)};$('scSv').onclick=()=>{scArm=!scArm;scUi();say(scArm?'Now click the scene number to keep this setup in.':'')};$('scCl').onclick=()=>{if(scAt>=0){SC[scAt]=null;scAt=-1;scKeep();scUi()}};
 /* ---------- sounds from the unPOINT library: a material carrying one plays it under the needle, as a record does ---------- */
 const libS={},refit=(b,rate)=>{if(rate===SR)return b.slice();const n=Math.max(2,Math.floor(b.length*SR/rate)),o=new Float32Array(n),k=rate/SR;for(let i=0;i<n;i++){const x=i*k,j=Math.min(b.length-2,Math.floor(x)),f=x-j;o[i]=b[j]*(1-f)+b[j+1]*f}return o};
 const putS=m=>{const q=libS[m];send({t:'samp',m:+m,b:q?norm(refit(q.b,q.rate)):null})};
@@ -271,7 +303,7 @@ addEventListener('message',e=>{const d=e.data;if(!d||e.source!==window.parent)re
   else if(d.type==='unpoint-say')say(String(d.text||''))});
 if(HOST){$('rec').hidden=true;try{window.parent.postMessage({type:'unpoint-turntable-ready'},'*')}catch(e){}}
 /* ---------- go ---------- */
-const start=d=>{S=fresh();try{const t=(d&&d.t)||localStorage.getItem(KEY);if(t)Object.assign(S,back(t))}catch(e){}if(S.c.length!==N||S.p.length!==4)S=fresh();S.p.forEach(p=>p.path=null);S.fx={...FX0,...S.fx};if(!Array.isArray(S.ax)||S.ax.length!==4)S.ax=AX0.map(a=>({...a}));S0.forEach(f=>f());S.mode=-1;lay=LAY[Lk=cv.clientWidth<620?'tall':'wide'];ui();requestAnimationFrame(draw);
+const start=d=>{S=fresh();try{const t=(d&&d.t)||localStorage.getItem(KEY);if(t)Object.assign(S,back(t))}catch(e){}if(S.c.length!==N||S.p.length!==4)S=fresh();fix();S.p.forEach(p=>p.path=null);S.fx={...FX0,...S.fx};if(!Array.isArray(S.ax)||S.ax.length!==4)S.ax=AX0.map(a=>({...a}));S0.forEach(f=>f());S.mode=-1;lay=LAY[Lk=cv.clientWidth<620?'tall':'wide'];ui();requestAnimationFrame(draw);
   MATS.forEach((_,m)=>store(t=>t.get('s'+m),'bare-own').then(b=>{if(b&&!mineS[m]){mineS[m]=b.h?b:fromFile(b);sendK(m)}}));
   for(const i of[1,2])store(t=>t.get('v'+i),'bare-own').then(b=>{if(b&&!own[i]){own[i]=b;send({t:'vinyl',i,b})}})};
 const hot=window.claude?.hot;hot?.snapshot?.(()=>S?{t:flat()}:{});hot?.ready?hot.ready(start):start(hot?.data);
