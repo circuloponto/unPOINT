@@ -20,6 +20,7 @@ import { ManegeView } from './transform/Manege';
 import { ObliqueView } from './transform/Oblique';
 import { EvolutionView } from './transform/Evolution';
 import { CutupView } from './transform/Cutup';
+import { SoundMagicView } from './transform/SoundMagic';
 import { TurntableView } from './transform/Turntable';
 import { LoopsView } from './transform/Loops';
 import { SwarmView } from './transform/Swarm';
@@ -47,7 +48,7 @@ const INSTRUMENT_VIEWS: Record<string, [string, ComponentType]> = {
   phono: ['Phonogène', PhonogeneView], micro: ['Micromontage', MicromontageView], waveset: ['Wavesets', WavesetView], morph: ['Morph', MorphView],
   lpg: ['Low-pass gate', LpgView], clatter: ['Clatter', ClatterView], breath: ['Breath', BreathView], loops: ['Loops', LoopsView],
   swarm: ['Swarm', SwarmView], speak: ['Speak', SpeakView], void: ['VOID', VoidView], couvee: ['Couvée', CouveeView],
-  corpus: ['Corpus', CorpusView], learn: ['Learning', LearnView], study: ['Object study', StudyView], soundmap: ['Sound map', SoundMapView], turntable: ['Bare turntable', TurntableView], cutup: ['Cut-up turntables', CutupView],
+  corpus: ['Corpus', CorpusView], learn: ['Learning', LearnView], study: ['Object study', StudyView], soundmap: ['Sound map', SoundMapView], turntable: ['Bare turntable', TurntableView], cutup: ['Cut-up turntables', CutupView], soundmagic: ['SoundMagic', SoundMagicView],
 };
 
 /** Turns rendered audio into an AudioBuffer the deck can play. */

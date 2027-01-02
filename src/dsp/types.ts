@@ -56,6 +56,7 @@ export type PaletteTab =
   | 'mod'
   | 'beast'
   | 'grm'
+  | 'soundmagic'
   | 'modules'
   | 'recipes';
 

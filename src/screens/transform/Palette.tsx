@@ -19,6 +19,7 @@ export const TABS: { id: PaletteTab; label: string; about: string }[] = [
   { id: 'mod', label: 'Modulation', about: 'Processors that vary one thing with another: ring modulation, FM, chorus, phasing, tremolo-like motion.' },
   { id: 'beast', label: 'BEAST', about: 'Ports of BEASTtools (University of Birmingham, BEAST; GPL-3) to stereo: gate/duck, envelope following, levelling, spectral noise reduction, decorrelation, multi-delay, EQ, filter banks, rotation and wandering panning. Modified from the originals: see Credits.' },
   { id: 'grm', label: 'GRM', about: 'Six instruments in the GRM manner, each also an effect that renders the sound in the chain: Couvée (streams giving birth to grains), Hachoir (a fragment shuffler), Manège (a sound moved around the listener, with Doppler), Oblique (tilted reading heads over the spectrum), Evolution (a timbre sampled at intervals, gliding from one to the next) and Swarm (a frozen sound played by hundreds of loops and grain heads). The buttons open the instrument; the cards below add the effect to the chain.' },
+  { id: 'soundmagic', label: 'SoundMagic', about: 'Spectral processes after Michael Norris\'s SoundMagic Spectral, rebuilt from its manual: the sound is turned into bins, the bins are changed, and the result is turned back into sound. Smoothing (averaging, blurring, DroneMaker), sustaining (freezing, gate and hold, weave), excitement (shimmer, shuffle, pulsing), pitch (harmonizer, bin shift, pitch shift, stretch), filtering (tracing, filterbank, gliding filters), granulation, partials (emergence, partial glide) and three on the samples themselves (chorus, grain streamer, SuperFilterbank). The instrument plays them live.' },
   { id: 'recipes', label: 'Recipes', about: 'Effects composed to an idea: each one is a whole gesture over time built from several processes, like an echo that goes deeper into space and reveals more of the sound each time. A growing family.' },
   { id: 'modules', label: 'Devices', about: 'Processors inspired by tape machines and experimental hardware. Each is a processor with its own controls; a saved setting of it would be a preset.' },
 ];
@@ -109,6 +110,9 @@ export const Palette = forwardRef<HTMLDivElement>(function Palette(_props, ref) 
             <span style={{ textTransform: 'uppercase', letterSpacing: '0.1em' }}>Instrument · Texture engine →</span>
             <span className="label" style={{ textTransform: 'none', letterSpacing: 0 }}>streams of tiny sounds between order and chaos; opens its own view</span>
           </button>
+        )}
+        {tab === 'soundmagic' && (
+          <Button small onClick={() => setView('soundmagic')} title="the selected sound loops through one spectral process at a time while you move its controls; plays through the FX dock, renders to the library">Instrument · SoundMagic (spectral processes, live) →</Button>
         )}
         {tab === 'grm' && (
           <>

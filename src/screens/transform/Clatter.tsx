@@ -1628,7 +1628,7 @@ function setBand(b: Band, p: BandP, ctx: BaseAudioContext, now = false) {
 const UNIQUE: ModuleDef[] = [...new Map(MODULES.map((m) => [m.id, m])).values()].filter((m) => !m.id.startsWith('cdp-'));
 const TAB_LABEL = (t: PaletteTab) => TABS.find((x) => x.id === t)?.label ?? t;
 const MOD_TABS = [...new Set(UNIQUE.map((m) => m.tab))];
-const DEFAULT_TABS: Record<string, boolean> = Object.fromEntries(MOD_TABS.map((t) => [t, t !== 'generate' && t !== 'modules' && t !== 'grm']));
+const DEFAULT_TABS: Record<string, boolean> = Object.fromEntries(MOD_TABS.map((t) => [t, t !== 'generate' && t !== 'modules' && t !== 'grm' && t !== 'soundmagic']));
 
 function randomValues(def: ModuleDef, wild: number, pickSound: () => string): Values {
   const v: Values = {};

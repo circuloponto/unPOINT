@@ -27,6 +27,7 @@ import { RECIPES_F } from './recipesF';
 import { RECIPES_G } from './recipesG';
 import { LPG_MODULES } from './lpg';
 import { GRM_MODULES } from './grm/effects';
+import { SOUNDMAGIC_MODULES } from './soundmagic/effects';
 import { BEAST1_MODULES } from './beast/tools1';
 import { BEAST2_MODULES } from './beast/tools2';
 import {
@@ -420,6 +421,7 @@ export const MODULES: ModuleDef[] = [
   ...CDP_MODULES,
   ...LPG_MODULES,
   ...GRM_MODULES,
+  ...SOUNDMAGIC_MODULES,
   ...BEAST1_MODULES,
   ...BEAST2_MODULES,
   ...RECIPE_MODULES,
