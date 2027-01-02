@@ -592,7 +592,7 @@ class Engine {
   set(id, vals, custom) {
     const def = BYID[id] || FX[0], v = defaults(def.id), q = params(def.id);
     if (vals) {
-      for (const a of q.p) { const x = Number(vals[a[0]]); if (vals[a[0]] !== undefined && x === x) v[a[0]] = lim(x, a[1], a[2]); }
+      for (const a of q.p) { const x = Number(vals[a[0]]); if (vals[a[0]] !== undefined && x === x) v[a[0]] = lim(x, a[2], a[3]); }
       for (const a of q.s) { const x = vals[a[0]]; if (x !== undefined && a[3].some((o) => o[0] === String(x))) v[a[0]] = String(x); }
     }
     if (Array.isArray(custom) && custom.length) this.custom = custom.filter((x) => x === x).slice(0, 64);
