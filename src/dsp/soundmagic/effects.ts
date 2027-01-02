@@ -29,6 +29,22 @@ export function renderSoundMagic(a: Audio, id: string, v: Values, tail: number):
   return [oL.slice(lat), oR.slice(lat)];
 }
 
+/** the controls a random draw must leave alone: drawn at random they thin the sound out, bury it or make the render too long */
+const STEADY = ['bright', 'lo', 'hi', 'fb', 'mix', 'gain'];
+/**
+ * Random settings made safe for a SoundMagic process: its own controls keep what was drawn; brightness, the cutoffs, feedback,
+ * mix and gain go back to their defaults, the FFT size stays at 4096 or under and the tail is kept short.
+ */
+export function steadySoundMagic(def: ModuleDef, v: Values): Values {
+  if (def.tab !== 'soundmagic') return v;
+  for (const p of def.params) if (STEADY.includes(p.id)) v[p.id] = p.def;
+  const fft = def.params.find((p) => p.id === 'fft');
+  if (fft) v.fft = String(Math.min(4096, Number(fft.def) || 2048));
+  const tail = def.params.find((p) => p.id === 'tail');
+  if (tail && typeof tail.def === 'number') v.tail = Math.min(tail.def, 2);
+  return v;
+}
+
 export const SOUNDMAGIC_MODULES: ModuleDef[] = FX.map((f): ModuleDef => {
   const q = params(f.id);
   const own = new Set(f.p.map((p) => p[0]));

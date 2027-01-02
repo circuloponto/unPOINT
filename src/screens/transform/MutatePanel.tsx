@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Button, Chip, Panel, Slider } from '../../components/ui';
 import { defaultParams, MODULES } from '../../dsp/modules';
+import { steadySoundMagic } from '../../dsp/soundmagic/effects';
 import type { ModuleDef, ModuleInstance, ParamDef } from '../../dsp/types';
 import { rng } from '../../dsp/util';
 import { uid } from '../../lib/format';
@@ -29,7 +30,7 @@ function randomise(def: ModuleDef, wild: number, rand: () => number): Record<str
       params[p.id] = p.options[Math.floor(rand() * p.options.length)].value;
     }
   }
-  return params;
+  return steadySoundMagic(def, params);
 }
 
 export const mutateSettings = { families: ['time', 'filter', 'space'] as string[], count: 3, wild: 0.5, append: false };

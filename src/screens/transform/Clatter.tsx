@@ -14,6 +14,7 @@ import { store } from '../../lib/db';
 import { TapRecorder } from '../../audio/tapRecorder';
 import { Button, Panel as BasePanel, Slider, foldAll } from '../../components/ui';
 import { MODULES } from '../../dsp/modules';
+import { steadySoundMagic } from '../../dsp/soundmagic/effects';
 import { renderChain } from '../../dsp/render';
 import type { Audio, ModuleDef, PaletteTab, Values } from '../../dsp/types';
 import { TABS } from './Palette';
@@ -1628,7 +1629,7 @@ function setBand(b: Band, p: BandP, ctx: BaseAudioContext, now = false) {
 const UNIQUE: ModuleDef[] = [...new Map(MODULES.map((m) => [m.id, m])).values()].filter((m) => !m.id.startsWith('cdp-'));
 const TAB_LABEL = (t: PaletteTab) => TABS.find((x) => x.id === t)?.label ?? t;
 const MOD_TABS = [...new Set(UNIQUE.map((m) => m.tab))];
-const DEFAULT_TABS: Record<string, boolean> = Object.fromEntries(MOD_TABS.map((t) => [t, t !== 'generate' && t !== 'modules' && t !== 'grm' && t !== 'soundmagic']));
+const DEFAULT_TABS: Record<string, boolean> = Object.fromEntries(MOD_TABS.map((t) => [t, t !== 'generate' && t !== 'modules' && t !== 'grm']));
 
 function randomValues(def: ModuleDef, wild: number, pickSound: () => string): Values {
   const v: Values = {};
@@ -1643,7 +1644,7 @@ function randomValues(def: ModuleDef, wild: number, pickSound: () => string): Va
     else if (p.kind === 'sound') v[p.id] = pickSound();
     else v[p.id] = p.def;
   }
-  return v;
+  return steadySoundMagic(def, v);
 }
 
 function trajectory(kind: Traj, n: number): Float32Array {
