@@ -71,8 +71,8 @@ interface State extends SessionData {
   selectModule: (uid: string | null) => void;
 
   /** Transform shows the effect chain or the texture engine */
-  view: 'chain' | 'texture' | 'particle' | 'phono' | 'micro' | 'waveset' | 'morph' | 'lpg' | 'clatter' | 'breath' | 'hachoir' | 'manege' | 'oblique' | 'evolution' | 'loops' | 'swarm' | 'couvee' | 'speak' | 'void' | 'corpus' | 'study' | 'soundmap' | 'learn';
-  setView: (v: 'chain' | 'texture' | 'particle' | 'phono' | 'micro' | 'waveset' | 'morph' | 'lpg' | 'clatter' | 'breath' | 'hachoir' | 'manege' | 'oblique' | 'evolution' | 'loops' | 'swarm' | 'couvee' | 'speak' | 'void' | 'corpus' | 'study' | 'soundmap' | 'learn') => void;
+  view: 'chain' | 'texture' | 'particle' | 'phono' | 'micro' | 'waveset' | 'morph' | 'lpg' | 'clatter' | 'breath' | 'hachoir' | 'manege' | 'oblique' | 'evolution' | 'turntable' | 'loops' | 'swarm' | 'couvee' | 'speak' | 'void' | 'corpus' | 'study' | 'soundmap' | 'learn';
+  setView: (v: 'chain' | 'texture' | 'particle' | 'phono' | 'micro' | 'waveset' | 'morph' | 'lpg' | 'clatter' | 'breath' | 'hachoir' | 'manege' | 'oblique' | 'evolution' | 'turntable' | 'loops' | 'swarm' | 'couvee' | 'speak' | 'void' | 'corpus' | 'study' | 'soundmap' | 'learn') => void;
   particle: ParticleProject;
   setParticle: (patch: Partial<ParticleProject>) => void;
   texture: TextureProject;
